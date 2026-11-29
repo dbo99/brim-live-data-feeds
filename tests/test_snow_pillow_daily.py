@@ -55,14 +55,16 @@ class DailySlot(unittest.TestCase):
             gate.check_enabled(lambda _: {"state": "disabled_manually"})
 
     def test_shared_acquirer_versus_publisher(self):
-        run = dict(id=15, workflow_id=281942719, head_sha="x", run_attempt=1)
+        run = dict(id=15, workflow_id=281942719, head_sha="x", run_attempt=1, status="in_progress")
         job = dict(id=23, run_id=15, head_sha="x", run_attempt=1, name="prepare-candidate", status="completed", conclusion="success")
         jobs = [job, dict(job, id=24, name="publish-to-main", status="in_progress")]
 
         def get(path):
             if "/jobs?" in path:
                 return dict(total_count=len(jobs), jobs=jobs)
-            return dict(total_count=1, workflow_runs=[run])
+            if path == "actions/workflows/281942719/runs?per_page=100&status=in_progress":
+                return dict(total_count=1, workflow_runs=[run])
+            return dict(total_count=0, workflow_runs=[])
         gate.nonconflict(13, get)
         job["status"] = "in_progress"
         with self.assertRaises(ValueError):
@@ -72,6 +74,38 @@ class DailySlot(unittest.TestCase):
             gate.nonconflict(13, get)
         with self.assertRaises(ValueError):
             gate.nonconflict(13, lambda _: dict(total_count=1, workflow_runs=[]))
+
+    def test_complete_scoped_inventories_and_truncation(self):
+        reads = []
+
+        def empty(path):
+            reads.append(path)
+            return dict(total_count=0, workflow_runs=[])
+
+        gate.nonconflict(13, empty)
+        expected = {f"actions/workflows/{wf}/runs?per_page=100&status={state}"
+                    for wf in (288862661, 287560809, 398301342, 281942719)
+                    for state in ("queued", "in_progress", "requested", "waiting", "pending")}
+        self.assertCountEqual(reads, expected)
+        rows = [dict(id=i, workflow_id=281942719, status="queued") for i in range(100)]
+        for count, page in ((101, rows), (1, []), (2, [rows[0], rows[0]])):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "Incomplete GitHub inventory"):
+                gate.nonconflict(13, lambda _: dict(total_count=count, workflow_runs=page))
+
+    def test_inconsistent_filtered_rows_and_moving_run_refuse(self):
+        workflow = gate.SWE_ID
+        prefix = f"actions/workflows/{workflow}/runs?per_page=100&status="
+        for observed in ([(workflow, "waiting")], [(1, "queued")],
+                         [(workflow, "queued"), (workflow, "in_progress")]):
+            responses = {prefix + requested: dict(id=13, workflow_id=wf, status=status)
+                         for requested, (wf, status) in zip(("queued", "in_progress"), observed)}
+
+            def get(path):
+                rows = [responses[path]] if path in responses else []
+                return dict(total_count=len(rows), workflow_runs=rows)
+
+            with self.subTest(observed=observed), self.assertRaisesRegex(ValueError, "Inconsistent shared"):
+                gate.nonconflict(13, get)
 
 
 class GenerationChain(unittest.TestCase):
@@ -159,9 +193,9 @@ class GenerationChain(unittest.TestCase):
                 return current
             if path == "actions/runs/31":
                 return self.anchor_run
-            if path.startswith(f"actions/workflows/{gate.SWE_ID}/runs?"):
+            if path.startswith(f"actions/workflows/{gate.SWE_ID}/runs?created="):
                 return dict(total_count=2, workflow_runs=[self.anchor_run, current])
-            if path.startswith("actions/runs?"):
+            if path.startswith("actions/workflows/") and "/runs?per_page=100&status=" in path:
                 return dict(total_count=0, workflow_runs=[])
             if path == f"actions/workflows/{gate.SWE_ID}":
                 return dict(state="active")

@@ -1,5 +1,6 @@
 """Admit one bounded SWE acquisition for an eligible Pacific source day."""
 from datetime import date, datetime, time, timedelta, timezone
+from itertools import product
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import json
@@ -74,9 +75,15 @@ def jobs(run, get):
 
 
 def nonconflict(run_id, get):
-    for status in ("queued", "in_progress", "requested", "waiting", "pending"):
-        for run in complete(get("actions/runs?per_page=100&status=" + status), "workflow_runs"):
-            if run["workflow_id"] not in SHARED or run["id"] == run_id:
+    seen = set()
+    states = ("queued", "in_progress", "requested", "waiting", "pending")
+    for workflow, status in product(sorted(SHARED), states):
+        path = f"actions/workflows/{workflow}/runs?per_page=100&status={status}"
+        for run in complete(get(path), "workflow_runs"):
+            require(run["workflow_id"] == workflow and run["status"] == status
+                    and run["id"] not in seen, "Inconsistent shared workflow inventory")
+            seen.add(run["id"])
+            if run["id"] == run_id:
                 continue
             # A queued run without its preparation job is still a potential acquirer.
             peer_jobs = jobs(run, get)
