@@ -1,7 +1,7 @@
 {
   "feed_version": "RTW-NBM005",
-  "generated_at_utc": "2026-11-28T21:10:35Z",
-  "generated_at_local": "2026-11-28 01:10:35 PM PST",
+  "generated_at_utc": "2026-11-29T09:17:21Z",
+  "generated_at_local": "2026-11-29 01:17:21 AM PST",
   "model": "NOAA/NWS National Blend of Models",
   "product": "Wind central guidance and uncertainty",
   "description": "NBM median sustained wind/direction and median gust with 10th-90th percentile ranges.",
@@ -87,13 +87,13 @@
       "product": "NBM wind central guidance + p10-p90 uncertainty",
       "target_lead_hours": 6,
       "target_label": "+6 hr",
-      "model_cycle_utc": "2026-11-28T12:00:00Z",
-      "model_cycle_local": "2026-11-28 04:00:00 AM PST",
+      "model_cycle_utc": "2026-11-29T00:00:00Z",
+      "model_cycle_local": "2026-11-28 04:00:00 PM PST",
       "forecast_hour": 15,
       "forecast_hour_label": "f015",
-      "valid_time_utc": "2026-11-29T03:00:00Z",
-      "valid_time_local": "2026-11-28 07:00:00 PM PST",
-      "relative_url": "nbm/guidance/nbm_wind_guidance_20261128T12Z_f015.geojson",
+      "valid_time_utc": "2026-11-29T15:00:00Z",
+      "valid_time_local": "2026-11-29 07:00:00 AM PST",
+      "relative_url": "nbm/guidance/nbm_wind_guidance_20261129T00Z_f015.geojson",
       "feature_count": 1364,
       "land_mask": {
         "method": "maps::map.where world land polygons plus grid-cell coastal fringe, then hydrologic-California operational polygon",
@@ -154,24 +154,24 @@
       },
       "wind_p50_mph": {
         "min": 0,
-        "p50": 3.67701995,
-        "p75": 5.5408185,
-        "p90": 7.55251879,
-        "p95": 8.94646005,
-        "max": 15.73519148
+        "p50": 4.68210898,
+        "p75": 7.7272168,
+        "p90": 12.07145446,
+        "p95": 15.46043419,
+        "max": 47.51856657
       },
       "gust_p50_mph": {
-        "min": 0.84896877,
-        "p50": 6.87559279,
-        "p75": 9.54454299,
-        "p90": 12.62112115,
-        "p95": 14.54419627,
-        "max": 25.20177165
+        "min": 1.01525367,
+        "p50": 8.4669269,
+        "p75": 13.25033554,
+        "p90": 19.98839925,
+        "p95": 24.22085272,
+        "max": 57.44362921
       },
-      "recommended_gust_scale_mph": 15,
+      "recommended_gust_scale_mph": 24.22085272,
       "color_scale_reference": "95th percentile of NBM median gust, clamped to 15-70 mph",
-      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/core/blend.t12z.core.f015.co.grib2",
-      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/qmd/blend.t12z.qmd.f015.co.grib2"
+      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/core/blend.t00z.core.f015.co.grib2",
+      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/qmd/blend.t00z.qmd.f015.co.grib2"
     },
     {
       "feed_version": "RTW-NBM005",
@@ -179,13 +179,13 @@
       "product": "NBM wind central guidance + p10-p90 uncertainty",
       "target_lead_hours": 12,
       "target_label": "+12 hr",
-      "model_cycle_utc": "2026-11-28T12:00:00Z",
-      "model_cycle_local": "2026-11-28 04:00:00 AM PST",
+      "model_cycle_utc": "2026-11-29T00:00:00Z",
+      "model_cycle_local": "2026-11-28 04:00:00 PM PST",
       "forecast_hour": 21,
       "forecast_hour_label": "f021",
-      "valid_time_utc": "2026-11-29T09:00:00Z",
-      "valid_time_local": "2026-11-29 01:00:00 AM PST",
-      "relative_url": "nbm/guidance/nbm_wind_guidance_20261128T12Z_f021.geojson",
+      "valid_time_utc": "2026-11-29T21:00:00Z",
+      "valid_time_local": "2026-11-29 01:00:00 PM PST",
+      "relative_url": "nbm/guidance/nbm_wind_guidance_20261129T00Z_f021.geojson",
       "feature_count": 1364,
       "land_mask": {
         "method": "maps::map.where world land polygons plus grid-cell coastal fringe, then hydrologic-California operational polygon",
@@ -245,25 +245,25 @@
         "resolution_degrees": 0.25
       },
       "wind_p50_mph": {
-        "min": 0,
-        "p50": 4.09210585,
-        "p75": 6.59078047,
-        "p90": 10.13217609,
-        "p95": 12.30569748,
-        "max": 26.5484073
+        "min": 0.91356254,
+        "p50": 8.7491947,
+        "p75": 11.88258321,
+        "p90": 15.42961256,
+        "p95": 18.38636364,
+        "max": 32.00586077
       },
       "gust_p50_mph": {
-        "min": 0.96892001,
-        "p50": 7.37398219,
-        "p75": 10.98246242,
-        "p90": 15.35139361,
-        "p95": 18.13536932,
-        "max": 41.22449893
+        "min": 4.02648533,
+        "p50": 16.52864397,
+        "p75": 22.07839343,
+        "p90": 27.88636364,
+        "p95": 31.11693585,
+        "max": 44.86287581
       },
-      "recommended_gust_scale_mph": 18.13536932,
+      "recommended_gust_scale_mph": 31.11693585,
       "color_scale_reference": "95th percentile of NBM median gust, clamped to 15-70 mph",
-      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/core/blend.t12z.core.f021.co.grib2",
-      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/qmd/blend.t12z.qmd.f021.co.grib2"
+      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/core/blend.t00z.core.f021.co.grib2",
+      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/qmd/blend.t00z.qmd.f021.co.grib2"
     },
     {
       "feed_version": "RTW-NBM005",
@@ -271,13 +271,13 @@
       "product": "NBM wind central guidance + p10-p90 uncertainty",
       "target_lead_hours": 18,
       "target_label": "+18 hr",
-      "model_cycle_utc": "2026-11-28T12:00:00Z",
-      "model_cycle_local": "2026-11-28 04:00:00 AM PST",
+      "model_cycle_utc": "2026-11-29T00:00:00Z",
+      "model_cycle_local": "2026-11-28 04:00:00 PM PST",
       "forecast_hour": 27,
       "forecast_hour_label": "f027",
-      "valid_time_utc": "2026-11-29T15:00:00Z",
-      "valid_time_local": "2026-11-29 07:00:00 AM PST",
-      "relative_url": "nbm/guidance/nbm_wind_guidance_20261128T12Z_f027.geojson",
+      "valid_time_utc": "2026-11-30T03:00:00Z",
+      "valid_time_local": "2026-11-29 07:00:00 PM PST",
+      "relative_url": "nbm/guidance/nbm_wind_guidance_20261129T00Z_f027.geojson",
       "feature_count": 1364,
       "land_mask": {
         "method": "maps::map.where world land polygons plus grid-cell coastal fringe, then hydrologic-California operational polygon",
@@ -338,24 +338,24 @@
       },
       "wind_p50_mph": {
         "min": 0,
-        "p50": 4.78969443,
-        "p75": 7.96301785,
-        "p90": 12.23218728,
-        "p95": 15.64619273,
-        "max": 47.37227094
+        "p50": 8.91169694,
+        "p75": 12.92218258,
+        "p90": 17.15168218,
+        "p95": 19.82755123,
+        "max": 38.06840551
       },
       "gust_p50_mph": {
-        "min": 1.11345293,
-        "p50": 8.77060218,
-        "p75": 13.40908532,
-        "p90": 20.28832543,
-        "p95": 24.35155691,
-        "max": 57.6650859
+        "min": 2.05891195,
+        "p50": 15.87201369,
+        "p75": 23.57652559,
+        "p90": 30.40016553,
+        "p95": 34.52116142,
+        "max": 54.89799571
       },
-      "recommended_gust_scale_mph": 24.35155691,
+      "recommended_gust_scale_mph": 34.52116142,
       "color_scale_reference": "95th percentile of NBM median gust, clamped to 15-70 mph",
-      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/core/blend.t12z.core.f027.co.grib2",
-      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/qmd/blend.t12z.qmd.f027.co.grib2"
+      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/core/blend.t00z.core.f027.co.grib2",
+      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/qmd/blend.t00z.qmd.f027.co.grib2"
     },
     {
       "feed_version": "RTW-NBM005",
@@ -363,13 +363,13 @@
       "product": "NBM wind central guidance + p10-p90 uncertainty",
       "target_lead_hours": 24,
       "target_label": "+24 hr",
-      "model_cycle_utc": "2026-11-28T12:00:00Z",
-      "model_cycle_local": "2026-11-28 04:00:00 AM PST",
+      "model_cycle_utc": "2026-11-29T00:00:00Z",
+      "model_cycle_local": "2026-11-28 04:00:00 PM PST",
       "forecast_hour": 33,
       "forecast_hour_label": "f033",
-      "valid_time_utc": "2026-11-29T21:00:00Z",
-      "valid_time_local": "2026-11-29 01:00:00 PM PST",
-      "relative_url": "nbm/guidance/nbm_wind_guidance_20261128T12Z_f033.geojson",
+      "valid_time_utc": "2026-11-30T09:00:00Z",
+      "valid_time_local": "2026-11-30 01:00:00 AM PST",
+      "relative_url": "nbm/guidance/nbm_wind_guidance_20261129T00Z_f033.geojson",
       "feature_count": 1364,
       "land_mask": {
         "method": "maps::map.where world land polygons plus grid-cell coastal fringe, then hydrologic-California operational polygon",
@@ -429,25 +429,25 @@
         "resolution_degrees": 0.25
       },
       "wind_p50_mph": {
-        "min": 0.61178418,
-        "p50": 9.00161059,
-        "p75": 12.1556684,
-        "p90": 15.89674078,
-        "p95": 18.65057489,
-        "max": 32.43154975
+        "min": 0.05376409,
+        "p50": 9.41272593,
+        "p75": 15.12793598,
+        "p90": 20.21398085,
+        "p95": 23.20924302,
+        "max": 48.58603257
       },
       "gust_p50_mph": {
-        "min": 3.8027917,
-        "p50": 16.91031004,
-        "p75": 22.75053687,
-        "p90": 28.52120616,
-        "p95": 31.50411596,
-        "max": 44.79464925
+        "min": 2.39271654,
+        "p50": 16.66343057,
+        "p75": 26.05969265,
+        "p90": 34.17870884,
+        "p95": 38.23745079,
+        "max": 62.64025591
       },
-      "recommended_gust_scale_mph": 31.50411596,
+      "recommended_gust_scale_mph": 38.23745079,
       "color_scale_reference": "95th percentile of NBM median gust, clamped to 15-70 mph",
-      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/core/blend.t12z.core.f033.co.grib2",
-      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/qmd/blend.t12z.qmd.f033.co.grib2"
+      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/core/blend.t00z.core.f033.co.grib2",
+      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/qmd/blend.t00z.qmd.f033.co.grib2"
     },
     {
       "feed_version": "RTW-NBM005",
@@ -455,13 +455,13 @@
       "product": "NBM wind central guidance + p10-p90 uncertainty",
       "target_lead_hours": 30,
       "target_label": "+30 hr",
-      "model_cycle_utc": "2026-11-28T12:00:00Z",
-      "model_cycle_local": "2026-11-28 04:00:00 AM PST",
+      "model_cycle_utc": "2026-11-29T00:00:00Z",
+      "model_cycle_local": "2026-11-28 04:00:00 PM PST",
       "forecast_hour": 39,
       "forecast_hour_label": "f039",
-      "valid_time_utc": "2026-11-30T03:00:00Z",
-      "valid_time_local": "2026-11-29 07:00:00 PM PST",
-      "relative_url": "nbm/guidance/nbm_wind_guidance_20261128T12Z_f039.geojson",
+      "valid_time_utc": "2026-11-30T15:00:00Z",
+      "valid_time_local": "2026-11-30 07:00:00 AM PST",
+      "relative_url": "nbm/guidance/nbm_wind_guidance_20261129T00Z_f039.geojson",
       "feature_count": 1364,
       "land_mask": {
         "method": "maps::map.where world land polygons plus grid-cell coastal fringe, then hydrologic-California operational polygon",
@@ -522,24 +522,24 @@
       },
       "wind_p50_mph": {
         "min": 0,
-        "p50": 9.2247338,
-        "p75": 13.04244027,
-        "p90": 17.52058429,
-        "p95": 20.27525613,
-        "max": 37.62951861
+        "p50": 7.53629429,
+        "p75": 13.58636811,
+        "p90": 19.36658017,
+        "p95": 22.61435218,
+        "max": 36.77232462
       },
       "gust_p50_mph": {
-        "min": 2.46734073,
-        "p50": 16.33108894,
-        "p75": 24.24134306,
-        "p90": 31.17691929,
-        "p95": 34.90849812,
-        "max": 55.07448998
+        "min": 2.21014674,
+        "p50": 12.61028096,
+        "p75": 23.91100349,
+        "p90": 32.75977541,
+        "p95": 36.64110594,
+        "max": 59.41437008
       },
-      "recommended_gust_scale_mph": 34.90849812,
+      "recommended_gust_scale_mph": 36.64110594,
       "color_scale_reference": "95th percentile of NBM median gust, clamped to 15-70 mph",
-      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/core/blend.t12z.core.f039.co.grib2",
-      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/qmd/blend.t12z.qmd.f039.co.grib2"
+      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/core/blend.t00z.core.f039.co.grib2",
+      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/qmd/blend.t00z.qmd.f039.co.grib2"
     },
     {
       "feed_version": "RTW-NBM005",
@@ -547,105 +547,13 @@
       "product": "NBM wind central guidance + p10-p90 uncertainty",
       "target_lead_hours": 48,
       "target_label": "+48 hr",
-      "model_cycle_utc": "2026-11-28T12:00:00Z",
-      "model_cycle_local": "2026-11-28 04:00:00 AM PST",
+      "model_cycle_utc": "2026-11-29T00:00:00Z",
+      "model_cycle_local": "2026-11-28 04:00:00 PM PST",
       "forecast_hour": 57,
       "forecast_hour_label": "f057",
-      "valid_time_utc": "2026-11-30T21:00:00Z",
-      "valid_time_local": "2026-11-30 01:00:00 PM PST",
-      "relative_url": "nbm/guidance/nbm_wind_guidance_20261128T12Z_f057.geojson",
-      "feature_count": 1364,
-      "land_mask": {
-        "method": "maps::map.where world land polygons plus grid-cell coastal fringe, then hydrologic-California operational polygon",
-        "polygon_database": "maps::world",
-        "coastal_buffer_cells": 1,
-        "operational_mask_id": "hydrologic_ca_operational_v1",
-        "operational_mask_label": "Hydrologic California operational envelope: southern Oregon, western/southern Nevada, and lower Colorado context",
-        "operational_mask_vertices": [
-          {
-            "lon": -125.5,
-            "lat": 31
-          },
-          {
-            "lon": -125.5,
-            "lat": 43.5
-          },
-          {
-            "lon": -119.75,
-            "lat": 43.5
-          },
-          {
-            "lon": -119,
-            "lat": 42
-          },
-          {
-            "lon": -117.5,
-            "lat": 40
-          },
-          {
-            "lon": -116,
-            "lat": 38
-          },
-          {
-            "lon": -114,
-            "lat": 36.5
-          },
-          {
-            "lon": -112.5,
-            "lat": 35
-          },
-          {
-            "lon": -112.5,
-            "lat": 31
-          }
-        ],
-        "source_grid_points": 2805,
-        "mapped_land_points": 1944,
-        "coastal_fringe_points": 109,
-        "land_and_coast_points": 2053,
-        "outside_operational_mask_removed": 689,
-        "retained_points": 1364,
-        "offshore_points_removed": 752
-      },
-      "grid": {
-        "nx": 55,
-        "ny": 51,
-        "resolution_degrees": 0.25
-      },
-      "wind_p50_mph": {
-        "min": 0.37743379,
-        "p50": 8.14893522,
-        "p75": 11.42102496,
-        "p90": 16.24740292,
-        "p95": 19.50673206,
-        "max": 27.22865963
-      },
-      "gust_p50_mph": {
-        "min": 3.71382874,
-        "p50": 14.64504295,
-        "p75": 20.72391173,
-        "p90": 29.22201593,
-        "p95": 32.27204501,
-        "max": 42.30270222
-      },
-      "recommended_gust_scale_mph": 32.27204501,
-      "color_scale_reference": "95th percentile of NBM median gust, clamped to 15-70 mph",
-      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/core/blend.t12z.core.f057.co.grib2",
-      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/qmd/blend.t12z.qmd.f057.co.grib2"
-    },
-    {
-      "feed_version": "RTW-NBM005",
-      "model": "NOAA/NWS National Blend of Models",
-      "product": "NBM wind central guidance + p10-p90 uncertainty",
-      "target_lead_hours": 54,
-      "target_label": "+54 hr",
-      "model_cycle_utc": "2026-11-28T12:00:00Z",
-      "model_cycle_local": "2026-11-28 04:00:00 AM PST",
-      "forecast_hour": 63,
-      "forecast_hour_label": "f063",
-      "valid_time_utc": "2026-12-01T03:00:00Z",
-      "valid_time_local": "2026-11-30 07:00:00 PM PST",
-      "relative_url": "nbm/guidance/nbm_wind_guidance_20261128T12Z_f063.geojson",
+      "valid_time_utc": "2026-12-01T09:00:00Z",
+      "valid_time_local": "2026-12-01 01:00:00 AM PST",
+      "relative_url": "nbm/guidance/nbm_wind_guidance_20261129T00Z_f057.geojson",
       "feature_count": 1364,
       "land_mask": {
         "method": "maps::map.where world land polygons plus grid-cell coastal fringe, then hydrologic-California operational polygon",
@@ -706,24 +614,116 @@
       },
       "wind_p50_mph": {
         "min": 0,
-        "p50": 5.01366768,
-        "p75": 7.58773823,
-        "p90": 9.99497137,
-        "p95": 11.80591782,
-        "max": 21.61620884
+        "p50": 4.1894014,
+        "p75": 6.71954411,
+        "p90": 10.04799794,
+        "p95": 11.81010312,
+        "max": 18.34437634
       },
       "gust_p50_mph": {
-        "min": 0.66057847,
-        "p50": 9.2390502,
-        "p75": 13.05723202,
-        "p90": 17.06252908,
-        "p95": 19.82773354,
-        "max": 32.76194524
+        "min": 0.55385648,
+        "p50": 7.78622718,
+        "p75": 11.34929201,
+        "p90": 15.96116902,
+        "p95": 18.12370481,
+        "max": 28.41155154
       },
-      "recommended_gust_scale_mph": 19.82773354,
+      "recommended_gust_scale_mph": 18.12370481,
       "color_scale_reference": "95th percentile of NBM median gust, clamped to 15-70 mph",
-      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/core/blend.t12z.core.f063.co.grib2",
-      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261128/12/qmd/blend.t12z.qmd.f063.co.grib2"
+      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/core/blend.t00z.core.f057.co.grib2",
+      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/qmd/blend.t00z.qmd.f057.co.grib2"
+    },
+    {
+      "feed_version": "RTW-NBM005",
+      "model": "NOAA/NWS National Blend of Models",
+      "product": "NBM wind central guidance + p10-p90 uncertainty",
+      "target_lead_hours": 54,
+      "target_label": "+54 hr",
+      "model_cycle_utc": "2026-11-29T00:00:00Z",
+      "model_cycle_local": "2026-11-28 04:00:00 PM PST",
+      "forecast_hour": 63,
+      "forecast_hour_label": "f063",
+      "valid_time_utc": "2026-12-01T15:00:00Z",
+      "valid_time_local": "2026-12-01 07:00:00 AM PST",
+      "relative_url": "nbm/guidance/nbm_wind_guidance_20261129T00Z_f063.geojson",
+      "feature_count": 1364,
+      "land_mask": {
+        "method": "maps::map.where world land polygons plus grid-cell coastal fringe, then hydrologic-California operational polygon",
+        "polygon_database": "maps::world",
+        "coastal_buffer_cells": 1,
+        "operational_mask_id": "hydrologic_ca_operational_v1",
+        "operational_mask_label": "Hydrologic California operational envelope: southern Oregon, western/southern Nevada, and lower Colorado context",
+        "operational_mask_vertices": [
+          {
+            "lon": -125.5,
+            "lat": 31
+          },
+          {
+            "lon": -125.5,
+            "lat": 43.5
+          },
+          {
+            "lon": -119.75,
+            "lat": 43.5
+          },
+          {
+            "lon": -119,
+            "lat": 42
+          },
+          {
+            "lon": -117.5,
+            "lat": 40
+          },
+          {
+            "lon": -116,
+            "lat": 38
+          },
+          {
+            "lon": -114,
+            "lat": 36.5
+          },
+          {
+            "lon": -112.5,
+            "lat": 35
+          },
+          {
+            "lon": -112.5,
+            "lat": 31
+          }
+        ],
+        "source_grid_points": 2805,
+        "mapped_land_points": 1944,
+        "coastal_fringe_points": 109,
+        "land_and_coast_points": 2053,
+        "outside_operational_mask_removed": 689,
+        "retained_points": 1364,
+        "offshore_points_removed": 752
+      },
+      "grid": {
+        "nx": 55,
+        "ny": 51,
+        "resolution_degrees": 0.25
+      },
+      "wind_p50_mph": {
+        "min": 0,
+        "p50": 5.24287536,
+        "p75": 8.4965663,
+        "p90": 12.29944748,
+        "p95": 16.33239307,
+        "max": 27.29688619
+      },
+      "gust_p50_mph": {
+        "min": 1.11951503,
+        "p50": 9.31700743,
+        "p75": 14.53336391,
+        "p90": 20.05532391,
+        "p95": 23.14137437,
+        "max": 37.22239621
+      },
+      "recommended_gust_scale_mph": 23.14137437,
+      "color_scale_reference": "95th percentile of NBM median gust, clamped to 15-70 mph",
+      "source_core": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/core/blend.t00z.core.f063.co.grib2",
+      "source_qmd": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261129/00/qmd/blend.t00z.qmd.f063.co.grib2"
     }
   ]
 }
