@@ -1,10 +1,10 @@
-name: SCAN and SNOTEL SMS synthetic hosted qualification
+name: Bounded SCAN runtime provisioning proof
 
 'on':
   workflow_dispatch:
     inputs:
-      expected_source_sha:
-        description: Exact reviewed integration commit (synthetic tests only)
+      expected_proof_sha:
+        description: Reviewed proof workflow commit
         required: true
         type: string
 
@@ -12,66 +12,131 @@ permissions:
   contents: read
 
 jobs:
-  synthetic-qualification:
+  provision:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'dbo99/brim-live-data-feeds' && github.ref == 'refs/heads/codex/scan-apt-route-provision-only-r1' && github.run_number == 7 && github.run_attempt == 1 && github.sha == inputs.expected_proof_sha }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 50
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
-      - name: Check out the dispatched source
-        uses: actions/checkout@v6
+      - name: Check out the reviewed provisioner
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
+          ref: cd8cc76d65e74cb2a9dccc2f7760fb8ed98a88f0
           persist-credentials: false
+          fetch-depth: 1
 
-      - name: Verify branch and source; refuse workflow reruns
-        env:
-          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+      - name: Verify the source tree and runner
+        shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_EVENT_NAME" = workflow_dispatch
-          test "$GITHUB_REF" = refs/heads/codex/sms-integration-hosted-qa-20261026
-          test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          mkdir -p "${RUNNER_TEMP}/sms-hosted-qa"
+          test "$(git rev-parse HEAD)" = cd8cc76d65e74cb2a9dccc2f7760fb8ed98a88f0
+          test "$(git rev-parse 'HEAD^{tree}')" = b0cb99225bbf1eded50afe11dfafc28faa2a638a
+          test -z "$(git status --porcelain --untracked-files=all)"
+          . /etc/os-release
+          test "$ID/$VERSION_ID" = ubuntu/24.04
 
-      - name: Prefer Canonical Ubuntu APT mirror with Azure fallback
+      - name: Replay regional and legacy APT mirror fixtures
+        timeout-minutes: 1
+        run: python3 -B tests/soil_moisture/test_scan_failure_recording.py -v ProvisioningFailureTests.test_configured_canonical_pool_with_different_regional_priorities
+
+      - name: Configure the supported Ubuntu mirrors
         timeout-minutes: 2
-        run: sudo bash scripts/configure_apt_mirror_order.sh
+        shell: bash
+        run: |
+          umask 077
+          sudo bash scripts/configure_apt_mirror_order.sh > "$RUNNER_TEMP/mirror-setup.log" 2>&1
 
-      - name: Set up R
+      - name: Set up the supported R runtime
         timeout-minutes: 12
         uses: ./.github/actions/setup-r-hardened
 
-      - name: Provision pinned packages with a cumulative body budget
-        timeout-minutes: 30
+      - name: Run the bounded provisioner
+        id: provision
+        timeout-minutes: 31
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          monitor="$RUNNER_TEMP/scan-runtime-monitor"
+          runtime="$RUNNER_TEMP/scan-runtime"
+          if python3 tests/soil_moisture/run_sms_hosted_qualification.py supervise \
+            --output "$monitor" --seconds 1800 -- \
+            python3 scripts/run_scan_operational.py \
+              --output "$RUNNER_TEMP/scan-provision-bounded" --root "$RUNNER_TEMP" --seconds 1770 -- \
+              python3 tests/soil_moisture/run_sms_hosted_qualification.py provision \
+                --output "$runtime" > "$RUNNER_TEMP/proof-supervisor.log" 2>&1
+          then
+            test -s "$runtime/RESOLVED_RUNTIME_LOCK.json"
+          else
+            python3 -B - "$runtime" "$monitor" 2>"$RUNNER_TEMP/proof-diagnostic.stderr" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, 'tests/soil_moisture')
+          from run_sms_hosted_qualification import provision_failure_path, report_provision_failure
+          runtime, monitor = map(Path, sys.argv[1:])
+          classification = 'SUPERVISOR_FAILURE'
+          if (monitor / 'SUPERVISION.json').is_file():
+              receipt = json.loads((monitor / 'SUPERVISION.json').read_bytes())
+              if receipt['completed'] and not receipt['reason'] and not receipt['remaining_group_processes']:
+                  classification = 'CHILD_FAILURE'
+          report_provision_failure(provision_failure_path(runtime), classification)
+          PY
+            exit 1
+          fi
+
+      - name: Report verified package routes and runtime lock
+        if: ${{ always() && (steps.provision.outcome == 'success' || steps.provision.outcome == 'failure') }}
+        timeout-minutes: 1
+        shell: bash
         env:
-          PYTHONDONTWRITEBYTECODE: '1'
+          PROVISION_OUTCOME: ${{ steps.provision.outcome }}
         run: |
-          python3 -B tests/soil_moisture/run_sms_hosted_qualification.py supervise \
-            --output "${RUNNER_TEMP}/sms-hosted-qa/setup-monitor" \
-            --seconds 1680 --trigger 3221225472 --ceiling 4294967296 -- \
-            python3 -B tests/soil_moisture/run_sms_hosted_qualification.py provision \
-              --output "${RUNNER_TEMP}/sms-hosted-qa/setup"
+          python3 -B - <<'PYQA'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
 
-      - name: Qualify native SCAN then NEW SNOTEL snapshot with external egress denied
-        timeout-minutes: 12
-        run: bash tests/soil_moisture/run_sms_hosted_qualification.sh
+          runtime = Path(os.environ["RUNNER_TEMP"]) / "scan-runtime"
+          def records(name):
+              path = runtime / name
+              return [json.loads(row) for row in path.read_text().splitlines()] if path.exists() else []
 
-      - name: Assemble bounded synthetic review evidence
-        if: ${{ always() }}
-        timeout-minutes: 2
-        run: |
-          python3 -B tests/soil_moisture/run_sms_hosted_qualification.py summarize \
-            --output "${RUNNER_TEMP}/sms-hosted-qa"
-
-      - name: Retain only synthetic qualification receipts
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: sms-hosted-qa-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 14
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/sms-hosted-qa/artifacts/*.json
-            ${{ runner.temp }}/sms-hosted-qa/artifacts/DIAGNOSTICS.txt
+          routes = records("APT_ROUTES.jsonl")
+          downloads = records("DOWNLOADS.jsonl")
+          mirror = Path("/etc/apt/apt-mirrors.txt")
+          lines = mirror.read_text().splitlines() if mirror.is_file() and mirror.stat().st_size <= 65536 else []
+          entries = [line.partition("#")[0].split() for line in lines]
+          regional = ["http://us-east-1.ec2.archive.ubuntu.com/ubuntu/", "priority:1"] in entries
+          regional &= ["https://archive.ubuntu.com/ubuntu/", "priority:2"] in entries
+          verified = aliases = canonical = apt_bytes = 0
+          for route, body in zip(routes, downloads):
+              algorithm, expected = route["catalog_digest"].split(":", 1)
+              field = {"md5sum": "md5", "sha256": "sha256"}[algorithm.lower()]
+              assert (route["file"], route["bytes"], route["resolved_url"]) == (body["file"], body["bytes"], body["url"])
+              assert body[field] == expected and 0 < body["bytes"] <= 134217728
+              verified += 1
+              apt_bytes += body["bytes"]
+              if route["planned_url"].startswith("mirror+file:"):
+                  aliases += 1
+                  canonical += int(body["url"].startswith("https://archive.ubuntu.com/ubuntu/pool/"))
+          assert aliases == canonical
+          summary = dict(apt_routes_recorded=len(routes), apt_bodies_verified=verified, apt_bytes=apt_bytes,
+                         alias_to_canonical=canonical, run170_regional_priorities=regional)
+          print("SCAN_QA_APT " + json.dumps(summary, sort_keys=True), flush=True)
+          if os.environ["PROVISION_OUTCOME"] == "success":
+              assert verified == len(routes)
+              spec = json.loads(Path("tests/soil_moisture/hosted_runtime_lock.json").read_text())
+              raw = (runtime / "RESOLVED_RUNTIME_LOCK.json").read_bytes()
+              lock = json.loads(raw)
+              core = {name:lock["selected"][name]["version"] for name in spec["core_packages"]}
+              assert core == spec["core_packages"] and lock["R"] == spec["r"]
+              assert 0 < lock["download_body_bytes"] <= lock["ceiling"] == spec["max_download_body_bytes"]
+              assert sum(row["bytes"] for row in downloads) == lock["download_body_bytes"]
+              print("SCAN_QA_LOCK " + json.dumps(dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw),
+                    R=lock["R"], core=core, downloaded_packages=len(lock["selected"]),
+                    reused_packages=len(lock["reused_platform_packages"]), download_body_bytes=lock["download_body_bytes"],
+                    source_index_sha256=lock["source_index_sha256"]), sort_keys=True))
+          PYQA
