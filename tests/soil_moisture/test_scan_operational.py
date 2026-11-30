@@ -413,12 +413,27 @@ class RenewableTests(unittest.TestCase):
 
 
     def test_run167_manual_provisioning_recovery(self):
+        self.check_provisioning_recovery(
+            167, 46102614945, "c7d2e95ee7388fa095c1746e98f04f3e8232d256",
+            "d94b0f9d4c30c09024b7a3c3865bc777fff38bf2", "08826f11600a6052dfbc00e2c9e685b25d898c3f",
+            (140848239270, 140848240374, 140849134424), 15245777656, 850,
+            "sha256:0b2124d1cfba6b37a673c0d03095b2dbc25bd4287992fc2caa367714e0a01a08")
+
+    def test_run170_manual_provisioning_recovery(self):
+        self.check_provisioning_recovery(
+            170, 46352577778, "c3f5c5ed2d3a85e9f035c5758178b8fd4f2d2321",
+            "b7604061866eba3444b3368d45c13d6f13d9ff5a", "cd76e0c1485c7e5dfc251b3a3033642e8e97b333",
+            (141629246221, 141629282844, 141630509220), 15346942706, 851,
+            "sha256:b9ad8fbb81cdc7c940edf3f7d18f098b305df31f1121157e628928f486de986b")
+
+    def check_provisioning_recovery(self, number, run_id, source, historical_supervisor,
+                                    historical_guard, job_ids, artifact_id, size, digest):
         from unittest.mock import patch
         # Project the authenticated job and artifact responses onto guard inputs.
         # The archive digest covers the reviewed initial admission and final NOT_RUN.
-        run = dict(id=g.RUN167_ID, run_number=167, run_attempt=1, workflow_id=g.WORKFLOW_ID,
+        run = dict(id=run_id, run_number=number, run_attempt=1, workflow_id=g.WORKFLOW_ID,
                    repository={"id":g.REPOSITORY_ID}, head_repository={"id":g.REPOSITORY_ID},
-                   path=g.WORKFLOW, head_sha=g.RUN167_SOURCE, head_branch="main",
+                   path=g.WORKFLOW, head_sha=source, head_branch="main",
                    event="workflow_dispatch", status="completed", conclusion="failure")
         rows = (
             (1, "Set up job", "success"),
@@ -442,25 +457,26 @@ class RenewableTests(unittest.TestCase):
         steps = [dict(number=n, name=name, conclusion=result, status="completed") for n,name,result in rows]
         common = dict(run_id=run["id"], run_attempt=1, head_sha=run["head_sha"], head_branch="main",
                       status="completed")
-        jobs = [dict(common,id=140848239270,name="prepare-candidate",conclusion="failure",steps=steps),
-                dict(common,id=140848240374,name="refuse-private-acquisition",conclusion="skipped",steps=[]),
-                dict(common,id=140849134424,name="publish-to-main",conclusion="skipped",steps=[])]
+        jobs = [dict(common,id=job_ids[0],name="prepare-candidate",conclusion="failure",steps=steps),
+                dict(common,id=job_ids[1],name="refuse-private-acquisition",conclusion="skipped",steps=[]),
+                dict(common,id=job_ids[2],name="publish-to-main",conclusion="skipped",steps=[])]
         origin = dict(id=run["id"],head_sha=run["head_sha"],head_branch="main",
                       repository_id=g.REPOSITORY_ID,head_repository_id=g.REPOSITORY_ID)
-        artifact = dict(id=15245777656,name="scan-control-46102614945-1",expired=False,size_in_bytes=850,
-                        workflow_run=origin,digest="sha256:0b2124d1cfba6b37a673c0d03095b2dbc25bd4287992fc2caa367714e0a01a08")
-
-        historical_supervisor = "d94b0f9d4c30c09024b7a3c3865bc777fff38bf2"
+        artifact = dict(id=artifact_id, name=f"scan-control-{run_id}-1", expired=False,
+                        size_in_bytes=size, workflow_run=origin, digest=digest)
+        endpoint = f"actions/runs/{run_id}/artifacts?per_page=100"
 
         def check(records=jobs, artifacts=None, event="workflow_dispatch", ancestor=True,
-                  supervisor=historical_supervisor):
+                  supervisor=historical_supervisor, guard_blob=historical_guard):
             listing = [artifact] if artifacts is None else artifacts
             routes = {f"actions/runs/{run['id']}/jobs?filter=all&per_page=100":
                       dict(jobs=records,total_count=len(records)),
-                      g.RUN167_ARTIFACTS:dict(artifacts=listing,total_count=len(listing))}
+                      endpoint:dict(artifacts=listing,total_count=len(listing))}
             def git_blob(args, **kwargs):
-                if args[-1] == f"{g.RUN167_SOURCE}:scripts/run_scan_operational.py":
+                if args[-1] == f"{source}:scripts/run_scan_operational.py":
                     return supervisor
+                if args[-1] == f"{source}:scripts/scan_operational_guard.py":
+                    return guard_blob
                 return "b"*40
 
             with patch.object(g,"github",side_effect=routes.__getitem__), patch.object(
@@ -469,20 +485,23 @@ class RenewableTests(unittest.TestCase):
                 g.initial_refusal(ROOT,run,recovery_event=event)
 
         check()
-        # Even equality with HEAD cannot substitute for run167's reviewed blob.
+        for other_guard in ("e"*40, "b"*40):
+            with self.assertRaisesRegex(g.Refused, "UNKNOWN_PRIOR_ADMISSION_CODE"):
+                check(guard_blob=other_guard)
+        # Even equality with HEAD cannot substitute for the reviewed supervisor.
         for other in ("e"*40, "b"*40):
             with self.subTest(supervisor=other), self.assertRaisesRegex(g.Refused, "UNKNOWN_PRIOR_ADMISSION_CODE"):
                 check(supervisor=other)
         with patch.dict(run, id=42), self.assertRaisesRegex(g.Refused, "UNKNOWN_PRIOR_ADMISSION_CODE"):
             check()
-        self.assertTrue(g.valid_history_endpoint(g.RUN167_ARTIFACTS))
-        self.assertFalse(g.valid_history_endpoint(g.RUN167_ARTIFACTS.replace(str(run["id"]), "1")))
+        self.assertTrue(g.valid_history_endpoint(endpoint))
+        self.assertFalse(g.valid_history_endpoint(endpoint.replace(str(run["id"]), "1")))
         for key, bad in (("id",1), ("head_sha","f"*40), ("run_number",168), ("run_attempt",2),
                          ("path","other"), ("workflow_id",1), ("head_repository",{"id":0})):
             with self.subTest(key=key), patch.dict(run,{key:bad}), self.assertRaises(g.Refused):
                 check()
         for kwargs in (dict(event=None),dict(event="schedule"),dict(ancestor=False),
-                       dict(records=jobs[:-1]),dict(records=jobs+[jobs[-1]]),
+                       dict(records=[dict(jobs[0],id=42),*jobs[1:]]), dict(records=jobs[:-1]),dict(records=jobs+[jobs[-1]]),
                        dict(records=[*jobs[:2],dict(jobs[-1],conclusion="success")])):
             with self.assertRaises(g.Refused):
                 check(**kwargs)
@@ -547,6 +566,7 @@ class RenewableTests(unittest.TestCase):
         routes = [("actions/runs/12", "GITHUB_RUN_DETAIL"), ("pulls/1", "GITHUB_REVIEWED_PR"),
                   ("actions/runs/12/jobs?filter=all&per_page=100", "GITHUB_PRIOR_JOBS"),
                   (g.RUN167_ARTIFACTS, "GITHUB_PRIOR_CONTROL"),
+                  (g.RUN170_ARTIFACTS, "GITHUB_PRIOR_CONTROL"),
                   (g.history_path([dt.date(2026,11,25)], recovery=True), "GITHUB_RUN_HISTORY")]
         for route, stage in routes:
             with patch.dict(os.environ, GH_TOKEN=secret), patch.object(g.urllib.request, "build_opener") as opener:
