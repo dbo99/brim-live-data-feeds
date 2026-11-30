@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import NamedTuple
 import re
 import shutil
 import stat
@@ -171,24 +172,56 @@ def complete_history(response, key):
     return rows
 
 
-# The reviewed run167 archive contains the ADMITTED and NOT_RUN receipts only.
-# Its GitHub digest binds both records, including the historical policy digest.
+# Each reviewed archive binds the original policy digest and the ADMITTED and
+# NOT_RUN receipts. Only these exact manual runs may fail after initial admission.
 RUN167_ID = 46102614945
 RUN167_SOURCE = "c7d2e95ee7388fa095c1746e98f04f3e8232d256"
 RUN167_SUPERVISOR_BLOB = "d94b0f9d4c30c09024b7a3c3865bc777fff38bf2"
 RUN167_ARTIFACTS = f"actions/runs/{RUN167_ID}/artifacts?per_page=100"
 RUN167_DIGEST = "sha256:0b2124d1cfba6b37a673c0d03095b2dbc25bd4287992fc2caa367714e0a01a08"
+RUN170_ID = 46352577778
+RUN170_ARTIFACTS = f"actions/runs/{RUN170_ID}/artifacts?per_page=100"
+PR82_GUARD_BLOB = "cd76e0c1485c7e5dfc251b3a3033642e8e97b333"
 
 
-def require_run167_control():
-    rows = complete_history(github(RUN167_ARTIFACTS), "artifacts")
+class ProvisioningRefusal(NamedTuple):
+    number: int
+    source: str
+    supervisor_blob: str
+    guard_blob: str
+    jobs: dict[str, int]
+    artifacts_path: str
+    artifact_id: int
+    size: int
+    digest: str
+
+
+PROVISIONING_REFUSALS = {
+    RUN167_ID: ProvisioningRefusal(
+        167, RUN167_SOURCE, RUN167_SUPERVISOR_BLOB, "08826f11600a6052dfbc00e2c9e685b25d898c3f",
+        {"prepare-candidate": 140848239270, "refuse-private-acquisition": 140848240374,
+         "publish-to-main": 140849134424},
+        RUN167_ARTIFACTS, 15245777656, 850,
+        RUN167_DIGEST),
+    RUN170_ID: ProvisioningRefusal(
+        170, "c3f5c5ed2d3a85e9f035c5758178b8fd4f2d2321", "b7604061866eba3444b3368d45c13d6f13d9ff5a",
+        PR82_GUARD_BLOB,
+        {"prepare-candidate": 141629246221, "refuse-private-acquisition": 141629282844,
+         "publish-to-main": 141630509220},
+        RUN170_ARTIFACTS, 15346942706, 851,
+        "sha256:b9ad8fbb81cdc7c940edf3f7d18f098b305df31f1121157e628928f486de986b"),
+}
+
+
+def require_provisioning_control(run_id, refusal):
+    rows = complete_history(github(refusal.artifacts_path), "artifacts")
     require(len(rows) == 1, "PRIOR_CONTROL_UNPROVED")
     record = rows[0]
-    require(record["id"] == 15245777656 and record["name"] == f"scan-control-{RUN167_ID}-1"
-            and record["expired"] is False and record["size_in_bytes"] == 850
-            and record["digest"] == RUN167_DIGEST, "PRIOR_CONTROL_UNPROVED")
+    require(record["id"] == refusal.artifact_id and record["name"] == f"scan-control-{run_id}-1"
+            and record["expired"] is False and record["size_in_bytes"] == refusal.size
+            and record["digest"] == refusal.digest, "PRIOR_CONTROL_UNPROVED")
     origin = record["workflow_run"]
-    require(origin["id"] == RUN167_ID and origin["head_sha"] == RUN167_SOURCE
+    require(origin["id"] == run_id and origin["head_sha"] == refusal.source
             and origin["head_branch"] == "main" and origin["repository_id"] == REPOSITORY_ID
             and origin["head_repository_id"] == REPOSITORY_ID, "WRONG_PRIOR_CONTROL")
 
@@ -202,10 +235,10 @@ def initial_refusal(root, run, *, recovery_event=None):
             "PRIOR_SPEND_OR_UNKNOWN")
     source = run["head_sha"]
     require(isinstance(source,str) and re.fullmatch(r"[0-9a-f]{40}",source), "WRONG_HISTORY_SOURCE")
-    provisioning_failure = run["id"] == RUN167_ID
-    if provisioning_failure:
-        require(recovery_event == "workflow_dispatch" and run["run_number"] == 167
-                and source == RUN167_SOURCE and run["path"] == WORKFLOW
+    refusal = PROVISIONING_REFUSALS.get(run["id"])
+    if refusal:
+        require(recovery_event == "workflow_dispatch" and run["run_number"] == refusal.number
+                and source == refusal.source and run["path"] == WORKFLOW
                 and run["head_repository"]["id"] == REPOSITORY_ID, "WRONG_RECOVERY_PREDECESSOR")
         require(subprocess.run(["git", "merge-base", "--is-ancestor", source, "HEAD"],
                                cwd=root, timeout=5).returncode == 0, "UNKNOWN_PRIOR_ADMISSION_CODE")
@@ -218,8 +251,13 @@ def initial_refusal(root, run, *, recovery_event=None):
     trusted.add("08826f11600a6052dfbc00e2c9e685b25d898c3f")
     if recovery_event:
         trusted.add("b45021394fc3a1d00456ba0a18c8712e1b7493a3")  # reviewed PR68 guard
+    if refusal:
+        trusted = {refusal.guard_blob}
+    elif recovery_event == "schedule":
+        # Keep the reviewed guard for out-of-campaign crons across this transition.
+        trusted.add(PR82_GUARD_BLOB)
     supervisor_path = "scripts/run_scan_operational.py"
-    expected_supervisor = RUN167_SUPERVISOR_BLOB if provisioning_failure else blob("HEAD", supervisor_path)
+    expected_supervisor = refusal.supervisor_blob if refusal else blob("HEAD", supervisor_path)
     require(blob(source, "scripts/scan_operational_guard.py") in trusted and
             blob(source, supervisor_path) == expected_supervisor,
             "UNKNOWN_PRIOR_ADMISSION_CODE")
@@ -245,11 +283,8 @@ def initial_refusal(root, run, *, recovery_event=None):
     results = [(s["name"], s["conclusion"]) for s in steps]
     setup = ("Prefer Canonical Ubuntu APT mirror with Azure fallback", "Set up R",
              "Provision the supported bounded SCAN runtime")
-    if provisioning_failure:
-        require({j["name"]: j["id"] for j in jobs} == {
-            "prepare-candidate": 140848239270, "refuse-private-acquisition": 140848240374,
-            "publish-to-main": 140849134424,
-        }, "WRONG_PRIOR_JOB")
+    if refusal:
+        require({j["name"]: j["id"] for j in jobs} == refusal.jobs, "WRONG_PRIOR_JOB")
         require(numbers == [*range(1, 16), 30, 31] and results[:6] == [
             ("Set up job", "success"), ("Check out source event", "success"),
             ("Require finite manual or scheduled admission", "success"),
@@ -280,8 +315,8 @@ def initial_refusal(root, run, *, recovery_event=None):
         ("Post Check out source event", "success"),
         ("Complete job", "success"),
     ], "PRIOR_SPEND_OR_UNKNOWN")
-    if provisioning_failure:
-        require_run167_control()
+    if refusal:
+        require_provisioning_control(run["id"], refusal)
 
 
 def manual_recovery(root, recovery, env, anchor, outside, start):
@@ -531,7 +566,7 @@ def github(path):
     request = urllib.request.Request("https://api.github.com/repos/"+REPOSITORY+"/"+path, headers=headers)
     if path.startswith("pulls/"):
         stage = "GITHUB_REVIEWED_PR"
-    elif path == RUN167_ARTIFACTS:
+    elif path in (RUN167_ARTIFACTS, RUN170_ARTIFACTS):
         stage = "GITHUB_PRIOR_CONTROL"
     elif "/jobs?" in path:
         stage = "GITHUB_PRIOR_JOBS"
@@ -552,7 +587,7 @@ def github(path):
 def valid_history_endpoint(path):
     if re.fullmatch(r"pulls/[1-9][0-9]*", path):
         return True
-    if re.fullmatch(r"actions/runs/[1-9][0-9]*(?:/jobs\?filter=all&per_page=100)?", path) or path in (LEGACY_HISTORY, RUN167_ARTIFACTS):
+    if re.fullmatch(r"actions/runs/[1-9][0-9]*(?:/jobs\?filter=all&per_page=100)?", path) or path in (LEGACY_HISTORY, RUN167_ARTIFACTS, RUN170_ARTIFACTS):
         return True
     match = re.fullmatch(rf"actions/workflows/{WORKFLOW_ID}/runs\?created=([0-9-]+)\.\.([0-9-]+)&per_page=100", path)
     if not match:
