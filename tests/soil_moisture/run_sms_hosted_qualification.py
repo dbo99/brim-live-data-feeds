@@ -151,7 +151,7 @@ PROVISION_ERRORS = {
     'AssertionError', 'CalledProcessError', 'TimeoutExpired', 'TimeoutError',
     'FileNotFoundError', 'FileExistsError', 'PermissionError', 'OSError',
     'HTTPError', 'URLError', 'RuntimeError', 'ValueError', 'KeyError',
-    'OTHER',
+    'AptRouteError', 'OTHER',
 }
 
 
@@ -179,7 +179,11 @@ def report_provision_failure(report, classification):
     stage = stage if isinstance(stage, str) and stage in PROVISION_STAGES else 'UNAVAILABLE'
     error = error if isinstance(error, str) and error in PROVISION_ERRORS else 'UNAVAILABLE'
     code = code if type(code) is int and -127 <= code <= 599 else 'unavailable'
-    print(f'Provisioning {classification} stage={stage} exception_class={error} status={code}')
+    predicate = record.get('predicate')
+    detail = ''
+    if stage == 'APT_ROUTE' and error == 'AptRouteError' and isinstance(predicate, str) and predicate in APT_PREDICATES:
+        detail = f' predicate={predicate}'
+    print(f'Provisioning {classification} stage={stage} exception_class={error} status={code}{detail}')
 
 
 # Preserve the corrected supervisor pattern: immediate sampled RSS action and
@@ -247,33 +251,65 @@ def dcf(text):
         else:key,value=line.split(':',1);row[key]=value.strip()
     return records
 
+APT_PREDICATES = {
+    'PLAN_FIELDS', 'PACKAGE_NAME', 'PACKAGE_SIZE', 'CATALOG_DIGEST', 'URL_COMPONENTS',
+    'DIRECT_ORIGIN', 'MIRROR_REFERENCE', 'POOL_PATH', 'MIRROR_FILE', 'CANONICAL_ENTRY',
+}
+APT_MIRROR_FILE = Path('/etc/apt/apt-mirrors.txt')
+CANONICAL_ARCHIVE = 'https://archive.ubuntu.com/ubuntu/'
+APT_PACKAGE_LIMIT = 128 * 1024**2
+
+
+class AptRouteError(ValueError):
+    """Only a fixed predicate name may leave provisioning scratch."""
+
+
 def apt_download_url(planned_url, mirror_text=None):
-    """Resolve only the supported runner mirror-file transport to official URLs."""
-    target=urllib.parse.urlsplit(planned_url)
-    assert not target.query and not target.fragment and not target.username and not target.password
-    hosts={'archive.ubuntu.com','security.ubuntu.com','azure.archive.ubuntu.com'}
-    if target.scheme in ('http','https'):
-        assert target.hostname in hosts and target.port is None
-        assert target.path.startswith('/ubuntu/pool/') and '..' not in urllib.parse.unquote(target.path).split('/')
-        return planned_url
-    assert target.scheme=='mirror+file' and not target.netloc
-    prefix='/etc/apt/apt-mirrors.txt/'
-    assert target.path.startswith(prefix)
-    relative=target.path[len(prefix):]
-    assert relative.startswith('pool/') and '..' not in urllib.parse.unquote(relative).split('/')
-    assert mirror_text is not None and len(mirror_text.encode())<=65536
-    choices=[]
-    for line in mirror_text.splitlines():
-        line=line.split('#',1)[0].strip()
-        if not line:continue
-        match=re.fullmatch(r'(https?://(?:archive\.ubuntu\.com|security\.ubuntu\.com|azure\.archive\.ubuntu\.com)/ubuntu/?)\s+priority:([123])',line)
-        assert match,'Unsupported APT mirror entry'
-        choices.append((int(match[2]),match[1].rstrip('/')+'/'))
-    assert len(choices)==3 and {x[0] for x in choices}=={1,2,3}
-    assert {urllib.parse.urlsplit(x[1]).hostname for x in choices}==hosts
-    base=min(choices)[1]
-    assert base=='https://archive.ubuntu.com/ubuntu/','Expected existing Canonical-first mirror configuration'
-    return base+relative
+    """Use the signed plan's pool path; never follow an unreviewed mirror."""
+    try:
+        target = urllib.parse.urlsplit(planned_url)
+        port = target.port
+    except ValueError as exc:
+        raise AptRouteError('URL_COMPONENTS') from exc
+    if target.query or target.fragment or target.username is not None or target.password is not None or port is not None:
+        raise AptRouteError('URL_COMPONENTS')
+    if target.scheme in ('http', 'https'):
+        if target.netloc.lower() not in {'archive.ubuntu.com', 'security.ubuntu.com', 'azure.archive.ubuntu.com'}:
+            raise AptRouteError('DIRECT_ORIGIN')
+        base = f'{target.scheme}://{target.netloc}/ubuntu/'
+        prefix = '/ubuntu/'
+    else:
+        prefix = '/etc/apt/apt-mirrors.txt/'
+        if target.scheme != 'mirror+file' or target.netloc or not target.path.startswith(prefix):
+            raise AptRouteError('MIRROR_REFERENCE')
+        base = CANONICAL_ARCHIVE
+    if not target.path.startswith(prefix + 'pool/'):
+        raise AptRouteError('POOL_PATH')
+    relative = target.path[len(prefix):]
+    if '..' in urllib.parse.unquote(relative).split('/'):
+        raise AptRouteError('POOL_PATH')
+    if target.scheme == 'mirror+file':
+        if mirror_text is None:
+            if not APT_MIRROR_FILE.is_file() or APT_MIRROR_FILE.is_symlink():
+                raise AptRouteError('MIRROR_FILE')
+            try:
+                with APT_MIRROR_FILE.open('rb') as stream:
+                    data = stream.read(65537)
+                if len(data) > 65536:
+                    raise AptRouteError('MIRROR_FILE')
+                mirror_text = data.decode('utf-8')
+            except (OSError, UnicodeError) as exc:
+                raise AptRouteError('MIRROR_FILE') from exc
+        if len(mirror_text.encode()) > 65536:
+            raise AptRouteError('MIRROR_FILE')
+        # Priority orders native APT. This metered downloader selects only
+        # the configured HTTPS Canonical endpoint regardless of regional peers.
+        entries = (line.partition('#')[0].strip() for line in mirror_text.splitlines())
+        if not any(re.fullmatch(re.escape(CANONICAL_ARCHIVE.rstrip('/')) + r'/?\s+priority:[1-9][0-9]*', line)
+                   for line in entries):
+            raise AptRouteError('CANONICAL_ENTRY')
+    return base + relative
+
 
 def provision(out):
     progress = {'stage': 'SCRATCH'}
@@ -285,6 +321,8 @@ def provision(out):
             code = exc.returncode
         elif isinstance(exc, urllib.error.HTTPError):
             code = exc.code
+        if isinstance(exc, AptRouteError):
+            progress['predicate'] = str(exc) if str(exc) in APT_PREDICATES else 'UNAVAILABLE'
         error = type(exc).__name__
         try:
             dump(provision_failure_path(out), dict(progress,
@@ -344,16 +382,21 @@ def _provision(out, progress):
     for line in plan.splitlines():
         if not line.startswith("'"):continue
         progress['stage'] = 'APT_ROUTE'
-        parts=shlex.split(line);assert len(parts)==4;url,name,size,digest=parts;assert Path(name).name==name
-        mirror_text=None
-        if urllib.parse.urlsplit(url).scheme=='mirror+file':
-            mirror=Path('/etc/apt/apt-mirrors.txt');assert mirror.is_file() and not mirror.is_symlink() and mirror.stat().st_size<=65536
-            mirror_text=mirror.read_text()
-        resolved=apt_download_url(url,mirror_text)
+        try:
+            url, name, size, digest = shlex.split(line)
+        except ValueError as exc:
+            raise AptRouteError('PLAN_FIELDS') from exc
+        if not name or name in ('.', '..') or Path(name).name != name:
+            raise AptRouteError('PACKAGE_NAME')
+        if not re.fullmatch(r'[0-9]+', size) or len(size) > 10 or not 0 < int(size) <= APT_PACKAGE_LIMIT:
+            raise AptRouteError('PACKAGE_SIZE')
+        if not re.fullmatch(r'(?:MD5Sum:[0-9a-f]{32}|SHA256:[0-9a-f]{64})', digest, re.I):
+            raise AptRouteError('CATALOG_DIGEST')
+        resolved = apt_download_url(url)
         routes.append(dict(planned_url=url,resolved_url=resolved,file=name,bytes=int(size),catalog_digest=digest))
         with (out/'APT_ROUTES.jsonl').open('a') as f:f.write(json.dumps(routes[-1])+'\n')
         progress['stage'] = 'APT_DOWNLOAD'
-        download(resolved,archives/name,128*1024**2,int(size),digest)
+        download(resolved,archives/name,APT_PACKAGE_LIMIT,int(size),digest)
     dump(out/'APT_DOWNLOADS.json',dict(metadata='Existing platform signed APT indexes reused; no index update traffic',packages=apt,planned_uris=[r for r in records]))
     progress['stage'] = 'APT_INSTALL'
     command(['sudo','apt-get','--yes','--no-download','-o','Dir::Cache::archives='+str(archives),'install',*apt],out,'apt-install',timeout=180)

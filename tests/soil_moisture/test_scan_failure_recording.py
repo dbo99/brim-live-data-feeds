@@ -1,5 +1,5 @@
 """Actual supervised failures, validation and fixed public diagnostic inventory."""
-import contextlib, importlib.util, io, json, os, pathlib, subprocess, sys, tempfile, unittest
+import contextlib, hashlib, importlib.util, io, json, os, pathlib, subprocess, sys, tempfile, unittest
 from unittest import mock
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 def load(name,path):
@@ -37,17 +37,113 @@ class ProvisioningFailureTests(unittest.TestCase):
     def test_distinct_stage_refuses_before_any_download(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp)/'runtime'
-            plan = f"'https://example.invalid/{SENTINEL}' test.deb 4 MD5Sum:1234\n"
+            plan = f"'https://example.invalid/{SENTINEL}' test.deb 4 MD5Sum:{'0'*32}\n"
             with mock.patch.object(subprocess, 'check_output', return_value=plan), \
                  mock.patch.object(self.provisioner.urllib.request.OpenerDirector, 'open',
                                    side_effect=AssertionError('unexpected download')) as opener:
-                with self.assertRaises(AssertionError):
+                with self.assertRaisesRegex(self.provisioner.AptRouteError, '^DIRECT_ORIGIN$'):
                     self.provisioner.provision(out)
                 opener.assert_not_called()
             report = self.provisioner.provision_failure_path(out).read_text()
             self.assertEqual(json.loads(report),
-                             {'stage':'APT_ROUTE', 'exception_class':'AssertionError', 'status':None})
+                             {'stage':'APT_ROUTE', 'exception_class':'AptRouteError',
+                              'status':None, 'predicate':'DIRECT_ORIGIN'})
             self.assertNotIn(SENTINEL, report)
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.provisioner.report_provision_failure(self.provisioner.provision_failure_path(out), 'CHILD_FAILURE')
+            self.assertIn('predicate=DIRECT_ORIGIN', output.getvalue())
+            self.assertNotIn(SENTINEL, output.getvalue())
+
+    def test_configured_canonical_pool_with_different_regional_priorities(self):
+        resolve = self.provisioner.apt_download_url
+        package = 'pool/main/p/pkg/pkg_1_amd64.deb'
+        alias = 'mirror+file:/etc/apt/apt-mirrors.txt/' + package
+        canonical = 'https://archive.ubuntu.com/ubuntu/'
+        layouts = [
+            canonical + ' priority:1\nhttp://azure.archive.ubuntu.com/ubuntu/ priority:2\n'
+            'https://security.ubuntu.com/ubuntu/ priority:3',
+            'http://us-east-1.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\n'
+            + canonical + '\tpriority:2\nhttps://security.ubuntu.com/ubuntu/\tpriority:3',
+        ]
+        for layout in layouts:
+            with self.subTest(layout=layout):
+                self.assertEqual(resolve(alias, layout), canonical + package)
+        for direct in [canonical, 'http://azure.archive.ubuntu.com/ubuntu/', 'https://security.ubuntu.com/ubuntu/']:
+            self.assertEqual(resolve(direct + package), direct + package)
+
+    def test_refused_routes_do_not_supply_a_download_destination(self):
+        resolve = self.provisioner.apt_download_url
+        alias = 'mirror+file:/etc/apt/apt-mirrors.txt/pool/main/p.deb'
+        for uri, layout, reason in [
+            (alias, 'http://us-east-1.ec2.archive.ubuntu.com/ubuntu/ priority:1', 'CANONICAL_ENTRY'),
+            (alias, '# https://archive.ubuntu.com/ubuntu/ priority:1', 'CANONICAL_ENTRY'),
+            (alias, 'https://archive.ubuntu.com/ubuntu/other priority:1', 'CANONICAL_ENTRY'),
+            (alias, 'x' * 65537, 'MIRROR_FILE'),
+            (alias.replace('apt-mirrors.txt', 'other'), '', 'MIRROR_REFERENCE'),
+            (alias.replace('pool/main', 'pool/%2e%2e'), '', 'POOL_PATH'),
+            (alias + '?private=1', '', 'URL_COMPONENTS'),
+            ('https://archive.ubuntu.com:8443/ubuntu/pool/p.deb', '', 'URL_COMPONENTS'),
+            ('http://us-east-1.ec2.archive.ubuntu.com/ubuntu/pool/p.deb', '', 'DIRECT_ORIGIN'),
+        ]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(self.provisioner.AptRouteError, '^' + reason + '$'):
+                resolve(uri, layout)
+
+    def test_bad_print_uris_fields_refuse_before_downloading(self):
+        m = self.provisioner
+        uri = "'https://archive.ubuntu.com/ubuntu/pool/main/p/pkg.deb'"
+        digest = 'MD5Sum:' + '1'*32
+        for fields, predicate in [
+            ('pkg.deb', 'PLAN_FIELDS'), (f'../pkg.deb 7 {digest}', 'PACKAGE_NAME'),
+            (f'pkg.deb invalid {digest}', 'PACKAGE_SIZE'), ("pkg.deb 7 ''", 'CATALOG_DIGEST'),
+        ]:
+            with self.subTest(predicate=predicate), tempfile.TemporaryDirectory() as tmp:
+                out = pathlib.Path(tmp)/'runtime'
+                with mock.patch.object(subprocess, 'check_output', return_value=f'{uri} {fields}\n'), \
+                     mock.patch.object(m.urllib.request.OpenerDirector, 'open') as fetch:
+                    with self.assertRaisesRegex(m.AptRouteError, '^' + predicate + '$'):
+                        m.provision(out)
+                    fetch.assert_not_called()
+                self.assertEqual(json.loads(m.provision_failure_path(out).read_bytes())['predicate'], predicate)
+
+    def test_plan_routes_to_canonical_and_verifies_catalog_before_install(self):
+        m = self.provisioner
+        uri = 'mirror+file:/etc/apt/apt-mirrors.txt/pool/main/p/pkg/pkg.deb'
+        body = b'fixture'
+        good = 'SHA256:' + hashlib.sha256(body).hexdigest()
+        for size, digest, verified in [(len(body), good, True), (len(body), 'SHA256:' + '0'*64, False),
+                                       (len(body)+1, good, False)]:
+            with self.subTest(size=size, verified=verified), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                mirror = root/'mirrors'
+                mirror.write_text('http://us-east-1.ec2.archive.ubuntu.com/ubuntu/ priority:1\n'
+                                  'https://archive.ubuntu.com/ubuntu/ priority:2\n')
+                plan = f"'{uri}' pkg.deb {size} {digest}\n"
+                response = io.BytesIO(body)
+                response.status = 200
+                with mock.patch.object(m, 'APT_MIRROR_FILE', mirror), \
+                     mock.patch.object(subprocess, 'check_output', return_value=plan), \
+                     mock.patch.object(m.urllib.request.OpenerDirector, 'open', return_value=response) as fetch, \
+                     mock.patch.object(m, 'command', side_effect=RuntimeError('fixture install boundary')) as install:
+                    with self.assertRaises(RuntimeError if verified else AssertionError):
+                        m.provision(root/'runtime')
+                    self.assertEqual(fetch.call_count, 1)
+                    self.assertEqual(fetch.call_args.args[0].full_url, 'https://archive.ubuntu.com/ubuntu/pool/main/p/pkg/pkg.deb')
+                    if verified:
+                        self.assertIn('--no-download', install.call_args.args[0])
+                    else:
+                        install.assert_not_called()
+
+    def test_untrusted_route_predicate_is_not_logged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = pathlib.Path(tmp)/'refusal'
+            report.write_text(json.dumps(dict(stage='APT_ROUTE', exception_class='AptRouteError',
+                                              predicate=SENTINEL, status=None)))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.provisioner.report_provision_failure(report, 'CHILD_FAILURE')
+            self.assertNotIn(SENTINEL, output.getvalue())
 
     def test_scratch_failure_preserves_original_exception_and_existing_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
