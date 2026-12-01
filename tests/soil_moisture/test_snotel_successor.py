@@ -67,6 +67,13 @@ class SuccessorTests(unittest.TestCase):
     def get(self, path):
         if path=='git/ref/heads/main':return {'object':{'sha':self.source}}
         if path==f"actions/runs/{self.anchor['id']}":return self.anchor
+        if path == f'actions/workflows/{f.OPERATING_WORKFLOW_ID}':
+            return {'state':'active'}
+        if '/runs?per_page=100&status=' in path:
+            workflow = int(path.split('/')[2])
+            state = path.split('status=')[1]
+            rows = [r for r in self.active if r['workflow_id'] == workflow and r['status'] == state]
+            return {'total_count':len(rows),'workflow_runs':rows}
         if path.startswith(f'actions/workflows/{f.OPERATING_WORKFLOW_ID}/runs?'):
             return {'total_count':len(self.runs)+int(self.missing),'workflow_runs':self.runs}
         if path.startswith('actions/runs?status='):
@@ -157,6 +164,8 @@ class SuccessorTests(unittest.TestCase):
         for changes in ({'GITHUB_RUN_ID':'1'},{'NRCS_CLEARANCE':''},{'PROVIDER_HOLD':'true'}):
             with patch.dict(self.env,changes),self.assertRaises(ValueError):
                 f.consume_term_admission(self.env,self.raw,record,self.clock)
+        with patch.dict(self.runs[2],created_at=self.runs[-1]['created_at']),self.assertRaisesRegex(ValueError,'Duplicate'):
+            self.admit()
         row=self.runs[2];prep=self.proofs[row['id']]['jobs'][0]
         row['conclusion']=prep['conclusion']='failure';prep['steps']=self.refusal_steps
         self.assertEqual(self.admit(),grant)
@@ -186,8 +195,9 @@ class SuccessorTests(unittest.TestCase):
                 raw=json.dumps(self.policy,sort_keys=True,separators=(',',':'))
                 with patch.dict(self.env,NRCS_CLEARANCE='schedule/term/'+hashlib.sha256(raw.encode()).hexdigest()):
                     with self.assertRaises(ValueError):self.admit()
-        self.active=[dict(id=1,workflow_id=288862661)]
-        with self.assertRaisesRegex(ValueError,'Shared NRCS'):self.admit()
+        self.active=[dict(id=1,workflow_id=288862661,status='queued',event='push',head_sha=self.source,run_attempt=1)]
+        self.proofs[1] = dict(total_count=0,jobs=[])
+        with self.assertRaisesRegex(ValueError,'Unknown peer jobs'):self.admit()
         self.active=[]
         self.proofs[self.anchor['id']]['jobs'][1]['steps'].pop()
         with self.assertRaisesRegex(ValueError,'Incomplete acknowledged'):self.admit()
@@ -221,6 +231,144 @@ class SuccessorTests(unittest.TestCase):
         self.source=self.git('rev-parse','HEAD');cur['head_sha']=self.source
         self.env.update(GITHUB_SHA=self.source,GITHUB_WORKFLOW_SHA=self.source)
         with self.assertRaises(ValueError):self.admit()
+
+    def test_day28_term_after_missed_dates_and_expiry(self):
+        from datetime import timedelta
+        self.term_fixture()
+        self.policy['slots'] = 28
+        last = f.utc(self.policy['first_start_utc']) + timedelta(days=27, hours=5)
+        self.clock = last
+        self.runs[-1]['created_at'] = last.strftime('%Y-%m-%dT%H:%M:%SZ')
+        self.env['SNOTEL_JOB_STARTED'] = str(int(last.timestamp()))
+        self.raw = json.dumps(self.policy, sort_keys=True,separators=(',',':'))
+        self.env['NRCS_CLEARANCE'] = 'schedule/term/' + hashlib.sha256(self.raw.encode()).hexdigest()
+        self.assertEqual(self.admit()['cutoff'], '2026-10-29')
+        with patch.object(self,'clock',last+timedelta(days=1)),self.assertRaises(ValueError):
+            self.admit()
+        with patch.dict(self.policy,slots=29),self.assertRaises(ValueError):
+            f.slot(self.policy,self.env,last)
+        with self.assertRaisesRegex(ValueError,'revoked'):
+            f.require_enabled(lambda _: {'state':'disabled_manually'})
+
+    def standing_fixture(self):
+        self.term_fixture()
+        self.policy.update(version=f.STANDING, first_start_utc='2026-10-03T13:37:00Z')
+        del self.policy['slots']
+        self.raw=json.dumps(self.policy,sort_keys=True,separators=(',',':'))
+        self.digest=hashlib.sha256(self.raw.encode()).hexdigest()
+        self.env.update(NRCS_CLEARANCE='schedule/standing/'+self.digest,SCHEDULE=f.BACKUP_CRON)
+
+    def test_standing_late_missed_and_same_day_zero_spend(self):
+        from datetime import timedelta
+        self.standing_fixture()
+        self.clock+=timedelta(days=75)
+        self.env['SNOTEL_JOB_STARTED']=str(int(self.clock.timestamp())-3)
+        self.runs[-1]['created_at']=self.clock.strftime('%Y-%m-%dT%H:%M:%SZ')
+        row=self.runs[-2]
+        row.update(conclusion='failure',created_at=(self.clock-timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%SZ'))
+        prep=self.proofs[row['id']]['jobs'][0]
+        prep.update(conclusion='failure',steps=self.refusal_steps)
+        self.assertEqual(self.admit()['cutoff'], '2026-12-18')
+        with patch.dict(prep['steps'][5],conclusion='cancelled'),self.assertRaisesRegex(ValueError,'Ambiguous'):
+            self.admit()
+        with patch.dict(self.env,NRCS_CLEARANCE=''),self.assertRaisesRegex(ValueError,'revoked'):
+            self.admit()
+        self.runs.append(dict(self.runs[-1],id=900006,run_number=6))
+        with self.assertRaisesRegex(ValueError,'Superseded'):self.admit()
+
+    def test_standing_checkpoint_duplicate_and_next_day(self):
+        import copy
+        import os
+        self.standing_fixture()
+        grant=self.admit()
+        groups,caps=fixture(end=grant['cutoff'])
+        child=build(groups,caps,end=grant['cutoff'],prior=self.files)
+        charged=self.runs[-1]
+        charged.update(status='completed',conclusion='success')
+        with patch.dict(os.environ,GIT_COMMITTER_DATE='2026-10-06T01:55:00Z'):
+            self.commit_product(child)
+            self.git('commit','--amend','-qm',
+                     w.snotel_commit_subject(dict(GITHUB_RUN_ID=str(charged['id']),SNOTEL_DELIVERY_POLICY=self.digest)))
+        self.source=self.git('rev-parse','HEAD')
+        proof=copy.deepcopy(self.proofs[self.anchor['id']])
+        for j in proof['jobs']:
+            j.update(run_id=charged['id'],head_sha=charged['head_sha'])
+            for step in j['steps']:
+                step.update(conclusion='success',started_at='2026-10-06T01:54:59Z',completed_at='2026-10-06T01:55:01Z')
+        self.proofs[charged['id']]=proof
+        cur=self.run_row(900006,6,'schedule','2026-10-06T02:15:00Z','in_progress',None)
+        self.clock=f.utc(cur['created_at'])
+        self.env.update(GITHUB_SHA=self.source,GITHUB_WORKFLOW_SHA=self.source,GITHUB_RUN_NUMBER='6',
+                        GITHUB_RUN_ID='900006',SNOTEL_JOB_STARTED=str(int(self.clock.timestamp())-3))
+        # Return a full first page. Ancient run numbers and their artifacts are outside this query.
+        charged['run_number'],cur['run_number'] = 1505,1506
+        self.env['GITHUB_RUN_NUMBER']='1506'
+        self.runs=[charged,cur]
+        earlier=[dict(charged,id=800000+i,run_number=1504-i) for i in range(98)]
+        get=self.get
+        def recent(path):
+            if path==f"actions/workflows/{f.OPERATING_WORKFLOW_ID}/runs?per_page=100":
+                return dict(total_count=1506,workflow_runs=[cur,charged,*earlier])
+            if path==f"actions/runs/{charged['id']}":return charged
+            if path==f"actions/runs/{self.anchor['id']}":self.fail('Original anchor requested after rollover')
+            return get(path)
+        self.get=recent
+        self.assertEqual(self.admit(),dict(already_delivered=True))
+        self.clock=f.utc('2026-10-07T02:15:00Z')
+        cur['created_at']=self.clock.strftime('%Y-%m-%dT%H:%M:%SZ')
+        self.env['SNOTEL_JOB_STARTED']=str(int(self.clock.timestamp())-2)
+        self.assertEqual(self.admit()['cutoff'],'2026-10-05')
+        with patch.dict(proof['jobs'][1]['steps'][6],conclusion='skipped'),self.assertRaisesRegex(ValueError,'acknowledged'):
+            self.admit()
+        with patch.dict(charged,run_attempt=2),self.assertRaises(ValueError):self.admit()
+        with patch.dict(cur,run_number=1507),self.assertRaises(ValueError):self.admit()
+
+        # The next actual delivery must also accept the completed duplicate's
+        # original step graph. Its provider and publisher never ran.
+        cur.update(status='completed',conclusion='success',created_at='2026-10-06T02:15:00Z')
+        result = copy.deepcopy(proof)
+        for job in result['jobs']:
+            job.update(run_id=cur['id'],head_sha=cur['head_sha'])
+        for step in result['jobs'][0]['steps'][5:7]:
+            step['conclusion']='skipped'
+        result['jobs'][1].update(conclusion='skipped',steps=[])
+        self.proofs[cur['id']]=result
+        following=self.run_row(900007,1507,'schedule','2026-10-07T02:15:00Z','in_progress',None)
+        self.env.update(GITHUB_RUN_NUMBER='1507',GITHUB_RUN_ID='900007')
+        def with_duplicate(path):
+            if path==f"actions/workflows/{f.OPERATING_WORKFLOW_ID}/runs?per_page=100":
+                return dict(total_count=1507,workflow_runs=[following,cur,charged,*earlier[:97]])
+            return recent(path)
+        self.get=with_duplicate
+        self.assertEqual(self.admit()['cutoff'],'2026-10-05')
+        with patch.dict(result['jobs'][0]['steps'][5],conclusion='cancelled'),self.assertRaises(ValueError):
+            self.admit()
+
+    def test_enrolled_queue_requires_exact_peer_workflow(self):
+        self.term_fixture()
+        wf = 288862661
+        path, oid = f.QUEUED_WORKFLOWS[wf]
+        self.active = [dict(id=88,workflow_id=wf,head_sha=self.source,status='queued',
+                            run_attempt=1,head_branch='main',path=path,event='schedule',
+                            repository=dict(id=1247282299),head_repository=dict(id=1247282299))]
+        from unittest.mock import Mock
+        reader = Mock()
+        reader.git.return_value = oid.encode()
+        f.term_nonconflict(reader,900005,self.get)
+        reader.git.assert_called_once_with(['rev-parse','--verify',self.source+':'+path])
+        self.proofs[88] = dict(total_count=0,jobs=[])
+        reader.git.return_value = b'0'*40
+        with self.assertRaisesRegex(ValueError,'Unknown peer jobs'):
+            f.term_nonconflict(reader,900005,self.get)
+        peer = self.active[0]
+        peer['status'] = 'in_progress'
+        job = dict(id=33,run_id=88,head_sha=self.source,run_attempt=1,
+                   name='prepare-candidate',status='in_progress',conclusion=None)
+        self.proofs[88] = dict(total_count=1,jobs=[job])
+        with self.assertRaisesRegex(ValueError,'active or unresolved'):
+            f.term_nonconflict(reader,900005,self.get)
+        job.update(status='completed',conclusion='success')
+        f.term_nonconflict(reader,900005,self.get)
 
     def test_operating_imports_are_independent(self):
         # Use the same two entry modules as the hosted job in a fresh interpreter.

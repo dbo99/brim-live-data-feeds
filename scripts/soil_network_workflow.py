@@ -530,6 +530,17 @@ def snotel_acknowledge(reader, commit, candidate, *, clock=now):
     return receipt
 
 
+def snotel_commit_subject(env):
+    subject = 'Update SNOTEL current-WY SMS product'
+    digest = env.get('SNOTEL_DELIVERY_POLICY')
+    if digest:
+        run_id = env.get('GITHUB_RUN_ID', '')
+        ops.require(re.fullmatch('[0-9a-f]{64}', digest) and re.fullmatch('[1-9][0-9]*', run_id),
+                    'Invalid standing delivery binding')
+        return f'{subject} (run {run_id}) {digest}'
+    return subject
+
+
 def snotel_publish_args(repo, transfer, *, catalog_sha256, roster_sha256, clock=now):
     """Future publisher command only; publication itself remains the shared owner."""
     repo, transfer = Path(repo).resolve(), snotel_plain(transfer)
@@ -547,7 +558,7 @@ def snotel_publish_args(repo, transfer, *, catalog_sha256, roster_sha256, clock=
     args = ['python3', repo/'scripts/main_publisher.py', 'publish', '--repo', repo,
         '--candidate-root', transfer/'candidate', '--metadata', transfer/'candidate-metadata.json',
         '--product-id', ss.PRODUCT, '--target-ref', 'refs/heads/main',
-        '--commit-subject', 'Update SNOTEL current-WY SMS product']
+        '--commit-subject', snotel_commit_subject(os.environ)]
     for p in ss.PATHS: args += ['--allowlist', p]
     for flag in ('candidate-validator', 'reconcile-callback', 'staged-validator'): args += ['--'+flag, callback]
     return list(map(str, args))

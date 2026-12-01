@@ -376,6 +376,39 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(r['coverage']['admission_counts']['ACCEPTED_REVISION'],1)
         self.assertTrue(r['science_changed'])
 
+    def test_day28_authenticated_product_lineage(self):
+        # Build real fixture Git generations and exercise the same product verifier
+        # as the prepare and publish jobs, including every intermediate revision.
+        from datetime import timedelta
+        from unittest.mock import patch
+        from test_snotel_successor import SuccessorTests, f, build
+        case = SuccessorTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.term_fixture()
+        case.policy['slots'] = 28
+        anchor_source = case.anchor['head_sha']
+        first = f.utc('2026-10-02T20:05:00Z')
+        deliveries = [(first.date()-timedelta(days=1), anchor_source, first, first)]
+        old = case.files
+        for index in range(1,28):
+            stamp = first+timedelta(days=index)
+            day = stamp.date()-timedelta(days=1)
+            groups,caps = fixture(end=str(day))
+            child = build(groups,caps,end=str(day),prior=old)
+            source = case.git('rev-parse','HEAD')
+            with patch.dict(os.environ,GIT_COMMITTER_DATE=stamp.isoformat()):
+                head = case.commit_product(child)
+            deliveries.append((day,source,stamp,stamp))
+            old = child
+        reader = w.SnotelGitReader(case.repo)
+        cutoff = deliveries[-1][0]+timedelta(days=1)
+        def check(rows):
+            return f.check_product_lineage(reader,case.policy,head,27,cutoff,rows)
+        self.assertEqual(check(deliveries)['generation'],json.loads(old[w.ss.PATHS[1]])['generation'])
+        with self.assertRaisesRegex(ValueError,'Unmatched delivery'):
+            check(deliveries[:10]+deliveries[11:])
+
     def test_os_network_denial_fresh_process(self):
         code="""import socket,errno
 try:
@@ -411,6 +444,7 @@ else:raise AssertionError('OS network denial missing')
         self.assertEqual(d['permissions'],{});self.assertNotIn('concurrency',d)
         jobs=d['jobs'];self.assertEqual(set(jobs),{'prepare-candidate','publish-to-main'})
         prepare,publish=jobs.values()
+        self.assertEqual(prepare['concurrency'],{'group':'nrcs-provider-preparation','cancel-in-progress':'false','queue':'max'})
         self.assertEqual(prepare['permissions'],{'contents':'read','actions':'read'})
         self.assertEqual(publish['permissions'],{'contents':'write','actions':'read'})
         self.assertEqual(publish['concurrency'],{'group':'brim-live-main-publish','cancel-in-progress':'false','queue':'max'})
@@ -428,5 +462,10 @@ else:raise AssertionError('OS network denial missing')
         self.assertEqual(len(paths),3)
         self.assertEqual([p.split('/transfer/')[1] for p in paths],
                          ['candidate/'+n for n in s.PATHS]+['candidate-metadata.json'])
-        self.assertNotIn('pip install',raw);self.assertEqual(d['on']['schedule'],[{'cron':'11 18 * * *'}])
+        self.assertNotIn('pip install',raw);self.assertEqual(d['on']['schedule'],[{'cron':'11 18 * * *'},{'cron':'37 13 * * *'}])
+        gate_step = next(step for step in prepare['steps'] if step.get('id') == 'daily_gate')
+        build_step = next(step for step in prepare['steps'] if step.get('id') == 'prepare')
+        self.assertIn('schedule/standing/',gate_step['if'])
+        self.assertIn("steps.daily_gate.outputs.already_delivered != 'true'",build_step['if'])
+        self.assertIn("steps.prepare.outputs.candidate_ready == 'true'",upload['if'])
         self.assertIn('$GITHUB_RUN_ATTEMPT',raw)
