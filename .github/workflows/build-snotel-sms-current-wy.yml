@@ -3,6 +3,7 @@ name: Build SNOTEL soil moisture current-WY feed
 on:
   schedule:
     - cron: '11 18 * * *'
+    - cron: '37 13 * * *'
   workflow_dispatch:
     inputs:
       acquire:
@@ -34,8 +35,12 @@ env:
 
 jobs:
   prepare-candidate:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/')) }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/') && (github.event.schedule == '11 18 * * *' || startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE,'schedule/standing/')))) }}
     runs-on: ubuntu-24.04
+    concurrency:
+      group: nrcs-provider-preparation
+      cancel-in-progress: false
+      queue: max
     timeout-minutes: 60
     permissions:
       contents: read
@@ -89,7 +94,8 @@ jobs:
             python3 -B scripts/snotel_first_run.py check-source
 
       - name: Check scheduled term before acquisition
-        if: ${{ github.event_name == 'schedule' && startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/term/') }}
+        id: daily_gate
+        if: ${{ github.event_name == 'schedule' && (startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/term/') || startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/standing/')) }}
         env:
           SUCCESSOR_POLICY: ${{ secrets.SNOTEL_SMS_SUCCESSOR_POLICY_JSON }}
           NRCS_CLEARANCE: ${{ vars.SNOTEL_SMS_NRCS_CLEARANCE }}
@@ -104,7 +110,7 @@ jobs:
 
       - name: Prepare complete bounded current-WY candidate
         id: prepare
-        if: ${{ github.event_name == 'schedule' || inputs.acquire }}
+        if: ${{ steps.daily_gate.outputs.already_delivered != 'true' && (github.event_name == 'schedule' || inputs.acquire) }}
         shell: bash
         env:
           SUCCESSOR_POLICY: ${{ secrets.SNOTEL_SMS_SUCCESSOR_POLICY_JSON }}

@@ -85,11 +85,37 @@ SHARED_WORKFLOWS = {OPERATING_WORKFLOW_ID, 287560809, 288862661}
 SLOT_LENGTH = timedelta(hours=3)
 DAILY_CRON = '11 18 * * *'
 TERM_VERSION = 'snotel-successor-2'
+STANDING = 'snotel-standing-1'
+BACKUP_CRON = '37 13 * * *'
 # The acknowledged manual predecessor and the closed commissioning slots.
 COMMISSIONING_WORKFLOW = 'f15565d1c62dcc576e82c2d0c06182f9850c8683'
+# Reviewed source for the old scheduled workflow during a successor cutover.
+PRE_QUEUE_SOURCE = '8444683c60cf1567f6fc1ee652ed3c97267cf57a'
+PRE_QUEUE_WORKFLOW = '2cf75b71f5d339226a1fed7a76029c1cb184e37f'
 TERM_STEP = 'Check scheduled term before acquisition'
 BUILD_STEP = 'Prepare complete bounded current-WY candidate'
 UPLOAD_STEP = 'Upload only the validated public candidate'
+
+
+# Only these reviewed workflow blobs put all provider work under the same
+# unconditional preparation lock. Older or independently modified peers block.
+QUEUED_WORKFLOWS = {
+    398301342: (".github/workflows/build-snotel-sms-current-wy.yml",
+                "a62b80a24ef61f2090d2f44ece0f6fcf774f0972"),
+    288862661: (".github/workflows/build-snow-pillow-latest.yml",
+                "9191978aa54cc851db2d95089d44fe95f4881154"),
+}
+
+
+def queued_under_lock(run, revision):
+    binding = QUEUED_WORKFLOWS.get(run["workflow_id"])
+    if (binding is None or run["event"] not in ("schedule", "workflow_dispatch")
+            or run["head_branch"] != "main" or run["run_attempt"] != 1
+            or (run.get("repository") or {}).get("id") != 1247282299
+            or (run.get("head_repository") or {}).get("id") != 1247282299
+            or run["path"] != binding[0] or not re.fullmatch("[0-9a-f]{40}", run["head_sha"])):
+        return False
+    return revision(run["head_sha"] + ":" + binding[0]) == binding[1]
 
 
 def strict_object(raw, cap):
@@ -106,9 +132,12 @@ def slot(policy, env, clock):
               'predecessor_run_id', 'first_run', 'first_start_utc', 'first_cutoff', 'slots',
               'catalog_sha256', 'roster_sha256', 'limits', 'python_version'}
     require(isinstance(policy, dict), 'Successor policy')
-    term = policy.get('version') == TERM_VERSION
+    standing = policy.get('version') == STANDING
+    term = standing or policy.get('version') == TERM_VERSION
     if term:
         fields = (fields - {'first_run'}) | {'daily_release_utc'}
+    if standing:
+        fields.remove('slots')
     require(set(policy) == fields and (term or policy['version'] == 'snotel-successor-1'), 'Successor policy')
     event = policy['event']
     require(env.get('GITHUB_ACTIONS') == 'true' and env.get('GITHUB_REPOSITORY') == REPO
@@ -130,26 +159,27 @@ def slot(policy, env, clock):
         require(re.fullmatch('[0-9a-f]{64}', policy[key]) and policy[key] == env.get(var), 'Catalog/roster')
     require(re.fullmatch('[0-9a-f]{64}', policy['predecessor_generation']), 'Prior generation')
     require(policy['limits'] == LIMITS and all(type(x) is int for x in policy['limits'].values()), 'Budgets')
-    for key in ('predecessor_run_id', 'slots'):
+    for key in (('predecessor_run_id',) if standing else ('predecessor_run_id','slots')):
         require(type(policy[key]) is int and policy[key] > 0, 'Finite run binding')
+    max_slots = 28 if term else (7 if event == 'schedule' else 1)
     require((term or (type(policy['first_run']) is int and policy['first_run'] > 2))
-            and 1 <= policy['slots'] <= (7 if event == 'schedule' else 1),
+            and (standing or 1 <= policy['slots'] <= max_slots),
             'Spent or unbounded run')
     start = utc(policy['first_start_utc'])
     if event == 'schedule':
-        require(start.strftime('%H:%M:%S') == '18:11:00' and env.get('SCHEDULE') == DAILY_CRON,
+        require(start.strftime('%H:%M:%S') == ('13:37:00' if standing else '18:11:00')
+                and env.get('SCHEDULE') in ((DAILY_CRON,BACKUP_CRON) if standing else (DAILY_CRON,)),
                 'Scheduled slot')
     if term:
         require(event == 'schedule', 'Scheduled term only')
         require(re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', policy['daily_release_utc']), 'Daily release')
         first = (start - timedelta(hours=8, days=1)).date()
         year = first.year + (first.month >= 10)
-        last_operating_day = first + timedelta(days=policy['slots'])
-        require(policy['first_cutoff'] == first.isoformat()
-                and last_operating_day.year + (last_operating_day.month >= 10) == year,
-                'Term exceeds the eligible current-WY prefix')
         index = (clock - start).days
-        require(0 <= index < policy['slots'], 'Outside authorized term')
+        require(index >= 0 and policy['first_cutoff'] == first.isoformat(), 'Before approved start')
+        last_day = first + timedelta(days=index+1 if standing else policy['slots'])
+        require(last_day.year + (last_day.month >= 10) == year, 'Annual preservation required')
+        require(standing or index < policy['slots'], 'Outside authorized term')
         start += timedelta(days=index)
         hour, minute = map(int, policy['daily_release_utc'].split(':'))
         end = start.replace(hour=hour, minute=minute)
@@ -235,7 +265,7 @@ def require_delivered(run, get):
                 for step in publishers[0]['steps']), 'Previous run lacked committed acknowledgment')
 
 
-def term_deliveries(reader, policy, env, anchor, rows, start, end, get):
+def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolling=False):
     """Account for every actual run since the owner-selected successful delivery."""
     current_number = int(env['GITHUB_RUN_NUMBER'])
     ordered = sorted(rows, key=lambda r: r['run_number'])
@@ -244,7 +274,7 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get):
             and [r['run_number'] for r in ordered] == list(range(anchor['run_number'], current_number+1)), 'Incomplete term history')
     current = ordered[-1]
     require(anchor['id'] == policy['predecessor_run_id'] and anchor['conclusion'] == 'success'
-            and utc(anchor['created_at']) < utc(policy['first_start_utc']), 'Wrong term anchor')
+            and (utc(anchor['created_at']) < utc(policy['first_start_utc']) or rolling), 'Wrong term anchor')
     require(str(current['id']) == env['GITHUB_RUN_ID'] and current['head_sha'] == env['GITHUB_SHA']
             and current['status'] == 'in_progress' and current['event'] == 'schedule'
             and start <= utc(current['created_at']) < end, 'Wrong or late current run')
@@ -265,7 +295,12 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get):
                 and [s['number'] for s in steps] == sorted({s['number'] for s in steps})
                 and all(s['status'] == 'completed' for s in steps)
                 and [s['conclusion'] for s in steps] == conclusions)
+    term_days = set()
     for run in ordered:
+        if policy['version'] != STANDING and run['id'] != anchor['id'] and utc(run['created_at']) >= utc(policy['first_start_utc']):
+            operating_date = (utc(run['created_at']) - timedelta(hours=8)).date()
+            require(operating_date not in term_days, 'Duplicate term opportunity')
+            term_days.add(operating_date)
         require(run['workflow_id'] == OPERATING_WORKFLOW_ID and run['head_branch'] == 'main'
                 and run['run_attempt'] == 1 and run['event'] in ('schedule','workflow_dispatch'),
                 'Unexpected term run')
@@ -275,7 +310,8 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get):
         source = reader.commit(run['head_sha'])
         reader.git(['merge-base','--is-ancestor',source,env['GITHUB_SHA']])
         workflow = reader.git(['rev-parse',source+':'+WORKFLOW]).decode().strip()
-        require(workflow in (active_workflow, COMMISSIONING_WORKFLOW), 'Unknown prior workflow')
+        pre_queue = workflow == PRE_QUEUE_WORKFLOW and utc(run['created_at']) < utc(policy['first_start_utc'])
+        require(workflow in (active_workflow, COMMISSIONING_WORKFLOW) or pre_queue, 'Unknown prior workflow')
         jobs = complete(get(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100"), 'jobs')
         named = {j['name']:j for j in jobs}
         require(len(jobs) == 2 and set(named) == {'prepare-candidate','publish-to-main'}
@@ -288,14 +324,31 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get):
             if prep['conclusion'] == run['conclusion'] == 'skipped' and prep['steps'] == []:
                 continue
             # Only the reviewed term workflow has this separate, provider-free gate.
-            reader.git(['diff','--quiet',policy['reviewed_head'],source,'--',*operating_paths()])
-            require(workflow == active_workflow and prep['conclusion'] == run['conclusion'] == 'failure'
-                    and graph(prep, prep_names, ['success']*4 + ['failure','skipped','skipped','success','success']),
+            reviewed = PRE_QUEUE_SOURCE if pre_queue else policy['reviewed_head']
+            reader.git(['diff','--quiet',reviewed,source,'--',*operating_paths()])
+            if policy['version'] == STANDING and workflow == active_workflow and prep['conclusion'] == run['conclusion'] == 'failure':
+                # A reviewed provider-free step failed before the only builder.
+                # GitHub may omit checkout cleanup if checkout never ran.
+                for failed in range(1, 5):
+                    prefix = ['success'] * failed + ['failure'] + ['skipped'] * (6 - failed)
+                    if (graph(prep, prep_names, prefix + ['success', 'success'])
+                            or graph(prep, prep_names[:-2] + prep_names[-1:], prefix + ['success'])):
+                        break
+                else:
+                    raise ValueError('Ambiguous term spending')
+                continue
+            if (policy['version'] == STANDING and workflow == active_workflow
+                    and prep['conclusion'] == run['conclusion'] == 'success'
+                    and graph(prep, prep_names, ['success']*5 + ['skipped']*2 + ['success']*2)):
+                continue  # The gate suppressed an already delivered cutoff.
+            require((workflow == active_workflow or pre_queue) and prep['conclusion'] == run['conclusion'] == 'failure'
+                    and any(graph(prep, prep_names, ['success']*i + ['failure'] + ['skipped']*(6-i)
+                                  + ['success','success']) for i in (3, 4)),
                     'Ambiguous term spending')
             continue
         require(run['conclusion'] == prep['conclusion'] == pub['conclusion'] == 'success',
                 'Ambiguous predecessor spending')
-        expected = [name for name in prep_names if name != TERM_STEP or workflow == active_workflow]
+        expected = [name for name in prep_names if name != TERM_STEP or workflow == active_workflow or pre_queue]
         outcomes = ['skipped' if name == TERM_STEP and run['event'] == 'workflow_dispatch' else 'success'
                     for name in expected]
         require(graph(prep, expected, outcomes) and graph(pub, pub_names, ['success']*len(pub_names)),
@@ -329,8 +382,10 @@ def check_product_lineage(reader, policy, source, index, cutoff, deliveries=None
     reader.git(['merge-base', '--is-ancestor', anchor, source])
     reader.git(['merge-base', '--is-ancestor', policy['reviewed_head'], source])
     reader.git(['diff', '--quiet', policy['reviewed_head'], source, '--', *operating_paths()])
-    commits = reader.git(['log', '--first-parent', '--format=%H', '--max-count=8',
+    bound = 1 if policy['version'] == STANDING else (policy['slots'] if deliveries is not None else 7)
+    commits = reader.git(['log', '--first-parent', '--format=%H', f'--max-count={bound + 1}',
                           anchor+'..'+source, '--', *w.ss.PATHS]).decode().splitlines()
+    require(len(commits) <= bound, 'Product history exceeds term')
     if deliveries is not None:
         require(len(commits)+1 == len(deliveries), 'Unmatched delivery or product change')
         for commit, (day, run_source, begin, finish) in zip([anchor, *reversed(commits)], deliveries):
@@ -338,7 +393,7 @@ def check_product_lineage(reader, policy, source, index, cutoff, deliveries=None
             parents = reader.git(['show','-s','--format=%P',commit]).split()
             changed = reader.git(['diff','--name-only',commit+'^',commit]).decode().splitlines()
             stamp = int(reader.git(['show','-s','--format=%ct',commit]))
-            require(len(parents) == 1 and set(changed) == set(w.ss.PATHS) and day < cutoff
+            require(len(parents) == 1 and set(changed) == set(w.ss.PATHS) and (day < cutoff or (policy['version'] == STANDING and day == cutoff))
                     and begin.timestamp() <= stamp <= finish.timestamp(),
                     'Wrong acknowledged publication')
         index = len(commits)
@@ -354,9 +409,77 @@ def check_product_lineage(reader, policy, source, index, cutoff, deliveries=None
                 'Broken daily predecessor chain')
         files = child
     actual, current = reader.product(source)
-    require(actual == files and json.loads(actual[w.ss.PATHS[1]])['end'] < str(cutoff),
+    last = json.loads(actual[w.ss.PATHS[1]])['end']
+    require(actual == files and (last < str(cutoff) or (policy['version'] == STANDING and last == str(cutoff))),
             'Changed predecessor or already queried cutoff')
     return current
+
+
+def term_nonconflict(reader, run_id, get):
+    def revision(spec):
+        return reader.git(['rev-parse', '--verify', spec]).decode().strip()
+
+    seen = set()
+    for workflow in sorted(SHARED_WORKFLOWS):
+        for state in ('queued', 'pending', 'waiting', 'requested', 'in_progress'):
+            path = f'actions/workflows/{workflow}/runs?per_page=100&status={state}'
+            for run in complete(get(path), 'workflow_runs'):
+                require(run['workflow_id'] == workflow and run['status'] == state
+                        and run['id'] not in seen, 'Inconsistent shared inventory')
+                seen.add(run['id'])
+                if run['id'] == run_id:
+                    continue
+                if state != 'in_progress' and queued_under_lock(run, revision):
+                    continue
+                jobs = complete(get(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100"), 'jobs')
+                require(jobs and all(j['run_id'] == run['id'] and j['head_sha'] == run['head_sha']
+                        and j['run_attempt'] == run['run_attempt'] for j in jobs), 'Unknown peer jobs')
+                prep = [j for j in jobs if j['name'] == 'prepare-candidate']
+                require(len(prep) == 1 and all(j['status'] == 'completed' or j['name'] in
+                        ('prepare-candidate','publish-to-main') for j in jobs), 'Unknown peer preparation')
+                if prep[0]['status'] in ('queued', 'pending', 'waiting') and queued_under_lock(run, revision):
+                    continue
+                require(prep[0]['status'] == 'completed' and prep[0]['conclusion'] in ('success','skipped'),
+                        'Shared NRCS preparation active or unresolved')
+
+
+def require_enabled(get):
+    require(get(f'actions/workflows/{OPERATING_WORKFLOW_ID}')['state'] == 'active', 'Scheduled authority revoked')
+
+
+def standing_history(policy, reader, source, current_number, digest, get, phase):
+    import soil_network_workflow as w
+    # The first page is intentionally bounded. The complete sequence from the
+    # authenticated publication through this run must fit on it.
+    page = get(f'actions/workflows/{OPERATING_WORKFLOW_ID}/runs?per_page=100')
+    rows = page['workflow_runs']
+    require(len(rows) == min(100,page['total_count']) and len({r['id'] for r in rows}) == len(rows),
+            'Incomplete recent run page')
+    require(rows and (phase == 'publish' or max(r['run_number'] for r in rows) == current_number),
+            'Superseded standing opportunity')
+    commit = reader.git(['log','-1','--first-parent','--format=%H',source,'--',*w.ss.PATHS]).decode().strip()
+    reader.commit(commit)
+    run_id = policy['predecessor_run_id']
+    if commit != policy['predecessor_commit']:
+        reader.git(['merge-base','--is-ancestor',policy['predecessor_commit'],commit+'^'])
+        subject = reader.git(['show','-s','--format=%s',commit]).decode().strip()
+        match = re.fullmatch(r'Update SNOTEL current-WY SMS product \(run ([1-9][0-9]*)\) '+digest,subject)
+        require(match, 'Unbound rolling product')
+        run_id = int(match[1])
+    anchor = get(f'actions/runs/{run_id}')
+    require(anchor['id'] == run_id and anchor['run_number'] < current_number, 'Wrong standing anchor')
+    if commit != policy['predecessor_commit']:
+        require(anchor['event'] == 'schedule' and utc(anchor['created_at']) >= utc(policy['first_start_utc']),
+                'Unexpected rolling delivery')
+        reader.git(['merge-base','--is-ancestor',policy['reviewed_head'],anchor['head_sha']])
+        reader.git(['diff','--quiet',policy['reviewed_head'],anchor['head_sha'],'--',*operating_paths()])
+        parent,_ = reader.product(reader.git(
+            ['rev-parse',commit+'^']).decode().strip())
+        child,binding = reader.product(commit)
+        require(w.sp.classify(child,parent)['decision'] == 'publish', 'Invalid rolling product parent')
+        policy = dict(policy,predecessor_commit=commit,predecessor_generation=binding['generation'],
+                      predecessor_run_id=run_id)
+    return policy,anchor,[r for r in rows if anchor['run_number'] <= r['run_number'] <= current_number]
 
 
 def admit_successor(env, phase, raw, reader, get, clock):
@@ -373,10 +496,11 @@ def admit_successor(env, phase, raw, reader, get, clock):
     source = env['GITHUB_SHA']
     require(not reader.test_stub and reader.git(['rev-parse','HEAD']).decode().strip() == source,
             'Actual event checkout required')
-    term = policy['version'] == TERM_VERSION
+    standing = policy['version'] == STANDING
+    term = standing or policy['version'] == TERM_VERSION
     digest = hashlib.sha256(raw.encode()).hexdigest()
     if term:
-        require(env.get('NRCS_CLEARANCE') == 'schedule/term/'+digest, 'Term revoked or clearance mismatch')
+        require(env.get('NRCS_CLEARANCE') == ('schedule/standing/' if standing else 'schedule/term/')+digest, 'Term revoked or clearance mismatch')
     else:
         current = check_product_lineage(reader, policy, source, index, cutoff)
         # A fresh scoped clearance binds this exact policy, run, and observed prior.
@@ -387,16 +511,21 @@ def admit_successor(env, phase, raw, reader, get, clock):
         issued, expires = utc(parts[1]), utc(parts[2])
         require(start-timedelta(minutes=30) <= issued <= clock() < expires == end
                 and (phase != 'prepare' or (clock()-issued).total_seconds() <= 1800), 'Clearance validity')
-    anchor = get(f"actions/runs/{policy['predecessor_run_id']}")
-    since = utc(anchor['created_at']).strftime('%Y-%m-%d')
-    rows = complete(get(f'actions/workflows/{OPERATING_WORKFLOW_ID}/runs?created=%3E%3D{since}&per_page=100'), 'workflow_runs')
-    runs = [row for row in rows if row['run_number'] >= anchor['run_number']]
+    bootstrap_run = policy['predecessor_run_id']
+    if standing:
+        policy,anchor,runs = standing_history(policy,reader,source,int(env['GITHUB_RUN_NUMBER']),digest,get,phase)
+    else:
+        anchor = get(f"actions/runs/{policy['predecessor_run_id']}")
+        since = utc(anchor['created_at']).strftime('%Y-%m-%d')
+        rows = complete(get(f'actions/workflows/{OPERATING_WORKFLOW_ID}/runs?created=%3E%3D{since}&per_page=100'), 'workflow_runs')
+        runs = [row for row in rows if row['run_number'] >= anchor['run_number']]
     # Run-detail responses can include additional keys absent from list entries.
     anchor_fields = ('id','run_number','run_attempt','workflow_id','head_branch','status','conclusion','head_sha','created_at','event')
     def compact(row):
         return {key: row[key] for key in anchor_fields}
     if term:
-        deliveries = term_deliveries(reader, policy, env, compact(anchor), [compact(row) for row in runs], start, end, get)
+        deliveries = term_deliveries(reader, policy, env, compact(anchor), [compact(row) for row in runs], start, end, get,
+                                     rolling=standing and anchor['id'] != bootstrap_run)
         current = check_product_lineage(reader, policy, source, index, cutoff, deliveries)
     else:
         check_history(policy, env, index, start, compact(anchor), [compact(row) for row in runs], get)
@@ -406,7 +535,11 @@ def admit_successor(env, phase, raw, reader, get, clock):
         if policy['event'] == 'schedule':
             for row in runs:
                 reader.git(['diff','--quiet',row['head_sha'],source,'--', *operating_paths()])
-    if phase == 'prepare':
+    if term:
+        if phase == 'prepare':
+            term_nonconflict(reader, int(env['GITHUB_RUN_ID']), get)
+        require_enabled(get)
+    elif phase == 'prepare':
         for state in ('queued','in_progress','pending','waiting','requested'):
             active = complete(get('actions/runs?status='+state+'&per_page=100'), 'workflow_runs')
             require(all(r['workflow_id'] not in SHARED_WORKFLOWS or str(r['id']) == env['GITHUB_RUN_ID']
@@ -422,6 +555,9 @@ def admit_successor(env, phase, raw, reader, get, clock):
     prep_reserve = 300 + LIMITS['total_seconds'] + LIMITS['finalization_seconds'] + 180
     require(0 <= elapsed <= (3600-prep_reserve if phase == 'prepare' else 900-600),
             'Remaining hosted job headroom')
+    if standing and deliveries[-1][0] == cutoff:
+        require(phase == 'prepare', 'Duplicate publication')
+        return dict(already_delivered=True)
     return dict(source_sha=source, catalog_sha256=policy['catalog_sha256'], roster_sha256=policy['roster_sha256'],
                 prior=current, cutoff=str(cutoff), policy_sha256=digest, window_end=end.strftime('%Y-%m-%dT%H:%M:%SZ'))
 
@@ -430,11 +566,11 @@ def consume_term_admission(env, raw, path, now):
     import hashlib
     policy = strict_object(raw, 4096)
     _, _, end, cutoff = slot(policy, env, now)
-    require(policy['version'] == TERM_VERSION and not path.is_symlink(), 'Term admission required')
+    require(policy['version'] in (TERM_VERSION,STANDING) and not path.is_symlink(), 'Term admission required')
     record = json.loads(path.read_bytes())
     grant = record['grant']
     digest = hashlib.sha256(raw.encode()).hexdigest()
-    require(env.get('NRCS_CLEARANCE') == 'schedule/term/'+digest and env.get('PROVIDER_HOLD') == 'false'
+    require(env.get('NRCS_CLEARANCE') == ('schedule/standing/' if policy['version'] == STANDING else 'schedule/term/')+digest and env.get('PROVIDER_HOLD') == 'false'
             and grant['policy_sha256'] == digest and grant['source_sha'] == env['GITHUB_SHA']
             and record['run'] == env['GITHUB_RUN_ID'] and 0 <= now.timestamp()-record['admitted_at'] <= 60
             and utc(grant['window_end']) == end and str(cutoff) == grant['cutoff']
@@ -552,8 +688,9 @@ def main():
             token = os.environ.pop('GH_TOKEN', '')
             reader = SnotelGitReader('.')
             term_file = Path(os.environ['RUNNER_TEMP'])/'snotel-scheduled-admission.json'
-            if args.phase == 'prepare' and strict_object(raw, 4096).get('version') == TERM_VERSION:
+            if args.phase == 'prepare' and strict_object(raw, 4096).get('version') in (TERM_VERSION,STANDING):
                 grant = consume_term_admission(os.environ, raw, term_file, current)
+                require_enabled(lambda path: get_github(path, token))
                 fresh = get_github('git/ref/heads/main', token)['object']['sha']
                 reader.commit(fresh)
                 reader.git(['merge-base','--is-ancestor',grant['source_sha'],fresh])
@@ -563,7 +700,11 @@ def main():
                 grant = admit_successor(os.environ, phase, raw, reader,
                                         lambda path: get_github(path, token), lambda: datetime.now(timezone.utc))
                 if args.phase == 'admit-term':
-                    require(strict_object(raw, 4096)['version'] == TERM_VERSION, 'Scheduled term only')
+                    require(strict_object(raw, 4096)['version'] in (TERM_VERSION,STANDING), 'Scheduled term only')
+                    if grant.get('already_delivered'):
+                        with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+                            print('already_delivered=true',file=out)
+                        return 0
                     write(term_file, dict(grant=grant, run=os.environ['GITHUB_RUN_ID'],
                                           admitted_at=time.time()))
                     return 0
@@ -572,6 +713,9 @@ def main():
             grant = authorize(hosted_environment(os.environ), args.phase, current)
         require(sys.platform == 'linux' and sys.version_info >= (3, 12), 'Qualified Linux Python runtime')
         if args.phase == 'publish':
+            if successor and strict_object(raw,4096)['version'] == STANDING:
+                with open(os.environ['GITHUB_ENV'],'a') as out:
+                    print('SNOTEL_DELIVERY_POLICY='+grant['policy_sha256'],file=out)
             print('SNOTEL_FINITE_PUBLICATION_ADMISSION_PASS'); return 0
         require_source_proof(os.environ, grant, current)
         temp = Path(os.environ['RUNNER_TEMP']); private = temp/'snotel-private'
