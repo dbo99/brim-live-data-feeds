@@ -22,13 +22,57 @@ class DailySlot(unittest.TestCase):
                         GITHUB_EVENT_NAME="schedule", SWE_CRON="20 22 * * *",
                         GITHUB_REPOSITORY="dbo99/brim-live-data-feeds", GITHUB_REF="refs/heads/main",
                         GITHUB_WORKFLOW_REF=f"dbo99/brim-live-data-feeds/{gate.WORKFLOW}@refs/heads/main",
-                        NRCS_HOLD="false", GITHUB_RUN_ATTEMPT="1")
+                        GITHUB_RETENTION_DAYS="35", NRCS_HOLD="false", GITHUB_RUN_ATTEMPT="1")
         self.created = datetime(2026, 11, 27, 3, 30, tzinfo=timezone.utc)
 
     def test_delayed_event_uses_pacific_day(self):
         for phase in ("start", "acquire", "publish"):
             result = gate.slot(self.env, self.created, phase, self.created)
             self.assertEqual(result[-1], date(2026, 11, 26))
+
+    def test_standing_day_84_delayed_duplicate_cron_and_water_year(self):
+        env = dict(self.env, SWE_CLEARANCE=self.env["SWE_CLEARANCE"].replace(
+            "schedule/2026-11-26/2026-11-30", "standing/2026-11-26"), SWE_CRON="47 23 * * *")
+        later = self.created + timedelta(days=83)
+        self.assertEqual(gate.slot(env, later, "acquire", later)[-1], later.astimezone(gate.PACIFIC).date())
+        with self.assertRaisesRegex(ValueError, "headroom"):
+            gate.slot(env, later.replace(hour=7, minute=15), "acquire", later)
+        with self.assertRaisesRegex(ValueError, "Outside"):
+            gate.slot(env, later.replace(year=2028), "start", later.replace(year=2028))
+        with self.assertRaises(ValueError):
+            gate.slot(dict(self.env, SWE_CRON=env["SWE_CRON"]), later, "start", later)
+
+    def test_day_28_and_receipt_retention(self):
+        env = dict(self.env, SWE_CLEARANCE=self.env["SWE_CLEARANCE"].replace(
+            "2026-11-26/2026-11-30", "2026-11-01/2026-11-28"))
+        late = datetime(2026, 11, 29, 3, 30, tzinfo=timezone.utc)
+        self.assertEqual(gate.slot(env, late, "acquire", late)[-1], date(2026, 11, 28))
+        with self.assertRaises(ValueError):
+            gate.slot(env, late+timedelta(days=1), "start", late+timedelta(days=1))
+        for short in ("", "34", "unknown"):
+            with self.assertRaisesRegex(ValueError, "retention"):
+                gate.slot(dict(env, GITHUB_RETENTION_DAYS=short), late, "acquire", late)
+        workflow = (ROOT/gate.WORKFLOW).read_text()
+        self.assertEqual([s.strip() for s in workflow.splitlines() if "retention-days:" in s],
+                         ["retention-days: 2", "retention-days: 35"])
+        self.assertIn("group: nrcs-provider-preparation", workflow)
+
+    def test_only_enrolled_queued_peer_can_wait(self):
+        wf = 398301342
+        path, oid = gate.QUEUED_WORKFLOWS[wf]
+        row = dict(id=11, workflow_id=wf, head_sha="a"*40, run_attempt=1,
+                   head_branch="main", event="schedule", path=path, status="queued",
+                   repository=dict(id=1247282299), head_repository=dict(id=1247282299))
+        def get(endpoint):
+            if "/jobs?" in endpoint:
+                return dict(total_count=0,jobs=[])
+            rows = [row] if endpoint == f"actions/workflows/{wf}/runs?per_page=100&status=queued" else []
+            return dict(total_count=len(rows),workflow_runs=rows)
+        with patch.object(gate, "git", return_value=oid) as git:
+            gate.nonconflict(10, get)
+            git.assert_called_once_with("rev-parse", "--verify", row["head_sha"]+":"+path)
+        with patch.object(gate, "git", return_value="0"*40), self.assertRaises(ValueError):
+            gate.nonconflict(10, get)
 
     def test_headroom_and_stale_day(self):
         midnight = self.created.replace(hour=8, minute=0)
@@ -44,7 +88,7 @@ class DailySlot(unittest.TestCase):
                                GITHUB_REF="refs/heads/other").items():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 gate.slot({**self.env, key: value}, self.created, "acquire", self.created)
-        for dates in ("2026-11-20/2026-11-23", "2026-11-26/2026-12-20"):
+        for dates in ("2026-11-20/2026-11-23", "2026-11-26/2026-12-24"):
             term = self.env["SWE_CLEARANCE"].replace("2026-11-26/2026-11-30", dates)
             with self.assertRaises(ValueError):
                 gate.slot({**self.env, "SWE_CLEARANCE":term}, self.created, "acquire", self.created)
@@ -177,6 +221,133 @@ class GenerationChain(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             gate.predecessor(self.anchor, published, gate.git("rev-parse", "HEAD"), day + timedelta(days=1))
 
+    def test_standing_reconciles_same_day_noop_and_bounded_rollover(self):
+        import hashlib
+        # The latest successful acquisition was a publisher no-op. Its held
+        # product date is older, but its charged day still cannot be acquired again.
+        clearance = f"standing/2026-11-01/{self.anchor}/{self.anchor}/1"
+        prior = dict(self.prior, run_number=550, created_at="2027-01-12T23:21:00Z")
+        failed = dict(prior, id=54, run_number=551, conclusion="failure", created_at="2027-01-13T00:30:00Z")
+        current = dict(self.current, run_number=552, created_at="2027-01-13T01:00:00Z")
+        names = [gate.BUILD, "Validate and describe Snow Pillow candidate artifact",
+                 "Upload validated Snow Pillow publication candidate"]
+        pub_names = ["Verify SWE term and predecessor before publication",
+                     "Reconcile and publish Snow Pillow candidate onto current main",
+                     "Read back the published generation", "Retain the verified generation for successor admission"]
+        def steps(names, outcome):
+            return [dict(name=n, conclusion=outcome, status="completed", number=i+1) for i,n in enumerate(names)]
+        self.prep["steps"] = steps(names, "success")
+        self.pub["steps"] = steps(pub_names, "success")
+        stopped = dict(self.prep, id=60, run_id=54, conclusion="failure", steps=steps(names, "skipped"))
+        skipped = dict(self.pub, id=61, run_id=54, conclusion="skipped", steps=[])
+        digest = hashlib.sha256(clearance.encode()).hexdigest()
+        receipt = dict(id=92, name=gate.RECEIPT+self.anchor+"-"+digest, expired=False)
+        history = [current, failed, prior]
+        # The API serves at most 100 recent rows. The bootstrap run is hundreds
+        # of runs back and would refuse if requested.
+        history.extend(dict(prior,id=700+i,run_number=549-i) for i in range(97))
+        def get(path):
+            if path.endswith("/runs?per_page=100"):
+                return dict(total_count=552, workflow_runs=history)
+            if path.endswith("/54/jobs?filter=all&per_page=100"):
+                return dict(total_count=2, jobs=[stopped, skipped])
+            if path.endswith("/32/jobs?filter=all&per_page=100"):
+                return dict(total_count=2, jobs=[self.prep,self.pub])
+            if path.endswith("/32/artifacts?per_page=100"):
+                return dict(total_count=1, artifacts=[receipt])
+            self.fail("Unexpected historical read "+path)
+        def admit(phase="start"):
+            with patch.dict(os.environ, SWE_CLEARANCE=clearance):
+                return gate.standing_generation(self.anchor,self.anchor,1,date(2026,11,1),current,get,phase)
+        self.assertEqual(admit(), (self.anchor, True))
+        with patch.dict(current,created_at="2027-01-16T01:00:00Z"):
+            self.assertEqual(admit(), (self.anchor, False))
+        with patch.dict(failed,conclusion="success"), patch.dict(stopped,conclusion="success"):
+            self.assertEqual(admit(), (self.anchor, True))
+            with patch.dict(current,created_at="2027-01-16T01:00:00Z"):
+                self.assertEqual(admit(), (self.anchor, False))
+        for change in ({"conclusion":"success"},{"conclusion":"cancelled"}):
+            with patch.dict(stopped["steps"][0],change), self.assertRaisesRegex(ValueError,"spending"):
+                admit()
+        with patch.dict(stopped["steps"][0],status="in_progress"), self.assertRaisesRegex(ValueError,"terminal steps"):
+            admit()
+        for change in ({"expired":True},{"name":gate.RECEIPT+self.anchor+"-"+"0"*64}):
+            with patch.dict(receipt,change), self.assertRaisesRegex(ValueError,"receipt"):
+                admit()
+        for change in ({"run_number":545},{"run_attempt":2},{"status":"in_progress"}):
+            with patch.dict(failed,change), self.assertRaises(ValueError):admit()
+        with patch.dict(self.pub["steps"][2],conclusion="skipped"), self.assertRaisesRegex(ValueError,"readback"):
+            admit()
+        history[-1] = dict(current, id=11000, run_number=553)
+        with self.assertRaisesRegex(ValueError, "superseded"): admit()
+
+    def test_checked_in_source_before_standing_activation(self):
+        # An old publication is followed by a source-only release and a
+        # disabled scheduled opportunity before the new policy starts.
+        bootstrap = self.anchor
+        Path(gate.SOURCE[0]).write_text("reviewed standing workflow")
+        gate.git("commit","-qam","Reviewed source release")
+        reviewed = gate.git("rev-parse","HEAD")
+        start = date(2026,11,27)
+        current = dict(self.current,head_sha=reviewed)
+        skipped = dict(self.prior, head_sha=reviewed, conclusion="skipped")
+        def get(path):
+            if path.endswith("/runs?per_page=100"):
+                return dict(total_count=3,workflow_runs=[current,skipped,self.anchor_run])
+            row = self.anchor_run if "/31/" in path else skipped
+            if "/artifacts?" in path:
+                return dict(total_count=1,artifacts=[dict(id=81,name=gate.RECEIPT+bootstrap,expired=False)])
+            names = [gate.CANDIDATE_STEPS,("Verify SWE term and predecessor before publication",
+                     "Reconcile and publish Snow Pillow candidate onto current main","Read back the published generation",
+                     "Retain the verified generation for successor admission")]
+            records=[]
+            for i,(job,steps) in enumerate(zip((self.prep,self.pub),names)):
+                records.append(dict(job, id=80+i,run_id=row["id"],head_sha=row["head_sha"],conclusion=row["conclusion"],
+                    steps=[] if row is skipped else [dict(number=i+1,name=n,status="completed",conclusion="success")
+                                                    for i,n in enumerate(steps)]))
+            return dict(total_count=2,jobs=records)
+        with patch.dict(os.environ,SWE_CLEARANCE="offline fixture"):
+            for old_source in (reviewed,bootstrap):
+                with patch.dict(skipped,head_sha=old_source):
+                    self.assertEqual(gate.standing_generation(reviewed,bootstrap,31,start,current,get,"start"),
+                                     (bootstrap,False))
+
+    def test_standing_workflow_provider_free_duplicate_and_revocation(self):
+        workflow = (ROOT/gate.WORKFLOW).read_text()
+        prep, publish = workflow.split("  publish-to-main:")
+        for step in prep.split("      - name: ")[3:]:
+            self.assertIn("steps.gate.outputs.already_spent != 'true'",step.splitlines()[1])
+        self.assertIn("needs.prepare-candidate.outputs.already_spent != 'true'",publish)
+        self.assertIn("47 23 * * *",prep)
+        self.assertIn("20 22 * * *",prep)
+        current = self.current
+        authority = f"standing/2026-11-01/{self.anchor}/{self.anchor}/1"
+        created = gate.created_at(current)
+        env = dict(GITHUB_SHA=self.anchor, GITHUB_RUN_ID=str(current["id"]), SWE_CLEARANCE=authority,
+                   GITHUB_EVENT_NAME="schedule", SWE_CRON="47 23 * * *", GITHUB_REPOSITORY="dbo99/brim-live-data-feeds",
+                   GITHUB_REF="refs/heads/main", GITHUB_WORKFLOW_REF=f"dbo99/brim-live-data-feeds/{gate.WORKFLOW}@refs/heads/main",
+                   GITHUB_RETENTION_DAYS="90", NRCS_HOLD="false", GITHUB_RUN_ATTEMPT="1",
+                   GITHUB_ENV="runner.env",GITHUB_OUTPUT="runner.out",RUNNER_TEMP=".")
+        def get(path):
+            if path == f"actions/runs/{current['id']}":return current
+            if path == f"actions/workflows/{gate.SWE_ID}":return dict(state="active")
+            self.fail("Unexpected API read "+path)
+        with patch.dict(os.environ,env), patch.object(gate,"github",get), \
+                patch.object(gate,"standing_generation",return_value=(self.anchor,True)), \
+                patch.object(gate,"datetime",wraps=datetime) as clock:
+            clock.now.return_value=created
+            gate.main("start")
+            self.assertEqual(Path("runner.out").read_text(),"already_spent=true\n")
+            self.assertFalse(Path("runner.env").exists())
+            with self.assertRaisesRegex(ValueError,"already spent"):gate.main("acquire")
+            with patch.object(gate,"check_enabled",side_effect=ValueError("revoked")),self.assertRaisesRegex(ValueError,"revoked"):
+                gate.main("start")
+            with patch.dict(os.environ,SWE_PREDECESSOR_GENERATION=self.anchor):
+                gate.main("receipt")
+                label=Path("runner.out").read_text().splitlines()[-1]
+                import hashlib
+                self.assertEqual(label,"generation="+self.anchor+"-"+hashlib.sha256(authority.encode()).hexdigest())
+
     def test_normal_entry_points_with_late_event(self):
         now = datetime(2026, 11, 28, 2, 15, tzinfo=timezone.utc)
         current = dict(self.current, run_number=408)
@@ -185,7 +356,7 @@ class GenerationChain(unittest.TestCase):
                    GITHUB_EVENT_NAME="schedule", SWE_CRON="20 22 * * *",
                    GITHUB_REPOSITORY="dbo99/brim-live-data-feeds", GITHUB_REF="refs/heads/main",
                    GITHUB_WORKFLOW_REF=f"dbo99/brim-live-data-feeds/{gate.WORKFLOW}@refs/heads/main",
-                   NRCS_HOLD="false", GITHUB_RUN_ATTEMPT="1", GITHUB_ENV="runner.env",
+                   GITHUB_RETENTION_DAYS="35", NRCS_HOLD="false", GITHUB_RUN_ATTEMPT="1", GITHUB_ENV="runner.env",
                    GITHUB_OUTPUT="runner.out", RUNNER_TEMP=".")
 
         def get(path):
@@ -212,6 +383,36 @@ class GenerationChain(unittest.TestCase):
                 gate.main("receipt")
             self.assertEqual(Path("swe-generation.txt").read_text().strip(), self.anchor)
 
+    def test_day28_requires_complete_unexpired_generation_chain(self):
+        first = datetime(2026, 11, 1, 23, tzinfo=timezone.utc)
+        anchor = dict(self.anchor_run, created_at=(first-timedelta(days=1)).isoformat())
+        history = [anchor]
+        for i in range(27):
+            history.append(dict(self.prior, id=100+i, run_number=408+i,
+                                created_at=(first+timedelta(days=i)).isoformat()))
+        current = dict(self.current, run_number=435, created_at=(first+timedelta(days=27)).isoformat())
+        history.append(current)
+        expired = set()
+
+        def get(path):
+            ident = int(path.split("/")[2])
+            if "/artifacts?" in path:
+                return dict(total_count=1, artifacts=[dict(id=ident, name=gate.RECEIPT+self.anchor,
+                                                          expired=ident in expired)])
+            return dict(total_count=2, jobs=[dict(j, run_id=ident) for j in (self.prep,self.pub)])
+        def admit(rows):
+            return gate.generation(self.anchor,self.anchor,rows,current,anchor,get)
+
+        self.assertEqual(admit(history), self.anchor)  # 27 accounted no-op acquisitions
+        expired.add(100)
+        with self.assertRaisesRegex(ValueError, "Missing SWE publication readback"):
+            admit(history)
+        expired.clear()
+        with self.assertRaisesRegex(ValueError, "Incomplete SWE history"):
+            admit(history[:12]+history[13:])
+        with patch.dict(history[-2],created_at=current["created_at"]),self.assertRaises(ValueError):
+            admit(history)
+
     def test_missing_historical_run_refused(self):
         self.current["run_number"] += 1
         with self.assertRaisesRegex(ValueError, "Incomplete SWE history"):
@@ -233,7 +434,16 @@ class GenerationChain(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.history()
         self.prep["steps"][0]["conclusion"] = "skipped"
+        with self.assertRaises(ValueError):
+            self.history()  # Missing the other spending-boundary evidence.
+        self.prep["conclusion"] = "failure"
+        self.prep["steps"].extend(dict(name=n, conclusion="skipped") for n in
+                                  ("Validate and describe Snow Pillow candidate artifact",
+                                   "Upload validated Snow Pillow publication candidate"))
         self.assertEqual(self.history(), self.anchor)
+        self.pub["steps"] = [dict(name="unexpected", conclusion="success")]
+        with self.assertRaises(ValueError):
+            self.history()
 
 
 class NativeHTTP(unittest.TestCase):
