@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "20 22 * * *"
+    - cron: "47 23 * * *"
 
 permissions: {}
 
@@ -14,12 +15,14 @@ env:
 
 jobs:
   prepare-candidate:
-    if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.SWE_PROVIDER_CLEARANCE != '' }}
+    if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.SWE_PROVIDER_CLEARANCE != '' && (github.event_name != 'schedule' || github.event.schedule == '20 22 * * *' || startsWith(vars.SWE_PROVIDER_CLEARANCE, 'standing/')) }}
     runs-on: ubuntu-latest
     concurrency:
-      group: snow-pillow-provider-preparation
+      group: nrcs-provider-preparation
       cancel-in-progress: false
       queue: max
+    outputs:
+      already_spent: ${{ steps.gate.outputs.already_spent }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -34,18 +37,22 @@ jobs:
           fetch-depth: 0
 
       - name: Refuse an expired or unbound slot before setup
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/snow_pillow_daily_gate.py start
 
       - name: Prefer Canonical Ubuntu APT mirror with Azure fallback
+        if: ${{ steps.gate.outputs.already_spent != 'true' }}
         shell: bash
         run: sudo bash scripts/configure_apt_mirror_order.sh
 
       - name: Set up R
+        if: ${{ steps.gate.outputs.already_spent != 'true' }}
         uses: ./.github/actions/setup-r-hardened
 
       - name: Install Linux system libraries
+        if: ${{ steps.gate.outputs.already_spent != 'true' }}
         shell: bash
         run: |
           sudo apt-get update
@@ -55,6 +62,7 @@ jobs:
             libxml2-dev
 
       - name: Install R package dependencies
+        if: ${{ steps.gate.outputs.already_spent != 'true' }}
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           cache-version: snow-pillow-latest-v4
@@ -71,6 +79,7 @@ jobs:
             any::sharpshootR
 
       - name: Prepare isolated Snow Pillow build root
+        if: ${{ steps.gate.outputs.already_spent != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -109,11 +118,13 @@ jobs:
             "${build_root}/docs/data/snow_pillow_current_wy_trace_summary.json"
 
       - name: Check finite slot and shared provider activity
+        if: ${{ steps.gate.outputs.already_spent != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/snow_pillow_daily_gate.py acquire
 
       - name: Build isolated Snow Pillow candidate
+        if: ${{ steps.gate.outputs.already_spent != 'true' }}
         timeout-minutes: 25
         shell: Rscript {0}
         env:
@@ -128,6 +139,7 @@ jobs:
           ))
 
       - name: Validate and describe Snow Pillow candidate artifact
+        if: ${{ steps.gate.outputs.already_spent != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -171,6 +183,7 @@ jobs:
             --allowlist docs/data/snow_pillow_current_wy_trace_summary.json
 
       - name: Upload validated Snow Pillow publication candidate
+        if: ${{ steps.gate.outputs.already_spent != 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: snow-pillow-candidate-${{ github.run_id }}-${{ github.run_attempt }}
@@ -179,7 +192,7 @@ jobs:
           retention-days: 2
 
   publish-to-main:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' && needs.prepare-candidate.outputs.already_spent != 'true' }}
     needs: prepare-candidate
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -243,4 +256,4 @@ jobs:
           name: snow-pillow-generation-${{ steps.readback.outputs.generation }}
           path: ${{ runner.temp }}/swe-generation.txt
           if-no-files-found: error
-          retention-days: 8
+          retention-days: 35
