@@ -2,6 +2,7 @@
 from datetime import datetime
 import json
 import math
+import re
 import time
 
 from cdec_backoff import CLEAR, ORIGIN, ROUTES, Hold, check, timestamp, validate_owner
@@ -43,18 +44,29 @@ def export_terminal(record):
                              redirected="redirect_origin_sha256" in record))
 
 
+def ruleset_instant(value):
+    # Accept GitHub's zoned timestamps only at exactly representable precision.
+    shape = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+    check(isinstance(value, str) and re.fullmatch(shape, value) and not value.endswith("-00:00"),
+          "Invalid ruleset timestamp")
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise Hold("Invalid ruleset timestamp") from None
+
+
 def verify_rules(api, ruleset_id, rule_time):
     """An owner-reviewed no-bypass ruleset must still be active and unchanged."""
     check(type(ruleset_id) is int and ruleset_id > 0 and isinstance(rule_time, str), "Missing ruleset pin")
-    version = datetime.fromisoformat(rule_time.replace("Z", "+00:00"))
-    check(version.utcoffset() is not None, "Unzoned ruleset version")
+    version = ruleset_instant(rule_time)
     ruleset = api("GET", f"rulesets/{ruleset_id}")
     check(ruleset.get("id") == ruleset_id and ruleset.get("source") == REPO
           and ruleset.get("source_type") == "Repository" and ruleset.get("target") == "branch"
-          and ruleset.get("updated_at") == rule_time and ruleset.get("enforcement") == "active"
+          and ruleset.get("enforcement") == "active"
           and ruleset.get("conditions") == {"ref_name": {"include": [REF], "exclude": []}}
           and {r["type"] for r in ruleset["rules"]} == HISTORY_RULES,
           "Control history protection changed")
+    check(ruleset_instant(ruleset.get("updated_at")) == version, "Control ruleset revision changed")
     # GitHub can omit bypass_actors for a non-admin reader. The pinned version
     # must have been independently read as admin with an explicit empty list.
     if "bypass_actors" in ruleset:

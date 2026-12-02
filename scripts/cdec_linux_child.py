@@ -2,12 +2,14 @@
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
+import tempfile
 
 from cdec_backoff import check
 
 SCRIPTS = {"swe":"build_snow_pillow_latest.R","reservoir":"build_cdec_reservoir_latest.R"}
-PROBE = """
+ISOLATION_CHECK = """
 import os, sys
 from pathlib import Path
 uid = os.geteuid()
@@ -16,10 +18,15 @@ assert uid == 65534 and 'NoNewPrivs:\\t1' in status
 assert not any(k in os.environ for k in ('GH_TOKEN','ACTIONS_RUNTIME_TOKEN','GITHUB_OUTPUT','GITHUB_ENV'))
 assert not Path('/run/docker.sock').exists() and not Path('/home/runner').exists()
 assert not Path(os.environ['CDEC_CANARY_PATH']).exists()
-assert int(next(s.split()[1] for s in status if s.startswith('CapEff:')),16) == 0
-assert Path('/proc/self/ns/net').readlink().as_posix() != os.environ['CDEC_PARENT_NET']
-assert Path('/proc/self/ns/pid').readlink().as_posix() != os.environ['CDEC_PARENT_PID']
-assert {p.name for p in Path('/sys/class/net').glob('*')} <= {'lo'}
+assert not os.getgroups()
+for cap in ('CapEff:', 'CapPrm:', 'CapInh:', 'CapBnd:', 'CapAmb:'):
+    assert int(next(s.split()[1] for s in status if s.startswith(cap)), 16) == 0
+for ns in ('pid', 'ipc', 'uts', 'net'):
+    assert str(Path('/proc/self/ns', ns).readlink()) != os.environ['CDEC_PARENT_' + ns.upper()]
+assert {line.split(':', 1)[0].strip() for line in Path('/proc/net/dev').read_text().splitlines()[2:]} == {'lo'}
+"""
+
+PROBE = ISOLATION_CHECK + """
 # This saved fixture calls the actual SWE transport. It cannot make an IP request.
 import subprocess
 trace = Path('/tmp/fixture-requests')
@@ -30,11 +37,7 @@ sys.exit(75)
 """
 
 
-def options(env, kind):
-    ipc = Path(env["BRIM_CDEC_CONTROL_DIR"])
-    check(ipc.is_absolute() and all(stat.S_ISFIFO((ipc/n).lstat().st_mode) for n in ("request","reply")),
-          "Missing directional FIFOs")
-    gid = os.getgid()
+def sandbox(ipc):
     cmd = ["/usr/bin/sudo","-n","--","/usr/bin/bwrap","--die-with-parent","--new-session",
            "--unshare-pid","--unshare-ipc","--unshare-uts","--cap-drop","ALL",
            "--cap-add","CAP_SETUID","--cap-add","CAP_SETGID","--cap-add","CAP_SETPCAP","--clearenv",
@@ -42,6 +45,21 @@ def options(env, kind):
            "--dev","/dev","--proc","/proc","--perms","01777","--tmpfs","/tmp","--ro-bind",str(ipc),"/ipc"]
     if Path("/lib64").exists():
         cmd += ["--symlink","usr/lib64","/lib64"]
+    return cmd
+
+
+def proof_network(cmd, values, canary):
+    cmd.append("--unshare-net")
+    values["CDEC_CANARY_PATH"] = canary
+    for ns in ("pid", "ipc", "uts", "net"):
+        values["CDEC_PARENT_" + ns.upper()] = str(Path("/proc/self/ns", ns).readlink())
+
+
+def options(env, kind):
+    ipc = Path(env["BRIM_CDEC_CONTROL_DIR"])
+    check(ipc.is_absolute() and all(stat.S_ISFIFO((ipc/n).lstat().st_mode) for n in ("request","reply")),
+          "Missing directional FIFOs")
+    cmd = sandbox(ipc)
     values = {"HOME":"/tmp","TMPDIR":"/tmp","BRIM_CDEC_CONTROL_DIR":"/ipc","LANG":"C.UTF-8"}
     src = Path(env["CDEC_SRC"]).resolve(strict=True)
     runtime = Path(env["CDEC_RSCRIPT"]).resolve(strict=True)
@@ -66,17 +84,37 @@ def options(env, kind):
         program = [str(runtime),"--vanilla","/build/scripts/" + SCRIPTS[kind]]
     else:
         check(kind == "proof","Unsupported child")
-        cmd += ["--unshare-net","--ro-bind",str(Path(env["CDEC_FIXTURE_DRIVER"]).resolve(strict=True)),"/fixture.R"]
-        values.update(CDEC_CANARY_PATH=env["CDEC_CANARY_PATH"],CDEC_PARENT_NET=str(Path("/proc/self/ns/net").readlink()),
-                      CDEC_PARENT_PID=str(Path("/proc/self/ns/pid").readlink()))
+        cmd += ["--ro-bind",str(Path(env["CDEC_FIXTURE_DRIVER"]).resolve(strict=True)),"/fixture.R"]
+        proof_network(cmd, values, env["CDEC_CANARY_PATH"])
         program = ["/usr/bin/python3","-I","-c",PROBE,str(runtime)]
+    return child_command(cmd, values, program)
+
+
+def child_command(cmd, values, program):
     values["PATH"] = "/usr/bin:/bin"
     for name, value in values.items():
         cmd.extend(("--setenv",name,value))
-    return cmd + ["--","/usr/bin/setpriv","--reuid=65534","--regid="+str(gid),"--clear-groups",
+    return cmd + ["--","/usr/bin/setpriv","--reuid=65534","--regid="+str(os.getgid()),"--clear-groups",
                   "--no-new-privs","--bounding-set=-all","--inh-caps=-all","--ambient-caps=-all","--"] + program
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["check-proof-isolation"]:
+        # Use the same namespace and privilege boundary before the lengthy R setup.
+        with tempfile.TemporaryDirectory() as directory, tempfile.NamedTemporaryFile() as canary:
+            ipc = Path(directory)
+            for name in ("request", "reply"):
+                os.mkfifo(ipc / name, 0o600)
+            cmd = sandbox(ipc)
+            values = {}
+            proof_network(cmd, values, canary.name)
+            probe = child_command(cmd, values, ["/usr/bin/python3", "-I", "-c", ISOLATION_CHECK])
+            try:
+                result = subprocess.run(probe, timeout=30)
+            except (OSError, subprocess.TimeoutExpired):
+                sys.exit("CDEC isolation preflight could not complete")
+            if result.returncode:
+                sys.exit("CDEC isolation preflight failed")
+        sys.exit(0)
     arg = options(os.environ,sys.argv[1])
     os.execv(arg[0],arg)
