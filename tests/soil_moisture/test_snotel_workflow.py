@@ -297,6 +297,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual((r['status'],r['attempts'],len(self.calls)),('HELD',1,1))
         self.assertIn('numeric representation',(self.runroot/'failure.txt').read_text())
 
+    def test_transport_guard_preserves_subsecond_plan_and_actual_rollback(self):
+        plan_time = CLOCK.replace('Z', '.750000Z')
+        epoch = w.ops.time(plan_time).timestamp()
+        clock = iter([plan_time])
+        result = self.run_candidate(clock=lambda: next(clock, CLOCK.replace('Z', '.750200Z')),
+                                    transport_wall=lambda: epoch + 0.0001)
+        self.assertEqual((result['status'], result['attempts'], len(self.calls)), ('CANDIDATE_READY', 32, 32))
+        self.runroot.rename(self.root/'completed-run')
+        previous_calls = len(self.calls)
+        result = self.run_candidate(clock=lambda: plan_time, transport_wall=lambda: epoch - 0.0001)
+        self.assertEqual((result['status'], result['attempts'], len(self.calls)), ('HELD', 0, previous_calls))
+        self.assertIn('stop and replan', (self.runroot/'failure.txt').read_text())
+
     def test_preopener_boundary_after_reservation(self):
         count=[0]
         epoch=w.ops.time(CLOCK).timestamp()

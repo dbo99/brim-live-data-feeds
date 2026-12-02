@@ -391,7 +391,7 @@ def snotel_prepare(reader, root, *, source_sha, prior_commit, catalog_sha256, ro
         ops.require(window_end is not None, 'Explicit acquisition window end required')
         def guarded_wall():
             epoch = transport_wall()
-            current = datetime.fromtimestamp(epoch, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+            current = datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace('+00:00', 'Z')
             ss.check_run_year(plan, current)
             ops.require(ops.time(current) < ops.time(window_end), 'Acquisition window closed')
             return epoch

@@ -6,6 +6,7 @@ Only positive, explicitly selected accounting is printed; raw source and failure
 remain in the private runner directory, never an Actions artifact.
 """
 import argparse
+import hashlib
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -138,6 +139,13 @@ def slot(policy, env, clock):
         fields = (fields - {'first_run'}) | {'daily_release_utc'}
     if standing:
         fields.remove('slots')
+        if 'reviewed_zero_spend' in policy:
+            fields.add('reviewed_zero_spend')
+            receipt = policy['reviewed_zero_spend']
+            require(isinstance(receipt, dict) and set(receipt) == {'run_id', 'job_id', 'source_sha', 'log_sha256'}
+                    and all(type(receipt[k]) is int and receipt[k] > 0 for k in ('run_id', 'job_id'))
+                    and re.fullmatch('[0-9a-f]{40}', receipt['source_sha'])
+                    and re.fullmatch('[0-9a-f]{64}', receipt['log_sha256']), 'Reviewed zero-spend receipt')
     require(set(policy) == fields and (term or policy['version'] == 'snotel-successor-1'), 'Successor policy')
     event = policy['event']
     require(env.get('GITHUB_ACTIONS') == 'true' and env.get('GITHUB_REPOSITORY') == REPO
@@ -208,6 +216,8 @@ def get_github(path, token):
                              'repos/'+REPO+'/'+path], capture_output=True, timeout=15,
                             env={'PATH': os.environ['PATH'], 'GH_TOKEN': token, 'GH_PROMPT_DISABLED': '1', 'HOME': os.environ['HOME']})
     require(result.returncode == 0 and len(result.stdout) <= 8 * 1024**2, 'GitHub readback')
+    if re.fullmatch(r'actions/jobs/[1-9][0-9]*/logs', path):
+        return result.stdout
     return json.loads(result.stdout)
 
 
@@ -263,6 +273,29 @@ def require_delivered(run, get):
     require(len(publishers) == 1 and publishers[0]['conclusion'] == 'success' and
             any(step['name'] == 'Authenticate committed delivery independently' and step['conclusion'] == 'success'
                 for step in publishers[0]['steps']), 'Previous run lacked committed acknowledgment')
+
+
+def confirm_reviewed_zero_spend(receipt, run, prep, first_start, get):
+    # One owner-reviewed original job. Read its authenticated log only while
+    # bridging the initial predecessor. Normal rolling deliveries need no logs.
+    require((run['id'], run['head_sha'], prep['id']) ==
+            (receipt['run_id'], receipt['source_sha'], receipt['job_id'])
+            and (utc(run['created_at'])-timedelta(hours=8)).date() <
+                (utc(first_start)-timedelta(hours=8)).date(), 'Out-of-scope historical refusal')
+    log = get(f"actions/jobs/{prep['id']}/logs")
+    require(isinstance(log, bytes) and hashlib.sha256(log).hexdigest() == receipt['log_sha256'],
+            'Original prepare log mismatch')
+    summaries = [strict_object(line.split(b' ', 1)[1].decode(), 2048) for line in log.splitlines()
+                 if re.match(rb'^\d{4}-\d\d-\d\dT[0-9:.]+Z \{', line) and b'"failure_phase"' in line]
+    require(len(summaries) == 1, 'Missing or conflicting child accounting')
+    row = summaries[0]
+    require(row['status'] == 'HELD' and row['candidate_ready'] is False and row['synthetic'] is False
+            and row['failure_phase'] == 'station_acquisition' and row['error_type'] == 'ValueError'
+            and row['child_exit'] == 2 and row['supervision_reason'] is None
+            and all(type(row[k]) is int and row[k] == 0 for k in
+                    ('attempts', 'consumed_body_bytes', 'completed_stations')), 'Unresolved historical spending')
+    require(not complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), 'artifacts'),
+            'Unexpected historical artifacts')
 
 
 def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolling=False):
@@ -325,7 +358,20 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
                 continue
             # Only the reviewed term workflow has this separate, provider-free gate.
             reviewed = PRE_QUEUE_SOURCE if pre_queue else policy['reviewed_head']
+            receipt = policy.get('reviewed_zero_spend') if policy['version'] == STANDING and not rolling else None
+            if (receipt and not pre_queue and source != reviewed
+                    and utc(run['created_at']) < utc(policy['first_start_utc'])
+                    and reader.git(['merge-base', source, reviewed]).decode().strip() == source):
+                # A refusal on the previous source must validate against that
+                # explicitly approved closure, even after the repair is merged.
+                reviewed = receipt['source_sha']
             reader.git(['diff','--quiet',reviewed,source,'--',*operating_paths()])
+            if receipt and run['id'] == receipt['run_id']:
+                require(workflow == active_workflow and prep['conclusion'] == run['conclusion'] == 'failure'
+                        and graph(prep, prep_names, ['success']*5 + ['failure','skipped','success','success']),
+                        'Unexpected reviewed prepare graph')
+                confirm_reviewed_zero_spend(receipt, run, prep, policy['first_start_utc'], get)
+                continue
             if policy['version'] == STANDING and workflow == active_workflow and prep['conclusion'] == run['conclusion'] == 'failure':
                 # A reviewed provider-free step failed before the only builder.
                 # GitHub may omit checkout cleanup if checkout never ran.
@@ -483,7 +529,6 @@ def standing_history(policy, reader, source, current_number, digest, get, phase)
 
 
 def admit_successor(env, phase, raw, reader, get, clock):
-    import hashlib
     policy = strict_object(raw, 4096)
     index, start, end, cutoff = slot(policy, env, clock())
     require(env.get('PROVIDER_HOLD') == 'false', 'Shared-provider status or GitHub access unknown')

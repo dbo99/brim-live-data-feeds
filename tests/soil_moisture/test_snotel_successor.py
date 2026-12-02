@@ -276,6 +276,60 @@ class SuccessorTests(unittest.TestCase):
         self.runs.append(dict(self.runs[-1],id=900006,run_number=6))
         with self.assertRaisesRegex(ValueError,'Superseded'):self.admit()
 
+    def test_standing_reviewed_zero_spend_after_source_rebind(self):
+        self.standing_fixture()
+        old = self.source
+        changed = self.repo/'scripts/soil_network_workflow.py'
+        changed.parent.mkdir(exist_ok=True)
+        changed.write_text('# fixture source correction')
+        self.git('add', 'scripts')
+        self.git('commit', '-qm', 'Fixture corrected source')
+        self.source = self.git('rev-parse','HEAD')
+        self.env.update(GITHUB_SHA=self.source, GITHUB_WORKFLOW_SHA=self.source)
+        self.runs[-1]['head_sha'] = self.source
+        self.policy.update(reviewed_head=self.source, first_start_utc='2026-10-05T13:37:00Z', first_cutoff='2026-10-04')
+        prior = self.runs[-2]
+        prior['conclusion'] = 'failure'
+        prep = self.proofs[prior['id']]['jobs'][0]
+        prep.update(conclusion='failure', steps=[dict(step) for step in self.refusal_steps])
+        prep['steps'][4]['conclusion'] = 'success'
+        prep['steps'][5]['conclusion'] = 'failure'
+        summary = dict(status='HELD', child_exit=2, supervision_reason=None, candidate_ready=False,
+                       synthetic=False, failure_phase='station_acquisition', error_type='ValueError',
+                       attempts=0, consumed_body_bytes=0, completed_stations=0)
+        def report(row):
+            return b'2026-10-05T01:30:00Z ' + json.dumps(row).encode() + b'\n'
+        original = report(summary)
+        evidence = dict(run_id=prior['id'], job_id=prep['id'], source_sha=old,
+                        log_sha256=hashlib.sha256(original).hexdigest())
+        self.policy['reviewed_zero_spend'] = evidence
+        artifacts = {'total_count':0, 'artifacts':[]}
+        get = self.get
+        def native(path):
+            if path == f"actions/jobs/{prep['id']}/logs":return log
+            if path == f"actions/runs/{prior['id']}/artifacts?per_page=100":return artifacts
+            return get(path)
+        self.get = native
+        def admit():
+            raw = json.dumps(self.policy,sort_keys=True,separators=(',',':'))
+            self.env['NRCS_CLEARANCE'] = 'schedule/standing/'+hashlib.sha256(raw.encode()).hexdigest()
+            return self.admit(raw=raw)
+        log = original
+        self.assertEqual(admit()['cutoff'],'2026-10-04')
+        for field,value in [('source_sha',self.source),('run_id',123),('job_id',123),('log_sha256','0'*64)]:
+            with patch.dict(evidence,{field:value}), self.assertRaises(ValueError):admit()
+        for changes in ({'attempts':1},{'attempts':False},{'consumed_body_bytes':None},
+                        {'completed_stations':1},{'supervision_reason':'timeout'},{'candidate_ready':True}):
+            log = report(dict(summary,**changes))
+            with patch.dict(evidence,log_sha256=hashlib.sha256(log).hexdigest()), self.assertRaises(ValueError):admit()
+        for log in (b'', original+original):
+            with patch.dict(evidence,log_sha256=hashlib.sha256(log).hexdigest()), self.assertRaises(ValueError):admit()
+        log = original
+        with patch.dict(artifacts,total_count=1,artifacts=[{'id':123}]), self.assertRaises(ValueError):admit()
+        with patch.dict(prep['steps'][6],conclusion='success'), self.assertRaises(ValueError):admit()
+        with patch.dict(prior,run_attempt=2), self.assertRaises(ValueError):admit()
+        with patch.dict(prior,created_at='2026-10-05T14:30:00Z'), self.assertRaises(ValueError):admit()
+
     def test_standing_checkpoint_duplicate_and_next_day(self):
         import copy
         import os
