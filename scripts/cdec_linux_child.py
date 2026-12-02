@@ -29,6 +29,19 @@ assert {line.split(':', 1)[0].strip() for line in Path('/proc/net/dev').read_tex
 PROBE = ISOLATION_CHECK + """
 # This saved fixture calls the actual SWE transport. It cannot make an IP request.
 import subprocess
+runtime = Path(sys.argv[1])
+for parent in (*runtime.parents, Path('/build/scripts'), Path('/rlib'), Path('/etc/ssl')):
+    if not os.access(parent, os.X_OK):
+        sys.exit("CDEC proof: runtime directory traversal denied")
+flags = os.statvfs(runtime).f_flag
+if not flags & os.ST_RDONLY or flags & os.ST_NOEXEC or not os.access(runtime, os.X_OK):
+    sys.exit("CDEC proof: Rscript mount or executable permission refused")
+if not os.statvfs('/rlib').f_flag & os.ST_RDONLY:
+    sys.exit("CDEC proof: package library is not read-only")
+# Starting R exercises the ELF loader, libR, and the packages' native libraries
+# under the final uid and mount namespace, before any fixture request.
+smoke = 'stopifnot(nzchar(curl::curl_version()$version), jsonlite::toJSON(1L, auto_unbox=TRUE) == "1")'
+subprocess.run([runtime, '--vanilla', '-e', smoke], check=True, timeout=15)
 trace = Path('/tmp/fixture-requests')
 result = subprocess.run([sys.argv[1], '--vanilla', '/fixture.R', 'swe-refuse', str(trace)])
 assert result.returncode != 0
@@ -60,6 +73,10 @@ def options(env, kind):
     check(ipc.is_absolute() and all(stat.S_ISFIFO((ipc/n).lstat().st_mode) for n in ("request","reply")),
           "Missing directional FIFOs")
     cmd = sandbox(ipc)
+    if kind == "proof":
+        # Noble bwrap creates implicit bind parents as root-only. These are
+        # empty sandbox directories; the host trees below stay read-only.
+        cmd += ["--dir", "/opt", "--dir", "/build", "--dir", "/etc/ssl"]
     values = {"HOME":"/tmp","TMPDIR":"/tmp","BRIM_CDEC_CONTROL_DIR":"/ipc","LANG":"C.UTF-8"}
     src = Path(env["CDEC_SRC"]).resolve(strict=True)
     runtime = Path(env["CDEC_RSCRIPT"]).resolve(strict=True)
