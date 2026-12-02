@@ -56,6 +56,12 @@ Preserve or deliberately improve all of these:
   `main` from the authorized publisher job.
 - No broad staging of `docs/`, the repository root, or unrelated products.
 
+For the owner-approved CDEC hosted qualification, the isolated `control` job in
+`cdec-live-control.yml` may use `contents: write` to advance the protected
+`refs/heads/ops/cdec-backoff` ref through the reviewed control implementation.
+This exception covers one first-attempt provider-denied proof and expires with
+its bound QA configuration. The collector retains read-only permissions.
+
 All writers publish to the shared `main` branch through the bounded publisher.
 Changing the publication concurrency group is a cross-product safety change. A
 manual feature-branch run may prepare an ordinary-shaped candidate in isolated
