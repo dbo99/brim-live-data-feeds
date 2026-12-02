@@ -1,0 +1,8 @@
+name: Supervise a read-only CDEC build
+description: Bind a read-only transport session to the independent Live control writer.
+outputs:
+  marker:
+    description: Canonical terminal receipt from the reviewed supervisor.
+runs:
+  using: node24
+  main: index.js

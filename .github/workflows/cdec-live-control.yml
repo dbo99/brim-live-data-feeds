@@ -1,0 +1,33 @@
+name: CDEC Live control
+on:
+  workflow_run:
+    workflows: [Qualify isolated CDEC Live control]
+    types: [requested]
+    branches: [main]
+permissions: {}
+jobs:
+  control:
+    if: github.event.workflow_run.run_attempt == 1 && github.run_attempt == '1' && vars.CDEC_LIVE_QA != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Verify source and advance the protected CDEC control record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CDEC_MODE: proof
+          CDEC_WAIT_SECONDS: '1080'
+          CDEC_RULESET_ID: ${{ fromJSON(vars.CDEC_LIVE_QA).ruleset_id }}
+          CDEC_RULESET_VERSION: ${{ fromJSON(vars.CDEC_LIVE_QA).ruleset_updated_at }}
+          CDEC_QA_WORKFLOW_ID: ${{ fromJSON(vars.CDEC_LIVE_QA).workflow_id }}
+          CDEC_QA_SOURCE: ${{ fromJSON(vars.CDEC_LIVE_QA).source }}
+          CDEC_ROOT: ${{ fromJSON(vars.CDEC_LIVE_QA).root }}
+          CDEC_QA_RUN_NUMBER: ${{ fromJSON(vars.CDEC_LIVE_QA).run_number }}
+          CDEC_QA_END: ${{ fromJSON(vars.CDEC_LIVE_QA).end }}
+        run: python3 -I scripts/cdec_control_entry.py
