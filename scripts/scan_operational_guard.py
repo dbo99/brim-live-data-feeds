@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Finite SCAN manual and daily admission; no provider client."""
+"""Manual and scheduled SCAN admission. The guard makes no provider requests."""
 from __future__ import annotations
 import argparse
 import csv
@@ -452,6 +452,246 @@ def renewable_slot(policy, env, now, current, history, *, root, manual, predeces
     return cutoff.isoformat(), end, release
 
 
+STANDING = "scan-standing-1"
+RECENT = f"actions/workflows/{WORKFLOW_ID}/runs?per_page=100"
+WORKFLOW_STATE = f"actions/workflows/{WORKFLOW_ID}"
+TRIGGERS = ("30 14 * * *", "43 19 * * *")
+PEERS = {
+    398301342: (".github/workflows/build-snotel-sms-current-wy.yml", "a62b80a24ef61f2090d2f44ece0f6fcf774f0972"),
+    288862661: (".github/workflows/build-snow-pillow-latest.yml", "9191978aa54cc851db2d95089d44fe95f4881154"),
+}
+ACTIVE_STATES = ("requested", "waiting", "pending", "queued", "in_progress")
+PREP_STEPS = (
+    "Set up job", "Check out source event", "Require finite manual or scheduled admission",
+    "Prefer Canonical Ubuntu APT mirror with Azure fallback", "Set up R",
+    "Provision the supported bounded SCAN runtime", "Qualify actual Linux SCAN runtime without external egress",
+    "Prepare isolated SCAN candidate directory", "Recheck admission and reserve this campaign once",
+    "Build SCAN soil moisture latest feed", "Validate SCAN candidate", "Describe SCAN candidate artifact",
+    "Record fixed-label SCAN outcome", "Upload validated SCAN publication candidate",
+    "Retain bounded SCAN control and accounting receipts", "Post Check out source event", "Complete job",
+)
+PUBLISH_STEPS = ("Set up job", "Check out source event", "Download validated SCAN publication candidate",
+                 "Reconcile and publish SCAN candidate onto current main", "Post Check out source event", "Complete job")
+SUBJECT = "Update SCAN soil moisture latest feed"
+
+
+def git_text(root, *args):
+    return subprocess.check_output(["git", *map(str, args)], cwd=root, text=True, timeout=15).strip()
+
+
+def ancestor(root, older, newer):
+    require(subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], cwd=root,
+                           timeout=10).returncode == 0, "UNTRUSTED_SOURCE_ANCESTRY")
+
+
+def closure_matches(root, left, right):
+    return not git_text(root, "diff", "--name-only", left, right, "--", *CODE_PATHS)
+
+
+def live_main(root):
+    # The event checkout can predate a queued publication. Fetch only public main.
+    subprocess.run(["git", "fetch", "--quiet", "--no-tags", "origin", "refs/heads/main"],
+                   cwd=root, timeout=45, check=True)
+    return git_text(root, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+
+
+def latest_generation(root, revision):
+    from scan_soil_moisture_publisher import ALLOWLIST
+    return git_text(root, "log", "-1", "--first-parent", "--format=%H", revision, "--", *ALLOWLIST)
+
+
+def active_authority(env, digest):
+    require(env.get("SCAN_NRCS_CLEARANCE") == "schedule/standing/" + digest and
+            env.get("SCAN_PROVIDER_HOLD") == "false", "STANDING_CLEARANCE_OR_HOLD")
+    workflow = github(WORKFLOW_STATE)
+    require(workflow["id"] == WORKFLOW_ID and workflow["path"] == WORKFLOW and workflow["state"] == "active",
+            "STANDING_AUTHORITY_REVOKED")
+
+
+def shared_provider_available(root):
+    seen = set()
+    for workflow, (path, locked_blob) in PEERS.items():
+        for state in ACTIVE_STATES:
+            listing = github(f"actions/workflows/{workflow}/runs?per_page=100&status={state}")
+            for peer in complete_history(listing, "workflow_runs"):
+                require(peer["workflow_id"] == workflow and peer["path"] == path and peer["status"] == state
+                        and peer["id"] not in seen and peer["run_attempt"] == 1 and peer["head_branch"] == "main"
+                        and peer["event"] in ("workflow_dispatch", "schedule")
+                        and peer["repository"]["id"] == peer["head_repository"]["id"] == REPOSITORY_ID
+                        and re.fullmatch("[0-9a-f]{40}", peer["head_sha"]), "UNKNOWN_PROVIDER_CONTENDER")
+                seen.add(peer["id"])
+                require(git_text(root, "rev-parse", "--verify", peer["head_sha"] + ":" + path) == locked_blob,
+                        "UNKNOWN_PROVIDER_CONTENDER")
+                if state != "in_progress":
+                    continue  # This exact workflow waits on the lock held by our prepare job.
+                jobs = complete_history(github(f"actions/runs/{peer['id']}/jobs?filter=all&per_page=100"), "jobs")
+                prep = [j for j in jobs if j["name"] == "prepare-candidate"]
+                require(len(prep) == 1 and all(j["run_id"] == peer["id"] and j["run_attempt"] == 1
+                        and j["head_sha"] == peer["head_sha"] for j in jobs)
+                        and (prep[0]["status"] in ("queued", "pending", "waiting") or
+                             (prep[0]["status"] == "completed" and prep[0]["conclusion"] in ("success", "skipped"))),
+                        "SHARED_PROVIDER_BUSY_OR_UNKNOWN")
+
+
+def steps_for(job, names):
+    steps = job["steps"]
+    nums = [s["number"] for s in steps]
+    require([s["name"] for s in steps] == list(names) and nums == sorted(set(nums))
+            and all(type(n) is int and n > 0 for n in nums)
+            and all(s["status"] == "completed" for s in steps), "UNKNOWN_HISTORICAL_STEPS")
+    return [s["conclusion"] for s in steps]
+
+
+def terminal_jobs(run):
+    require(run["status"] == "completed" and run["run_attempt"] == 1 and run["path"] == WORKFLOW
+            and run["workflow_id"] == WORKFLOW_ID and run["head_branch"] == "main"
+            and run["repository"]["id"] == run["head_repository"]["id"] == REPOSITORY_ID, "UNKNOWN_PRIOR_RUN")
+    rows = complete_history(github(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100"), "jobs")
+    jobs = {j["name"]: j for j in rows}
+    require(len(rows) == 3 and set(jobs) == {"prepare-candidate", "refuse-private-acquisition", "publish-to-main"}
+            and all(j["run_id"] == run["id"] and j["run_attempt"] == 1 and j["status"] == "completed"
+                    and j["head_sha"] == run["head_sha"] and j["head_branch"] == "main" for j in rows)
+            and jobs["refuse-private-acquisition"]["conclusion"] == "skipped"
+            and jobs["refuse-private-acquisition"]["steps"] == [], "UNKNOWN_PRIOR_JOB")
+    return jobs["prepare-candidate"], jobs["publish-to-main"]
+
+
+def verify_unspent(root, run, reviewed, bootstrap_source):
+    require(run["event"] == "schedule" and re.fullmatch("[0-9a-f]{40}", run["head_sha"]), "UNKNOWN_PRIOR_RUN")
+    ancestor(root, run["head_sha"], "HEAD")
+    current_code = closure_matches(root, run["head_sha"], reviewed)
+    require(current_code or closure_matches(root, run["head_sha"], bootstrap_source), "UNKNOWN_PRIOR_CODE")
+    prepare, publish = terminal_jobs(run)
+    results = steps_for(prepare, PREP_STEPS)
+    require(publish["conclusion"] == "skipped" and publish["steps"] == []
+            and results[8:12] == ["skipped"] * 4 and results[13] == "skipped"
+            and results[14:] == ["success"] * 3, "PRIOR_SPEND_OR_UNKNOWN")
+    if run["conclusion"] == "success":
+        require(current_code and prepare["conclusion"] == "success" and results[:3] == ["success"] * 3
+                and results[3:14] == ["skipped"] * 11, "UNKNOWN_DUPLICATE_OUTCOME")
+        return
+    prefix = results[:8]
+    require(run["conclusion"] == prepare["conclusion"] == "failure" and results[12] == "failure"
+            and "failure" in prefix, "PRIOR_SPEND_OR_UNKNOWN")
+    ix = prefix.index("failure")
+    require(1 <= ix < 8 and prefix == ["success"] * ix + ["failure"] + ["skipped"] * (7 - ix),
+            "PRIOR_SPEND_OR_UNKNOWN")
+    # The reviewed graph skipped reservation itself. Require its matching original
+    # control artifact receipt as well; an ambiguous reserve step is never excused.
+    artifacts = complete_history(github(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
+    require(len(artifacts) == 1, "MISSING_PRESPEND_CONTROL")
+    artifact = artifacts[0]
+    bound = artifact["workflow_run"]
+    require(artifact["name"] == f"scan-control-{run['id']}-1" and artifact["expired"] is False
+            and artifact["size_in_bytes"] > 0 and re.fullmatch("sha256:[0-9a-f]{64}", artifact["digest"])
+            and bound["id"] == run["id"] and bound["head_sha"] == run["head_sha"]
+            and bound["repository_id"] == bound["head_repository_id"] == REPOSITORY_ID, "MISSING_PRESPEND_CONTROL")
+
+
+def bundle_digest(entries):
+    from scan_soil_moisture_publisher import ALLOWLIST
+    ordered = {str(path): entries[str(path)] for path in ALLOWLIST}
+    require(len(entries) == len(ordered) and all(re.fullmatch("[0-9a-f]{64}", value)
+            for value in ordered.values()), "UNBOUND_PRODUCT_BUNDLE")
+    return hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def generation_anchor(root, revision, policy, digest, history):
+    from scan_soil_moisture_publisher import ALLOWLIST, SUMMARY_PATH, TRACE_SUMMARY_PATH
+    commit = latest_generation(root, revision)
+    baseline = policy["predecessor_commit"]
+    ancestor(root, baseline, commit)
+    parents = git_text(root, "show", "-s", "--format=%P", commit).split()
+    require(len(parents) == 1, "UNKNOWN_PRODUCT_PARENT")
+    changed = git_text(root, "diff", "--name-only", parents[0], commit).splitlines()
+    require(bool(changed) and set(changed) <= {str(p) for p in ALLOWLIST}, "UNEXPECTED_PRODUCT_CHANGE")
+    subject = git_text(root, "show", "-s", "--format=%s", commit)
+    if commit == baseline:
+        run_id = policy["predecessor_run_id"]
+        require(subject == SUBJECT, "UNKNOWN_BOOTSTRAP_PUBLICATION")
+    else:
+        match = re.fullmatch(re.escape(SUBJECT) + r" \(run ([1-9][0-9]*)/1\) ([0-9a-f]{64}) ([0-9a-f]{40}) ([0-9a-f]{64})", subject)
+        require(match and match[2] == digest and match[3] == latest_generation(root, parents[0]),
+                "UNBOUND_PRODUCT_GENERATION")
+        files = {str(p): hashlib.sha256(subprocess.check_output(
+            ["git", "show", f"{commit}:{p}"], cwd=root, timeout=10)).hexdigest() for p in ALLOWLIST}
+        require(bundle_digest(files) == match[4], "WRONG_PUBLISHED_BYTES")
+        run_id = int(match[1])
+    matches = [run for run in history if run["id"] == run_id]
+    require(len(matches) == 1, "PUBLICATION_OUTSIDE_AUTHENTICATED_HISTORY")
+    run = matches[0]
+    if commit == baseline:
+        require(run["event"] == "workflow_dispatch" and run["head_sha"] == policy["predecessor_source"],
+                "WRONG_BOOTSTRAP_RUN")
+    else:
+        require(run["event"] == "schedule" and closure_matches(root, run["head_sha"], policy["reviewed_source"]),
+                "WRONG_SUCCESSOR_SOURCE")
+    ancestor(root, run["head_sha"], parents[0])
+    prepare, publish = terminal_jobs(run)
+    require(run["conclusion"] == prepare["conclusion"] == publish["conclusion"] == "success"
+            and steps_for(prepare, PREP_STEPS) == ["success"] * len(PREP_STEPS)
+            and steps_for(publish, PUBLISH_STEPS) == ["success"] * len(PUBLISH_STEPS), "UNPROVED_PUBLISHED_ACCOUNT")
+    committed = dt.datetime.fromtimestamp(int(git_text(root, "show", "-s", "--format=%ct", commit)), dt.timezone.utc)
+    require(stamp(run["created_at"]) <= stamp(prepare["completed_at"]) <= stamp(publish["started_at"])
+            <= committed <= stamp(publish["completed_at"]), "WRONG_PUBLICATION_TIME")
+    cutoff = supported_cutoff(operating_day(run))
+    for path in (SUMMARY_PATH, TRACE_SUMMARY_PATH):
+        require(json.loads(git_text(root, "show", f"{commit}:{path}"))["source_cutoff_date"] == cutoff.isoformat(),
+                "WRONG_PUBLISHED_CUTOFF")
+    return commit, run, cutoff
+
+
+def recent_rows(page):
+    rows = page["workflow_runs"]
+    require(type(rows) is list and type(page["total_count"]) is int and page["total_count"] >= 0
+            and len(rows) == min(100, page["total_count"]) and len({r["id"] for r in rows}) == len(rows)
+            and len({r["run_number"] for r in rows}) == len(rows), "INCOMPLETE_RUN_HISTORY")
+    return rows
+
+
+def standing_slot(policy, env, now, current, history, root):
+    fields = {"approved", "schema", "kind", "code_sha256", "budgets", "acquire_only", "first_day",
+              "reviewed_source", "predecessor_commit", "predecessor_source", "predecessor_run_id", "runtime_signature"}
+    require(set(policy) == fields and policy["kind"] == "standing" and policy["acquire_only"] is False
+            and env.get("SCAN_ACQUIRE_ONLY") == "false" and env.get("SCAN_SCHEDULE") in TRIGGERS
+            and env["GITHUB_EVENT_NAME"] == "schedule" and current["head_repository"]["id"] == REPOSITORY_ID
+            and current["path"] == WORKFLOW and current["status"] == "in_progress" and current["conclusion"] is None,
+            "WRONG_STANDING_MODE")
+    require(all(re.fullmatch("[0-9a-f]{40}", policy[k]) for k in ("reviewed_source", "predecessor_source", "predecessor_commit"))
+            and re.fullmatch("[0-9a-f]{64}", policy["runtime_signature"])
+            and type(policy["predecessor_run_id"]) is int and policy["predecessor_run_id"] > 0, "UNBOUND_STANDING_SOURCE")
+    day = operating_day(current)
+    release = dt.datetime.combine(day, dt.time(22), PACIFIC)
+    end = release - dt.timedelta(minutes=45)
+    require(date_value(policy["first_day"]) <= day == now.astimezone(PACIFIC).date()
+            and stamp(current["created_at"]) <= now < end, "DAILY_WINDOW_CLOSED")
+    cutoff = supported_cutoff(day)
+    digest = hashlib.sha256(env["SCAN_DAILY_PILOT_JSON"].encode()).hexdigest()
+    active_authority(env, digest)
+    source = current["head_sha"]
+    main_sha = live_main(root)
+    ancestor(root, policy["reviewed_source"], source)
+    ancestor(root, source, main_sha)
+    require(closure_matches(root, source, main_sha) and closure_matches(root, source, policy["reviewed_source"]),
+            "STANDING_SOURCE_CHANGED")
+    commit, anchor, delivered = generation_anchor(root, main_sha, policy, digest, history)
+    following = sorted((r for r in history if r["run_number"] > anchor["run_number"]), key=lambda r: r["run_number"])
+    require(following and following[-1]["id"] == current["id"] and run_binding(following[-1]) == run_binding(current)
+            and len(following) == current["run_number"] - anchor["run_number"]
+            and all(r["run_number"] == anchor["run_number"] + i for i, r in enumerate(following, 1)),
+            "INCOMPLETE_OR_SUPERSEDED_SUCCESSION")
+    for prior in following[:-1]:
+        verify_unspent(root, prior, policy["reviewed_source"], policy["predecessor_source"])
+    require(delivered <= cutoff, "PUBLICATION_AHEAD_OF_SLOT")
+    receipt = dict(status="ALREADY_DELIVERED" if delivered == cutoff else "ADMITTED", kind="standing",
+                   predecessor_commit=commit, policy_sha256=digest, source_cutoff_date=cutoff.isoformat(),
+                   not_after_utc=end.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                   release_not_after_utc=release.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), budgets=BUDGETS)
+    if delivered < cutoff:
+        shared_provider_available(root)
+    return receipt
+
+
 def admit(policy, env, now, pins, current, history, *, root=None, manual=None, predecessor=None):
     """Inputs are acquired fresh by main; tests exercise this exact decision."""
     require(env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_REPOSITORY") == REPOSITORY,
@@ -465,7 +705,7 @@ def admit(policy, env, now, pins, current, history, *, root=None, manual=None, p
             str(current.get("run_number")) == env.get("GITHUB_RUN_NUMBER"), "WRONG_RUN")
     require(current.get("head_sha") == env.get("GITHUB_SHA") and current.get("head_branch") == "main" and
             current.get("event") == env.get("GITHUB_EVENT_NAME"), "WRONG_SOURCE_EVENT")
-    require(policy.get("approved") is True and policy.get("schema") in ("scan-c13r-finite-1", RENEWABLE), "NO_FINITE_POLICY")
+    require(policy.get("approved") is True and policy.get("schema") in ("scan-c13r-finite-1", RENEWABLE, STANDING), "NO_FINITE_POLICY")
     require(policy.get("code_sha256") == pins and set(pins) == set(CODE_PATHS), "CODE_CHANGED")
     require(policy.get("budgets") == BUDGETS and all(type(x) is int for x in policy['budgets'].values()), "WRONG_BUDGETS")
     require(env.get("SCAN_PROVIDER_HOLD") == "false", "PROVIDER_HOLD_OR_UNKNOWN")
@@ -473,6 +713,8 @@ def admit(policy, env, now, pins, current, history, *, root=None, manual=None, p
     event = env["GITHUB_EVENT_NAME"]
     require(sum(x.get('id') == current['id'] for x in history) == 1, "CURRENT_RUN_MISSING_OR_DUPLICATE")
     require(all(x.get('workflow_id') == WORKFLOW_ID for x in history), "WRONG_HISTORY_WORKFLOW")
+    if policy["schema"] == STANDING:
+        return standing_slot(policy, env, now, current, history, root)
     common = {'approved','schema','kind','code_sha256','budgets','acquire_only'}
     extra = {'source_sha','run_number','not_before_utc','not_after_utc','release_not_after_utc','source_cutoff_date'} if event == 'workflow_dispatch' else {'dates','expires_utc','manual_run_id','manual_source_sha','runtime_signature'}
     renewable = policy["schema"] == RENEWABLE
@@ -555,7 +797,7 @@ def infrastructure_status(stage, error):
 
 
 def github(path):
-    require(valid_history_endpoint(path), "INVALID_HISTORY_ENDPOINT")
+    require(valid_history_endpoint(path, standing=os.environ.get("SCAN_NRCS_CLEARANCE", "").startswith("schedule/standing/")), "INVALID_HISTORY_ENDPOINT")
     token = os.environ.get("GH_TOKEN", "")
     require(bool(token), "MISSING_JOB_READ_TOKEN")
     headers = {"Accept":"application/vnd.github+json", "X-GitHub-Api-Version":"2022-11-28"}
@@ -584,7 +826,13 @@ def github(path):
     except Exception as error:
         raise Refused(infrastructure_status(stage, error)) from None
 
-def valid_history_endpoint(path):
+def valid_history_endpoint(path, *, standing=False):
+    if standing:
+        if path in (WORKFLOW_STATE, RECENT) or re.fullmatch(r"actions/runs/[1-9][0-9]*/artifacts\?per_page=100", path):
+            return True
+        if any(path == f"actions/workflows/{workflow}/runs?per_page=100&status={state}"
+               for workflow in PEERS for state in ACTIVE_STATES):
+            return True
     if re.fullmatch(r"pulls/[1-9][0-9]*", path):
         return True
     if re.fullmatch(r"actions/runs/[1-9][0-9]*(?:/jobs\?filter=all&per_page=100)?", path) or path in (LEGACY_HISTORY, RUN167_ARTIFACTS, RUN170_ARTIFACTS):
@@ -603,7 +851,7 @@ def durable(path, value):
         json.dump(value, f, sort_keys=True);f.write("\n");f.flush();os.fsync(f.fileno())
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument("phase", choices=["initial", "pre-acquisition"])
+    parser=argparse.ArgumentParser();parser.add_argument("phase", choices=["initial", "pre-acquisition", "publication"])
     phase=parser.parse_args().phase
     try:
         control=Path(os.environ["RUNNER_TEMP"])/"scan-control"
@@ -619,10 +867,40 @@ def main():
         raw=os.environ.get("SCAN_DAILY_PILOT_JSON" if event == "schedule" else "SCAN_LIVE_APPROVAL_JSON", "")
         require(0 < len(raw.encode()) <= 16384, "NO_FINITE_POLICY")
         policy=json.loads(raw)
+        standing = policy.get("schema") == STANDING
+        if phase == "publication":
+            require(standing and event == "schedule", "WRONG_PUBLICATION_MODE")
+            digest = hashlib.sha256(raw.encode()).hexdigest()
+            require(digest == os.environ["SCAN_ADMITTED_DIGEST"], "STANDING_POLICY_CHANGED")
+            active_authority(os.environ, digest)
+            prior = os.environ["SCAN_ADMITTED_PREDECESSOR"]
+            require(re.fullmatch("[0-9a-f]{40}", prior) and re.fullmatch("[1-9][0-9]*", os.environ["GITHUB_RUN_ID"])
+                    and os.environ["GITHUB_RUN_ATTEMPT"] == "1", "UNBOUND_PUBLICATION")
+            main_sha = live_main(root)
+            require(latest_generation(root, main_sha) == prior and
+                    closure_matches(root, os.environ["GITHUB_SHA"], main_sha), "PREDECESSOR_OR_SOURCE_CHANGED")
+            from scan_soil_moisture_publisher import SUMMARY_PATH, TRACE_SUMMARY_PATH
+            candidate_root = Path(os.environ["RUNNER_TEMP"]) / "scan-soil-moisture-candidate"
+            cutoff = date_value(os.environ["SCAN_ADMITTED_CUTOFF"])
+            for path in (SUMMARY_PATH, TRACE_SUMMARY_PATH):
+                summary = json.loads((candidate_root / "candidate" / path).read_text())
+                require(summary["source_cutoff_date"] == cutoff.isoformat(), "WRONG_CANDIDATE_CUTOFF")
+            metadata = json.loads((candidate_root / "candidate-metadata.json").read_text())
+            bundle = bundle_digest({entry["path"]: entry["sha256"] for entry in metadata["files"]})
+            print(f"{SUBJECT} (run {os.environ['GITHUB_RUN_ID']}/1) {digest} {prior} {bundle}")
+            receipt["status"] = "PUBLICATION_VERIFIED"
+            return
+        # Only a standing policy can authorize the backup event.
+        if event == "schedule" and not standing:
+            require(os.environ.get("SCAN_SCHEDULE", TRIGGERS[0]) == TRIGGERS[0], "BACKUP_REQUIRES_STANDING")
         # Expired/inactive schedules refuse without a history or provider call.
         history_url = LEGACY_HISTORY
         renewable = policy.get("schema") == RENEWABLE
-        if renewable:
+        if standing:
+            require(event == "schedule" and os.environ.get("SCAN_NRCS_CLEARANCE") ==
+                    "schedule/standing/" + hashlib.sha256(raw.encode()).hexdigest(), "STANDING_CLEARANCE_OR_HOLD")
+            history_url = RECENT
+        elif renewable:
             days, start, release = calendar(policy,event)
             require(start <= now < release, "INACTIVE_WINDOW_OR_RUN")
             history_url = history_path(days, recovery="manual_recovery" in policy)
@@ -634,7 +912,8 @@ def main():
         require(head == os.environ.get("GITHUB_SHA"), "CHECKOUT_MISMATCH")
         current=github("actions/runs/"+os.environ["GITHUB_RUN_ID"])
         stage = "RUN_HISTORY"
-        history = complete_history(github(history_url), "workflow_runs")
+        page = github(history_url)
+        history = recent_rows(page) if standing else complete_history(page, "workflow_runs")
         manual = predecessor = None
         if renewable and event == "workflow_dispatch":
             if not any(r["id"] == policy["predecessor_run_id"] for r in history):
@@ -649,7 +928,17 @@ def main():
         stage = "ADMISSION_DECISION"
         receipt.update(admit(policy, dict(os.environ), now, pins, current, history, root=root, manual=manual, predecessor=predecessor))
         now=dt.datetime.now(dt.timezone.utc)  # Recheck fit after any prior-job evidence read.
-        if renewable:
+        if standing and receipt["status"] == "ALREADY_DELIVERED":
+            require(phase == "initial", "PREDECESSOR_CHANGED_DURING_PREPARATION")
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                f.write("no_work=true\n")
+            return
+        if standing and phase == "pre-acquisition":
+            first = json.loads((control / "approval-initial.json").read_text())
+            require(first["status"] == "ADMITTED" and first["predecessor_commit"] == receipt["predecessor_commit"]
+                    and first["policy_sha256"] == receipt["policy_sha256"]
+                    and first["source_cutoff_date"] == receipt["source_cutoff_date"], "STANDING_BINDING_CHANGED")
+        if renewable or standing:
             require(now + dt.timedelta(seconds=BUDGETS["SCAN_HTTP_CAMPAIGN_SECONDS"]+30) < stamp(receipt["not_after_utc"]) and
                     now + dt.timedelta(seconds=1200+900+1800) < stamp(receipt["release_not_after_utc"]),
                     "INSUFFICIENT_REMAINING_WINDOW")
@@ -672,6 +961,12 @@ def main():
             runtime=json.loads((control/"runtime-lock.json").read_text());signature=runtime_signature(runtime)
             require(policy["kind"] == "manual" or signature == policy["runtime_signature"], "RUNTIME_CHANGED")
             receipt["runtime_signature"]=signature
+            if standing:
+                active_authority(os.environ, receipt["policy_sha256"])
+                now = dt.datetime.now(dt.timezone.utc)
+                require(now + dt.timedelta(seconds=BUDGETS["SCAN_HTTP_CAMPAIGN_SECONDS"] + 30) < stamp(receipt["not_after_utc"])
+                        and now + dt.timedelta(minutes=65) < stamp(receipt["release_not_after_utc"]),
+                        "INSUFFICIENT_REMAINING_WINDOW")
             stage = "RESERVATION"
             cutoff_date = receipt["source_cutoff_date"]
             durable(control/"campaign-reservation.json", {"state":"UNKNOWN_RESERVED_BEFORE_LAUNCH", "run_id":current["id"],
@@ -683,7 +978,13 @@ def main():
             for k,v in BUDGETS.items():f.write(k+"="+str(v)+"\n")
             f.write("SCAN_SOURCE_CUTOFF_DATE="+receipt["source_cutoff_date"]+"\n")
             f.write("SCAN_RUN_DEADLINE_UTC="+receipt["not_after_utc"]+"\n")
-        with open(os.environ["GITHUB_OUTPUT"], "a") as f:f.write("release_not_after="+receipt["release_not_after_utc"]+"\n")
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write("release_not_after="+receipt["release_not_after_utc"]+"\n")
+            f.write("publication_mode=" + ("standing" if standing else "finite") + "\n")
+            if standing:
+                f.write("policy_digest="+receipt["policy_sha256"]+"\n")
+                f.write("predecessor_commit="+receipt["predecessor_commit"]+"\n")
+                f.write("cutoff="+receipt["source_cutoff_date"]+"\n")
     except Refused as e:
         receipt["status"]=str(e);raise SystemExit("SCAN admission: "+str(e))
     except Exception as error:
@@ -694,6 +995,6 @@ def main():
             durable(control/("approval-"+phase+".json"), receipt)
         except Exception as error:
             raise SystemExit(infrastructure_status("ADMISSION_RECEIPT", error)) from None
-    print("SCAN finite "+phase+" admission passed; no provider request from guard.")
+    print("SCAN "+phase+" admission passed.")
 
 if __name__ == "__main__":main()

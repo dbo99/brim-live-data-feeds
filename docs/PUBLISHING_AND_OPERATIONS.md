@@ -800,7 +800,7 @@ Rollback/recovery:
 Remaining uncertainty:
 ```
 
-### SCAN finite hosted commissioning and inactive private mode
+### SCAN manual commissioning and scheduled operation
 
 The manual boolean `acquire_only` defaults false to preserve existing writer
 semantics. True is currently **held before preparation** because no approved,
@@ -867,7 +867,7 @@ run evidence. The earlier PR lookup returned HTTP 403 in the reconstructed QA
 case. Neither result establishes the original exception in run 164. Retain both
 receipts and verify the actual source and run history for live admission.
 
-For daily operation, approve one to seven consecutive Pacific operating dates
+For a finite daily campaign, approve one to seven consecutive Pacific operating dates
 in `SCAN_DAILY_PILOT_JSON`. The existing 14:30 UTC cron opens each slot.
 The policy specifies a window of 150–840 minutes plus 15 minutes for release
 and expires at the final release boundary. A late arrival after UTC midnight
@@ -882,7 +882,7 @@ from the remaining grid. The meter checks each request against the plan before
 dispatch. The wrapper and candidate audit require a complete matching account
 within the existing campaign limits.
 
-The first daily slot follows a successful manual run on the previous Pacific
+The first finite daily slot follows a successful manual run on the previous Pacific
 date. Renewal follows the successful final scheduled slot of the previous
 period and retains the successful manual source and resolved runtime signature.
 The guard checks the complete bounded history (up to 100 rows), consecutive
@@ -900,6 +900,48 @@ commits may advance during daily service while the commissioned code and
 roster still match. The existing SCAN preparation and shared publication
 queues retain their separate concurrency limits. Shared NRCS clearance is
 still required.
+
+The independently revocable scheduled alternative uses `scan-standing-1` in
+`SCAN_DAILY_PILOT_JSON` and matching `SCAN_NRCS_CLEARANCE` with value
+`schedule/standing/<policy-sha256>`. The owner approves the merged source,
+all 22 pins, measured runtime signature, exact manual predecessor run, source
+and five-file publication, first Pacific operating date and unchanged budgets.
+Activation requires separate standing shared-NRCS coordination. Install the
+policy first and the matching clearance last. The manual variable may stay
+absent. Source review and merge alone confer no operating authority.
+
+The 14:30 and 19:43 UTC triggers share the non-cancelling NRCS preparation
+queue with SNOTEL SMS and SWE. Only standing mode admits the second trigger.
+Actual GitHub creation and admission must belong to the same Pacific day.
+The cutoff is the preceding completed Pacific date. Each operating day closes
+acquisition at 21:15 Pacific and releases by 22:00. Both usual headroom checks
+still apply. An already delivered cutoff skips setup, reservation, acquisition
+and publication. Missed triggers create no spend. A subsequent successful
+full-WY acquisition may supply genuine observations for earlier gaps.
+
+At admission and before reservation, reconcile a contiguous sequence from
+the latest authenticated publication to the current run on GitHub's latest
+100-run page. Check trusted preparation and publication job graphs, candidate
+account validation, both published cutoff summaries and the first-parent
+product history. A standing publication identifies its run and attempt, policy
+digest, prior product commit and a digest of the five candidate file hashes.
+The publisher checks the predecessor under the shared publication lock.
+Unrelated publications can advance main. A pre-reservation failure requires
+the trusted skipped spending path and original control-artifact receipt.
+A spent opportunity without a verified publication, unknown history, or
+unavailable required evidence stops acquisition for owner reconciliation.
+No automatic spending retry follows. Older generations remain in main history.
+
+Withdraw standing operation by disabling this SCAN workflow first. The guard
+reads its live enabled state during admission, immediately before reservation
+and before publication. Remove the clearance, reconcile and drain any admitted
+run, then retire the policy. Disabling cannot undo requests already started.
+Keep the workflow disabled while queued jobs still carry a withdrawn policy.
+A provider hold follows the same procedure for in-flight exclusion. Each feed
+keeps its own authority. An unrecognized peer workflow or unresolved active
+preparation holds SCAN. During staged adoption peers may also hold on a queued
+SCAN revision. Confirm native run accounting, the committed five-file set and
+independent Pages bytes on the first standing delivery.
 
 A separately approved manual restoration may name a failed manual predecessor
 in the existing finite policy. The existing `predecessor_run_id` identifies
