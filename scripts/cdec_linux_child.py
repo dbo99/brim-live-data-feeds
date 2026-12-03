@@ -96,6 +96,16 @@ def options(env, kind):
     # directories; the child still sees only the individual mounts and links.
     cmd += ["--dir", "/opt", "--dir", "/build", "--dir", "/etc/ssl", "--dir", "/etc/alternatives"]
     cmd += math_library_links()
+    # Noble installs the R command locator through one alternatives link.
+    # Only reproduce the reviewed lookup when this host selected that target.
+    locator = Path("/usr/bin/which")
+    alternative = Path("/etc/alternatives/which")
+    target = Path("/usr/bin/which.debianutils")
+    if alternative.is_symlink():
+        check(not target.is_symlink() and target.is_file() and os.access(target, os.X_OK)
+              and locator.resolve(strict=True) == alternative.resolve(strict=True) == target,
+              "Unsupported system command locator")
+        cmd += ["--symlink", str(target), str(alternative)]
     values = {"HOME":"/tmp","TMPDIR":"/tmp","BRIM_CDEC_CONTROL_DIR":"/ipc","LANG":"C.UTF-8"}
     src = Path(env["CDEC_SRC"]).resolve(strict=True)
     runtime = Path(env["CDEC_RSCRIPT"]).resolve(strict=True)
