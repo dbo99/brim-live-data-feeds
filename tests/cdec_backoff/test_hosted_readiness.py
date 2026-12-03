@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -9,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from cdec_backoff import Hold
 from cdec_control_entry import public_reason
 from cdec_live import HISTORY_RULES, REPO, RULE_PATH, verify_rules
-from cdec_linux_child import ISOLATION_CHECK, PROBE, child_command, proof_network, sandbox
+from cdec_linux_child import ISOLATION_CHECK, PROBE, child_command, math_library_links, options, proof_network, sandbox
 from cdec_record import REF
 
 
@@ -85,6 +86,56 @@ class HostedReadiness(unittest.TestCase):
                         exec(ISOLATION_CHECK, {})
                 else:
                     exec(ISOLATION_CHECK, {})
+
+    def test_math_alternatives_only_target_visible_system_libraries(self):
+        arch = "x86_64-linux-gnu"
+        names = ("libblas.so.3", "liblapack.so.3", "libopenblas.so.0")
+        aliases = [Path("/etc/alternatives") / f"{n}-{arch}" for n in names]
+        library = Path("/usr/lib") / arch / "openblas-pthread"
+        targets = dict(zip(aliases, (library / n for n in (*names[:2], "libopenblasp-r0.3.26.so"))))
+        with patch("sysconfig.get_config_var", return_value=arch), \
+             patch.object(Path, "is_symlink", lambda p: p in targets), \
+             patch.object(Path, "resolve", lambda p, strict: targets[p]), \
+             patch.object(Path, "is_file", return_value=True):
+            self.assertEqual(math_library_links(),
+                             [part for a in aliases for part in ("--symlink", str(targets[a]), str(a))])
+            targets.pop(aliases[-1])
+            self.assertNotIn(str(aliases[-1]), math_library_links())
+            with patch.dict(targets, {aliases[0]: Path("/home/runner/private")}):
+                with self.assertRaises(Hold):
+                    math_library_links()
+            with patch.object(Path, "resolve", side_effect=FileNotFoundError):
+                with self.assertRaises(FileNotFoundError):
+                    math_library_links()
+
+    def test_all_launch_modes_share_runtime_access_and_keep_mount_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for fifo in ("request", "reply"):
+                os.mkfifo(root / fifo)
+            (root / "jsonlite").mkdir()
+            (root / "jsonlite/DESCRIPTION").touch()
+            env = dict(BRIM_CDEC_CONTROL_DIR=tmp, CDEC_SRC=tmp, CDEC_RSCRIPT="/usr/bin/true",
+                       CDEC_RLIB=tmp, CDEC_OUT=tmp, CDEC_FIXTURE_DRIVER=__file__, CDEC_CANARY_PATH="/canary")
+            marker = ["--symlink", "/usr/lib/test-target", "/etc/alternatives/test"]
+            for kind in ("proof", "swe", "reservoir"):
+                with self.subTest(kind=kind), patch("cdec_linux_child.math_library_links", return_value=marker), \
+                     patch.object(Path, "readlink", return_value=Path("test-namespace")):
+                    cmd = options(env, kind)
+                    dirs = {cmd[i+1] for i,v in enumerate(cmd) if v == "--dir"}
+                    self.assertTrue({"/opt", "/build", "/etc/ssl", "/etc/alternatives"} <= dirs)
+                    self.assertIn(marker, [cmd[i:i+3] for i in range(len(cmd)-2)])
+                    self.assertEqual("--unshare-net" in cmd, kind == "proof")
+                    self.assertIn("--clearenv", cmd)
+                    self.assertIn("--reuid=65534", cmd)
+                    mounts = [(v, cmd[i+2]) for i,v in enumerate(cmd) if v in ("--ro-bind", "--bind")]
+                    self.assertTrue({("--ro-bind", "/usr"), ("--ro-bind", "/rlib")} <= set(mounts))
+                    self.assertFalse(any(dest in ("/etc", "/etc/alternatives", "/home") for _, dest in mounts))
+                    self.assertEqual([dest for mode, dest in mounts if mode == "--bind"],
+                                     [] if kind == "proof" else ["/build/docs/data"])
+                    if kind != "proof":
+                        self.assertTrue({"/build/data", "/build/docs"} <= dirs)
+                        self.assertIn(("--ro-bind", "/build/data/input"), mounts)
 
     def test_probe_and_fixture_share_privilege_drop_and_namespace_checks(self):
         cmd = sandbox(Path("/ipc"))
