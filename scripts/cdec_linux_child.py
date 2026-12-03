@@ -4,6 +4,7 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+import sysconfig
 import tempfile
 
 from cdec_backoff import check
@@ -40,7 +41,9 @@ if not os.statvfs('/rlib').f_flag & os.ST_RDONLY:
     sys.exit("CDEC proof: package library is not read-only")
 # Starting R exercises the ELF loader, libR, and the packages' native libraries
 # under the final uid and mount namespace, before any fixture request.
-smoke = 'stopifnot(nzchar(curl::curl_version()$version), jsonlite::toJSON(1L, auto_unbox=TRUE) == "1")'
+smoke = ('stopifnot(drop(crossprod(matrix(c(3, 4)))) == 25, '
+         'isTRUE(all.equal(La.svd(diag(c(2, 1)))$d, c(2, 1))), '
+         'nzchar(curl::curl_version()$version), jsonlite::toJSON(1L, auto_unbox=TRUE) == "1")')
 subprocess.run([runtime, '--vanilla', '-e', smoke], check=True, timeout=15)
 trace = Path('/tmp/fixture-requests')
 result = subprocess.run([sys.argv[1], '--vanilla', '/fixture.R', 'swe-refuse', str(trace)])
@@ -68,15 +71,31 @@ def proof_network(cmd, values, canary):
         values["CDEC_PARENT_" + ns.upper()] = str(Path("/proc/self/ns", ns).readlink())
 
 
+def math_library_links():
+    # /usr is already mounted read-only. Reproduce only the three runtime
+    # aliases that Noble selects through /etc/alternatives, never the host tree.
+    multiarch = sysconfig.get_config_var("MULTIARCH")
+    library = Path("/usr/lib") / multiarch
+    args = []
+    for soname in ("libblas.so.3", "liblapack.so.3", "libopenblas.so.0"):
+        alias = Path("/etc/alternatives") / f"{soname}-{multiarch}"
+        if alias.is_symlink():
+            target = alias.resolve(strict=True)
+            check(target.is_relative_to(library) and target.is_file(),
+                  "Unexpected system math library target")
+            args.extend(("--symlink", str(target), str(alias)))
+    return args
+
+
 def options(env, kind):
     ipc = Path(env["BRIM_CDEC_CONTROL_DIR"])
     check(ipc.is_absolute() and all(stat.S_ISFIFO((ipc/n).lstat().st_mode) for n in ("request","reply")),
           "Missing directional FIFOs")
     cmd = sandbox(ipc)
-    if kind == "proof":
-        # Noble bwrap creates implicit bind parents as root-only. These are
-        # empty sandbox directories; the host trees below stay read-only.
-        cmd += ["--dir", "/opt", "--dir", "/build", "--dir", "/etc/ssl"]
+    # Implicit bind parents on Noble can be root-only. These are empty guest
+    # directories; the child still sees only the individual mounts and links.
+    cmd += ["--dir", "/opt", "--dir", "/build", "--dir", "/etc/ssl", "--dir", "/etc/alternatives"]
+    cmd += math_library_links()
     values = {"HOME":"/tmp","TMPDIR":"/tmp","BRIM_CDEC_CONTROL_DIR":"/ipc","LANG":"C.UTF-8"}
     src = Path(env["CDEC_SRC"]).resolve(strict=True)
     runtime = Path(env["CDEC_RSCRIPT"]).resolve(strict=True)
@@ -97,6 +116,7 @@ def options(env, kind):
                   SNOW_PILLOW_BOUNDED_HTTP="true",TZ="America/Los_Angeles")
     if kind in SCRIPTS:
         output = Path(env["CDEC_OUT"]).resolve(strict=True)
+        cmd += ["--dir", "/build/data", "--dir", "/build/docs"]
         cmd += ["--ro-bind",str(src/"data/input"),"/build/data/input","--bind",str(output),"/build/docs/data"]
         program = [str(runtime),"--vanilla","/build/scripts/" + SCRIPTS[kind]]
     else:
