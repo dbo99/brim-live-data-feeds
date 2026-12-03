@@ -36,7 +36,7 @@ EXPECTED_SCHEDULES = {
         ("10 3,9,15,21 * * *", None),
     ),
     "build-nbm-wind-guidance-latest.yml": (("23 1,7,13,19 * * *", None),),
-    "build-scan-soil-moisture-latest.yml": (("30 14 * * *", None),),
+    "build-scan-soil-moisture-latest.yml": (("30 14 * * *", None), ("43 19 * * *", None)),
     "build-snow-pillow-latest.yml": (("52 5,13,21 * * *", None),),
     "build-usgs-groundwater-latest-ca.yml": (("41 13 * * *", None),),
     "build-usgs-streamflow-latest-ca.yml": (("23 */4 * * *", None),),

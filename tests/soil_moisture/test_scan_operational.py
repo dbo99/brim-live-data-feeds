@@ -129,10 +129,10 @@ class FiniteTests(unittest.TestCase):
         initial=next(i for i,b in enumerate(bodies) if 'guard.py initial' in b);qual=next(i for i,b in enumerate(bodies) if 'qualification.sh' in b);pre=next(i for i,b in enumerate(bodies) if 'guard.py pre-acquisition' in b);build=next(i for i,b in enumerate(bodies) if 'run_scan_operational.R' in b)
         self.assertLess(initial,qual);self.assertLess(qual,pre);self.assertLess(pre,build)
         self.assertEqual(prepare['permissions'],{'contents':'read','actions':'read'})
-        self.assertEqual(pub['permissions'],{'contents':'write'})
+        self.assertEqual(pub['permissions'],{'contents':'write','actions':'read'})
         self.assertEqual(pub['concurrency'],{'group':'brim-live-main-publish','cancel-in-progress':False,'queue':'max'})
         self.assertNotIn('concurrency',w)
-        self.assertEqual(prepare['concurrency']['group'],'scan-nrcs-finite-campaign')
+        self.assertEqual(prepare['concurrency']['group'],'nrcs-provider-preparation')
         self.assertIn('--seconds 1200',bodies[build]);self.assertIn('SCAN_FETCH_TIMEOUT_SEC',g.BUDGETS)
         import re
         expected=['docs/data/'+p for p in runner.PRODUCTS]
@@ -655,6 +655,178 @@ class RenewableTests(unittest.TestCase):
                         self.assertEqual(receipt["runtime_signature"],g.runtime_signature(runtime))
                         self.assertEqual(json.loads((control/"campaign-reservation.json").read_bytes())["state"],"UNKNOWN_RESERVED_BEFORE_LAUNCH")
                         self.assertEqual(calls.count(expected),2)
+
+
+
+class StandingTests(unittest.TestCase):
+    def setUp(self):
+        from scan_soil_moisture_publisher import ALLOWLIST
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.paths = ALLOWLIST
+        self.git("init", "-q")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        (self.root / "source").write_text("fixture")
+        self.commit_day = "2026-12-02"
+        self.source = self.commit("Source")
+        self.products("2026-12-01")
+        self.base = self.commit(g.SUBJECT)
+        self.anchor = self.run_row(1, "2026-12-02", "workflow_dispatch", self.source)
+        self.policy = dict(approved=True, schema=g.STANDING, kind="standing", code_sha256={p:"b"*64 for p in g.CODE_PATHS},
+                           budgets=g.BUDGETS, acquire_only=False, first_day="2026-12-03", reviewed_source=self.base,
+                           predecessor_commit=self.base, predecessor_source=self.source, predecessor_run_id=self.anchor["id"],
+                           runtime_signature="f"*64)
+        self.raw = json.dumps(self.policy)
+        self.digest = hashlib.sha256(self.raw.encode()).hexdigest()
+        self.current = self.run_row(2, "2026-12-05", "schedule", self.base, active=True)
+        self.history = [self.anchor, self.current]
+        self.jobs = {self.anchor["id"]: self.make_jobs(self.anchor)}
+        self.states = {}
+        self.workflow_state = "active"
+        self.control = None
+        api = patch.object(g, "github", side_effect=self.api)
+        api.start()
+        self.addCleanup(api.stop)
+        remote = patch.object(g, "live_main", side_effect=lambda root: self.git("rev-parse", "HEAD"))
+        remote.start()
+        self.addCleanup(remote.stop)
+
+    def git(self, *args, env=None):
+        return subprocess.check_output(["git", *args], cwd=self.root, text=True, env=env).strip()
+
+    def commit(self, subject):
+        clock = dict(os.environ, GIT_AUTHOR_DATE=self.commit_day+"T18:23:00Z", GIT_COMMITTER_DATE=self.commit_day+"T18:23:00Z")
+        self.git("add", ".")
+        self.git("commit", "-qm", subject, env=clock)
+        return self.git("rev-parse", "HEAD")
+
+    def products(self, cutoff):
+        for path in self.paths:
+            dest = self.root / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(json.dumps({"source_cutoff_date":cutoff}) if "summary" in path.name else cutoff)
+        return g.bundle_digest({str(p):hashlib.sha256((self.root/p).read_bytes()).hexdigest() for p in self.paths})
+
+    def run_row(self, number, date, event, source, active=False):
+        repo = {"id":g.REPOSITORY_ID}
+        return dict(id=number+9000, run_number=number, event=event, head_sha=source, head_branch="main",
+                    workflow_id=g.WORKFLOW_ID, path=g.WORKFLOW, run_attempt=1, head_repository=repo, repository=repo,
+                    created_at=date+"T18:00:00Z", status="in_progress" if active else "completed",
+                    conclusion=None if active else "success")
+
+    def make_jobs(self, run):
+        def job(i, name, steps):
+            day = run["created_at"][:10]
+            return dict(id=run["id"]*10+i, run_id=run["id"], run_attempt=1, head_sha=run["head_sha"], head_branch="main",
+                        name=name, status="completed", conclusion="success" if steps else "skipped",
+                        started_at=day+("T18:20:00Z" if i == 3 else "T18:00:00Z"),
+                        completed_at=day+("T18:30:00Z" if i == 3 else "T18:10:00Z"),
+                        steps=[dict(number=i+1, name=s, conclusion="success", status="completed") for i,s in enumerate(steps)])
+        return [job(1,"prepare-candidate",g.PREP_STEPS), job(2,"refuse-private-acquisition",()),
+                job(3,"publish-to-main",g.PUBLISH_STEPS)]
+
+    def api(self, path):
+        if path == g.WORKFLOW_STATE:
+            return dict(id=g.WORKFLOW_ID, path=g.WORKFLOW, state=self.workflow_state)
+        if path.endswith("/artifacts?per_page=100"):
+            return dict(total_count=1 if self.control else 0, artifacts=[self.control] if self.control else [])
+        if path.startswith("actions/runs/"):
+            jobs = self.jobs[int(path.split("/")[2])]
+            return dict(total_count=len(jobs), jobs=jobs)
+        self.assertTrue(g.valid_history_endpoint(path, standing=True), path)
+        rows = self.states.get(path, [])
+        return dict(total_count=len(rows), workflow_runs=rows)
+
+    def admit(self, **override):
+        row = self.current
+        env=dict(GITHUB_ACTIONS="true", GITHUB_REPOSITORY=g.REPOSITORY, GITHUB_REF="refs/heads/main", GITHUB_REF_TYPE="branch",
+                 GITHUB_WORKFLOW_REF=g.REPOSITORY+"/"+g.WORKFLOW+"@refs/heads/main", GITHUB_RUN_ATTEMPT="1",
+                 GITHUB_EVENT_NAME="schedule", GITHUB_RUN_NUMBER=str(row["run_number"]), GITHUB_RUN_ID=str(row["id"]),
+                 GITHUB_SHA=row["head_sha"], SCAN_PROVIDER_HOLD="false", SCAN_ACQUIRE_ONLY="false",
+                 SCAN_DAILY_PILOT_JSON=self.raw, SCAN_SCHEDULE=g.TRIGGERS[1], SCAN_NRCS_CLEARANCE="schedule/standing/"+self.digest)
+        env.update(override)
+        return g.admit(self.policy, env, g.stamp(row["created_at"])+dt.timedelta(minutes=15),
+                       self.policy["code_sha256"], row, self.history, root=self.root)
+
+    def test_delayed_backup_missed_days_revocation_and_source(self):
+        receipt = self.admit()
+        self.assertEqual((receipt["predecessor_commit"],receipt["source_cutoff_date"]),(self.base,"2026-12-04"))
+        self.assertEqual(receipt["release_not_after_utc"],"2026-12-06T06:00:00Z")
+        for env in ({"SCAN_PROVIDER_HOLD":"true"},{"SCAN_NRCS_CLEARANCE":""},{"SCAN_SCHEDULE":"unknown"}):
+            with self.assertRaises(g.Refused): self.admit(**env)
+        self.workflow_state="disabled_manually"
+        with self.assertRaisesRegex(g.Refused,"REVOKED"): self.admit()
+        self.workflow_state="active"
+        coded=self.root/"scripts/scan_operational_guard.py"
+        coded.parent.mkdir()
+        coded.write_text("changed")
+        self.commit("Unreviewed change")
+        with self.assertRaisesRegex(g.Refused,"SOURCE_CHANGED"): self.admit()
+
+    def test_rolling_published_bytes_duplicate_and_next_day(self):
+        run=self.current
+        run.update(status="completed",conclusion="success")
+        self.jobs[run["id"]]=self.make_jobs(run)
+        self.commit_day = "2026-12-05"
+        bundle=self.products("2026-12-04")
+        commit=self.commit(f"{g.SUBJECT} (run {run['id']}/1) {self.digest} {self.base} {bundle}")
+        self.current=self.run_row(3,"2026-12-05","schedule",commit,active=True)
+        self.history=[run,self.current]  # the manual anchor has aged out
+        self.assertEqual(self.admit()["status"],"ALREADY_DELIVERED")
+        self.current["created_at"]="2026-12-06T18:00:00Z"
+        self.assertEqual(self.admit()["predecessor_commit"],commit)
+        (self.root/self.paths[0]).write_text("altered")
+        self.commit(f"{g.SUBJECT} (run {run['id']}/1) {self.digest} {commit} {bundle}")
+        with self.assertRaisesRegex(g.Refused,"PUBLISHED_BYTES"): self.admit()
+
+    def test_unspent_prefix_artifact_and_uncertain_reservation(self):
+        failed=self.run_row(2,"2026-12-03","schedule",self.base)
+        failed["conclusion"]="failure"
+        jobs=self.make_jobs(failed)
+        jobs[0]["conclusion"]="failure"
+        results=["success"]*5+["failure"]+["skipped"]*6+["failure","skipped"]+["success"]*3
+        for step,result in zip(jobs[0]["steps"],results): step["conclusion"]=result
+        jobs[2].update(steps=[],conclusion="skipped")
+        self.jobs[failed["id"]]=jobs
+        self.current=self.run_row(3,"2026-12-05","schedule",self.base,active=True)
+        self.history=[self.anchor,failed,self.current]
+        with self.assertRaisesRegex(g.Refused,"MISSING_PRESPEND_CONTROL"): self.admit()
+        self.control=dict(id=990,name=f"scan-control-{failed['id']}-1",expired=False,size_in_bytes=400,digest="sha256:"+"b"*64,
+                          workflow_run=dict(id=failed["id"],head_sha=self.base,repository_id=g.REPOSITORY_ID,
+                                            head_repository_id=g.REPOSITORY_ID))
+        self.assertEqual(self.admit()["status"],"ADMITTED")
+        for index in (8,9,13):
+            step=jobs[0]["steps"][index]
+            step["conclusion"]="failure"
+            with self.assertRaisesRegex(g.Refused,"SPEND_OR_UNKNOWN"): self.admit()
+            step["conclusion"]="skipped"
+        self.history.remove(failed)
+        with self.assertRaisesRegex(g.Refused,"SUCCESSION"): self.admit()
+
+    def test_shared_queue_requires_exact_peer_and_excludes_running_preparation(self):
+        workflow=398301342
+        path,blob=g.PEERS[workflow]
+        peer=self.run_row(7,"2026-12-05","schedule",self.base,active=True)
+        peer.update(workflow_id=workflow,path=path)
+        url=f"actions/workflows/{workflow}/runs?per_page=100&status=in_progress"
+        self.states[url]=[peer]
+        self.jobs[peer["id"]]=self.make_jobs(peer)
+        prep=self.jobs[peer["id"]][0]
+        prep.update(status="in_progress",conclusion=None)
+        with patch.object(g,"git_text",return_value=blob):
+            with self.assertRaisesRegex(g.Refused,"BUSY_OR_UNKNOWN"): g.shared_provider_available(self.root)
+            prep["status"]="queued"
+            g.shared_provider_available(self.root)
+        with patch.object(g,"git_text",return_value="b"*40):
+            with self.assertRaisesRegex(g.Refused,"UNKNOWN_PROVIDER_CONTENDER"): g.shared_provider_available(self.root)
+
+    def test_refuse_incomplete_recent_page(self):
+        rows=[dict(id=i,run_number=i) for i in range(100)]
+        self.assertEqual(g.recent_rows(dict(total_count=900,workflow_runs=rows)),rows)
+        for invalid in (rows[:-1],rows[:-1]+[rows[0]]):
+            with self.assertRaises(g.Refused): g.recent_rows(dict(total_count=900,workflow_runs=invalid))
 
 
 if __name__=='__main__':unittest.main()

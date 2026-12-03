@@ -34,11 +34,14 @@ class ScanCommissioningTests(unittest.TestCase):
     def test_actual_publisher_condition_and_permissions(self):
         jobs=self.workflow['jobs'];publisher=jobs['publish-to-main'];prepare=jobs['prepare-candidate']
         expression=publisher['if'].removeprefix('${{').removesuffix('}}').strip()
-        for success,ref,mode in itertools.product([True,False],['refs/heads/main','refs/heads/feature'],[True,False,None]):
-            code=expression.replace('success()',repr(success)).replace('github.ref',repr(ref)).replace('inputs.acquire_only',repr(mode)).replace('true','True').replace('&&',' and ')
-            self.assertEqual(eval(code,{'__builtins__':{}},{}),success and ref=='refs/heads/main' and mode is not True)
+        for success, ref, mode, duplicate in itertools.product(
+                (True, False), ("refs/heads/main", "refs/heads/feature"), (True, False, None), (True, False)):
+            expanded = expression.replace("github.ref", repr(ref)).replace(
+                "needs.prepare-candidate.outputs.no_work != 'true'", repr(not duplicate))
+            self.assertEqual(self.condition(expanded, mode, success), success and ref == "refs/heads/main"
+                             and mode is not True and not duplicate)
         self.assertEqual(prepare['permissions'],{'contents':'read','actions':'read'})
-        self.assertEqual(publisher['permissions'],{'contents':'write'})
+        self.assertEqual(publisher['permissions'],{'contents':'write','actions':'read'})
         self.assertEqual(publisher['needs'],'prepare-candidate')
         self.assertEqual(publisher['concurrency'],{'group':'brim-live-main-publish','cancel-in-progress':False,'queue':'max'})
         self.assertNotIn('main_publisher.py publish',json.dumps(prepare))
@@ -48,13 +51,13 @@ class ScanCommissioningTests(unittest.TestCase):
         self.assertIn('soilDB="2.9.2", httr="1.4.9", curl="8.1.0"',(ROOT/'scripts/run_scan_operational.R').read_text())
         trigger=self.workflow.get('on',self.workflow.get('true'))
         self.assertFalse(trigger['workflow_dispatch']['inputs']['acquire_only']['default'])
-        self.assertEqual(trigger['schedule'],[{'cron':'30 14 * * *'}])
+        self.assertEqual(trigger['schedule'],[{'cron':'30 14 * * *'}, {'cron':'43 19 * * *'}])
         for job in (prepare,publisher):
             paths=set(__import__('re').findall(r'--allowlist (docs/data/[^\s\\]+)',json.dumps(job).replace('\\n','\n')))
             self.assertEqual(len(paths),5)
 
     @staticmethod
-    def condition(expression, mode, success=True):
+    def condition(expression, mode, success=True, duplicate=False):
         # Only the actual boolean workflow expressions under test; no service or
         # runner emulation. A step without a status function implicitly requires
         # success, as do the unconditioned production steps.
@@ -62,6 +65,7 @@ class ScanCommissioningTests(unittest.TestCase):
             return success
         code = expression.removeprefix('${{').removesuffix('}}').strip()
         explicit_status = 'always()' in code or 'success()' in code
+        code = code.replace("steps.admission.outputs.no_work != 'true'", repr(not duplicate))
         code = code.replace('always()', 'True').replace('success()', repr(success))
         code = code.replace('inputs.acquire_only', repr(mode)).replace('true', 'True').replace('&&', ' and ')
         value = eval(code, {'__builtins__': {}}, {})
@@ -106,9 +110,12 @@ class ScanCommissioningTests(unittest.TestCase):
         for step in prepare['steps']:
             if not step.get('uses', '').startswith('actions/upload-artifact@'):
                 if step['name']=='Record fixed-label SCAN outcome':
-                    self.assertEqual(step['if'],'${{ always() && inputs.acquire_only != true }}')
+                    self.assertEqual(step['if'], "${{ always() && inputs.acquire_only != true && steps.admission.outputs.no_work != 'true' }}")
                     self.assertIn('run_scan_operational.py finalize',step['run'])
-                else:self.assertNotIn('if', step)
+                elif step['name'] in ('Check out source event', 'Require finite manual or scheduled admission'):
+                    self.assertNotIn('if', step)
+                else:
+                    self.assertEqual(step['if'], "${{ success() && steps.admission.outputs.no_work != 'true' }}")
                 self.assertFalse(step.get('continue-on-error', False))
         # A failed or refused preparation cannot make the dependent publisher run.
         self.assertEqual(jobs['publish-to-main']['needs'], 'prepare-candidate')
@@ -150,6 +157,8 @@ class ScanCommissioningTests(unittest.TestCase):
                 self.assertEqual(self.condition(candidate['if'], mode, success),
                                  mode is not True and success)
                 self.assertEqual(self.condition(receipts['if'], mode, success), mode is not True)
+                self.assertFalse(self.condition(candidate['if'], mode, success, duplicate=True))
+                self.assertEqual(self.condition(receipts['if'], mode, success, duplicate=True), mode is not True)
         # Paths are literal workflow-owned constants, not a user-supplied escape.
         # The offline contract refuses a synthetic broad-path regression.
         altered = copy.deepcopy(self.workflow)

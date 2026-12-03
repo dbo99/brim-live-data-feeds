@@ -6,6 +6,7 @@ on:
     # The feed script looks back several days and reports observation age, so
     # exact provider update timing does not need to be perfect.
     - cron: "30 14 * * *"
+    - cron: "43 19 * * *"
   workflow_dispatch:
     inputs:
       acquire_only:
@@ -44,14 +45,21 @@ jobs:
       contents: read
       actions: read
     concurrency:
-      group: scan-nrcs-finite-campaign
+      group: nrcs-provider-preparation
       cancel-in-progress: false
       queue: max
     outputs:
+      cutoff: ${{ steps.admission.outputs.cutoff }}
+      publication_mode: ${{ steps.admission.outputs.publication_mode }}
+      no_work: ${{ steps.admission.outputs.no_work }}
+      policy_digest: ${{ steps.admission.outputs.policy_digest }}
+      predecessor_commit: ${{ steps.admission.outputs.predecessor_commit }}
       release_not_after: ${{ steps.admission.outputs.release_not_after }}
 
     env:
       SCAN_SOURCE_CUTOFF_DATE: ${{ inputs.source_cutoff_date }}
+      SCAN_SCHEDULE: ${{ github.event.schedule }}
+      SCAN_NRCS_CLEARANCE: ${{ vars.SCAN_NRCS_CLEARANCE }}
       SCAN_ACQUIRE_ONLY: ${{ inputs.acquire_only == true && 'true' || 'false' }}
       SCAN_LIVE_APPROVAL_JSON: ${{ vars.SCAN_LIVE_APPROVAL_JSON }}
       SCAN_DAILY_PILOT_JSON: ${{ vars.SCAN_DAILY_PILOT_JSON }}
@@ -74,15 +82,18 @@ jobs:
         run: python3 -B scripts/scan_operational_guard.py initial
 
       - name: Prefer Canonical Ubuntu APT mirror with Azure fallback
+        if: ${{ success() && steps.admission.outputs.no_work != 'true' }}
         timeout-minutes: 2
         shell: bash
         run: sudo bash scripts/configure_apt_mirror_order.sh
 
       - name: Set up R
+        if: ${{ success() && steps.admission.outputs.no_work != 'true' }}
         timeout-minutes: 12
         uses: ./.github/actions/setup-r-hardened
 
       - name: Provision the supported bounded SCAN runtime
+        if: ${{ success() && steps.admission.outputs.no_work != 'true' }}
         timeout-minutes: 31
         shell: bash
         run: |
@@ -97,21 +108,25 @@ jobs:
             "${RUNNER_TEMP}/scan-control/runtime-lock.json"
 
       - name: Qualify actual Linux SCAN runtime without external egress
+        if: ${{ success() && steps.admission.outputs.no_work != 'true' }}
         timeout-minutes: 5
         run: bash tests/soil_moisture/run_scan_operational_qualification.sh
 
       - name: Prepare isolated SCAN candidate directory
+        if: ${{ success() && steps.admission.outputs.no_work != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/scan-soil-moisture-candidate/candidate"
 
       - name: Recheck admission and reserve this campaign once
+        if: ${{ success() && steps.admission.outputs.no_work != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/scan_operational_guard.py pre-acquisition
 
       - name: Build SCAN soil moisture latest feed
+        if: ${{ success() && steps.admission.outputs.no_work != 'true' }}
         id: build
         timeout-minutes: 21
         shell: bash
@@ -138,6 +153,7 @@ jobs:
               Rscript --vanilla "$GITHUB_WORKSPACE/scripts/run_scan_operational.R"
 
       - name: Validate SCAN candidate
+        if: ${{ success() && steps.admission.outputs.no_work != 'true' }}
         id: validation
         timeout-minutes: 2
         shell: bash
@@ -149,6 +165,7 @@ jobs:
               --root "${RUNNER_TEMP}/scan-soil-moisture-candidate/candidate"
 
       - name: Describe SCAN candidate artifact
+        if: ${{ success() && steps.admission.outputs.no_work != 'true' }}
         id: candidate_metadata
         timeout-minutes: 2
         shell: bash
@@ -182,7 +199,7 @@ jobs:
           SCAN_METADATA
 
       - name: Record fixed-label SCAN outcome
-        if: ${{ always() && inputs.acquire_only != true }}
+        if: ${{ always() && inputs.acquire_only != true && steps.admission.outputs.no_work != 'true' }}
         timeout-minutes: 1
         env:
           SCAN_BUILD_OUTCOME: ${{ steps.build.outcome }}
@@ -193,7 +210,7 @@ jobs:
             "${SCAN_BUILD_OUTCOME}" "${SCAN_VALIDATION_OUTCOME}" "${SCAN_METADATA_OUTCOME}"
 
       - name: Upload validated SCAN publication candidate
-        if: ${{ success() && inputs.acquire_only != true }}
+        if: ${{ success() && inputs.acquire_only != true && steps.admission.outputs.no_work != 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: scan-soil-moisture-candidate-${{ github.run_id }}-${{ github.run_attempt }}
@@ -219,12 +236,13 @@ jobs:
           retention-days: 14
 
   publish-to-main:
-    if: ${{ success() && github.ref == 'refs/heads/main' && inputs.acquire_only != true }}
+    if: ${{ success() && github.ref == 'refs/heads/main' && inputs.acquire_only != true && needs.prepare-candidate.outputs.no_work != 'true' }}
     needs: prepare-candidate
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     concurrency:
       group: brim-live-main-publish
       cancel-in-progress: false
@@ -248,6 +266,14 @@ jobs:
         shell: bash
         env:
           BRIM_LIVE_MAIN_PUBLISH: "true"
+          GH_TOKEN: ${{ github.token }}
+          SCAN_DAILY_PILOT_JSON: ${{ vars.SCAN_DAILY_PILOT_JSON }}
+          SCAN_NRCS_CLEARANCE: ${{ vars.SCAN_NRCS_CLEARANCE }}
+          SCAN_PROVIDER_HOLD: ${{ vars.SCAN_PROVIDER_HOLD }}
+          SCAN_PUBLICATION_MODE: ${{ needs.prepare-candidate.outputs.publication_mode }}
+          SCAN_ADMITTED_DIGEST: ${{ needs.prepare-candidate.outputs.policy_digest }}
+          SCAN_ADMITTED_CUTOFF: ${{ needs.prepare-candidate.outputs.cutoff }}
+          SCAN_ADMITTED_PREDECESSOR: ${{ needs.prepare-candidate.outputs.predecessor_commit }}
           SCAN_RELEASE_NOT_AFTER: ${{ needs.prepare-candidate.outputs.release_not_after }}
         run: |
           set -euo pipefail
@@ -260,13 +286,21 @@ jobs:
 
           candidate_artifact_root="${RUNNER_TEMP}/scan-soil-moisture-candidate"
 
+          if [[ "${SCAN_PUBLICATION_MODE}" == standing ]]; then
+            subject="$(python3 -B scripts/scan_operational_guard.py publication)"
+          elif [[ "${SCAN_PUBLICATION_MODE}" == finite && -z "${SCAN_ADMITTED_DIGEST}" ]]; then
+            subject="Update SCAN soil moisture latest feed"
+          else
+            exit 1
+          fi
+          unset GH_TOKEN SCAN_DAILY_PILOT_JSON
           python3 scripts/main_publisher.py publish \
             --repo . \
             --candidate-root "${candidate_artifact_root}/candidate" \
             --metadata "${candidate_artifact_root}/candidate-metadata.json" \
             --product-id scan-soil-moisture-latest \
             --target-ref refs/heads/main \
-            --commit-subject "Update SCAN soil moisture latest feed" \
+            --commit-subject "${subject}" \
             --allowlist docs/data/scan_soil_moisture_latest.geojson \
             --allowlist docs/data/scan_soil_moisture_latest_summary.json \
             --allowlist docs/data/scan_soil_moisture_current_wy_trace.csv \
