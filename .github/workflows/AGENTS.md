@@ -56,13 +56,14 @@ Preserve or deliberately improve all of these:
   `main` from the authorized publisher job.
 - No broad staging of `docs/`, the repository root, or unrelated products.
 
-For the owner-approved CDEC hosted qualification, the isolated `control` job in
-`cdec-live-control.yml` may use `contents: write` to advance the protected
-`refs/heads/ops/cdec-backoff` ref through the reviewed control implementation.
-This exception covers one first-attempt provider-denied proof and expires with
-its bound QA configuration. The collector retains read-only permissions.
+The trusted `control` job in `cdec-live-control.yml` may advance
+`refs/heads/ops/cdec-backoff` for separately authorized main-branch SWE and
+reservoir runs. It authenticates the source, owner, parent and receipt.
+Only that job writes control state. Both collectors have read-only repository
+access and their provider subprocesses receive no GitHub credentials. An
+interrupted owner requires reconciliation before further covered transfers.
 
-All writers publish to the shared `main` branch through the bounded publisher.
+All product writers publish to the shared `main` branch through the bounded publisher.
 Changing the publication concurrency group is a cross-product safety change. A
 manual feature-branch run may prepare an ordinary-shaped candidate in isolated
 runner storage, but its publisher job cannot update `main`; official Pages

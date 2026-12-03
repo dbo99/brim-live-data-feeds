@@ -192,6 +192,8 @@ def build(env):
             path.chmod(0o660)
         out.chmod(0o2770)
         child_env["CDEC_OUT"] = str(out)
+        if kind == "swe":
+            child_env["SNOW_PILLOW_FETCH_END_DATE"] = env["SNOW_PILLOW_FETCH_END_DATE"]
     libs = subprocess.check_output(["Rscript","--vanilla","-e",
             'cat(normalizePath(find.package("jsonlite"),mustWork=TRUE))'], text=True, timeout=15).strip()
     workspace = Path(env["GITHUB_WORKSPACE"]).resolve(strict=True)

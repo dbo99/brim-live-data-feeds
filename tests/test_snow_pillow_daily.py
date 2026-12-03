@@ -74,6 +74,20 @@ class DailySlot(unittest.TestCase):
         with patch.object(gate, "git", return_value="0"*40), self.assertRaises(ValueError):
             gate.nonconflict(10, get)
 
+    def test_reservoir_overlap_requires_reviewed_transport(self):
+        row = dict(workflow_id=281942719, path=".github/workflows/build-cdec-reservoir-feed.yml",
+                   event="schedule", head_branch="main", run_attempt=1, head_sha="a"*40,
+                   repository=dict(id=1247282299), head_repository=dict(id=1247282299))
+        with patch.object(gate, "git", return_value="") as diff:
+            self.assertTrue(gate.controlled_reservoir(row, "b"*40))
+            self.assertIn("scripts/cdec_control.R", diff.call_args.args)
+            self.assertIn("scripts/build_cdec_reservoir_latest.R", diff.call_args.args)
+            self.assertIn(row["path"], diff.call_args.args)
+            self.assertFalse(gate.controlled_reservoir(dict(row, run_attempt=2), "b"*40))
+            self.assertFalse(gate.controlled_reservoir(dict(row, head_branch="other"), "b"*40))
+        with patch.object(gate, "git", return_value=row["path"]):
+            self.assertFalse(gate.controlled_reservoir(row, "b"*40))
+
     def test_headroom_and_stale_day(self):
         midnight = self.created.replace(hour=8, minute=0)
         for phase, minutes in (("start", 80), ("acquire", 50), ("publish", 20)):

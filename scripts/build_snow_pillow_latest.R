@@ -349,6 +349,10 @@ PT_FETCH_TIMEOUT_SEC <- suppressWarnings(as.integer(Sys.getenv(
 if (is.na(PT_FETCH_TIMEOUT_SEC) || PT_FETCH_TIMEOUT_SEC < 10) PT_FETCH_TIMEOUT_SEC <- 90L
 
 daily_http <- NULL
+if ((identical(Sys.getenv("GITHUB_ACTIONS"), "true") || nzchar(Sys.getenv("BRIM_CDEC_CONTROL_DIR"))) &&
+    !identical(Sys.getenv("SNOW_PILLOW_BOUNDED_HTTP"), "true")) {
+  stop("Hosted SWE requires the bounded provider transport")
+}
 if (identical(Sys.getenv("SNOW_PILLOW_BOUNDED_HTTP"), "true")) {
   source("scripts/snow_pillow_daily_http.R", local = TRUE)
   daily_http <- snow_daily_http()
@@ -1344,6 +1348,7 @@ cdec_attempt <- tryCatch(
   }
 )
 if (!is.null(daily_http)) daily_http$check()
+if (!is.null(daily_http)) daily_http$finish_cdec()
 cdec_fetch_completed_at_utc <- snow_utc_now()
 
 awdb_preflight <- awdb_attempt$preflight

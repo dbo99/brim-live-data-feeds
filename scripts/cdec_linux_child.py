@@ -125,6 +125,8 @@ def options(env, kind):
     values.update(R_LIBS_USER="/rlib",GITHUB_WORKSPACE="/build",GITHUB_ACTIONS="true",
                   SNOW_PILLOW_BOUNDED_HTTP="true",TZ="America/Los_Angeles")
     if kind in SCRIPTS:
+        if kind == "swe":
+            values["SNOW_PILLOW_FETCH_END_DATE"] = env["SNOW_PILLOW_FETCH_END_DATE"]
         output = Path(env["CDEC_OUT"]).resolve(strict=True)
         cmd += ["--dir", "/build/data", "--dir", "/build/docs"]
         cmd += ["--ro-bind",str(src/"data/input"),"/build/data/input","--bind",str(output),"/build/docs/data"]

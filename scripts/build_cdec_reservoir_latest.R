@@ -331,7 +331,11 @@ pt_force_utf8 <- function(x) {
   y
 }
 
-pt_fetch_text <- function(url, label = url, timeout_sec = 30, retries = 3) {
+source("scripts/cdec_control.R", local = TRUE)
+reservoir_cdec <- cdec_control()
+
+pt_fetch_text <- function(url, label = url, timeout_sec = 30, retries = 3,
+                          route = NULL, transfer = curl::curl_fetch_memory) {
   message("Fetching ", label, ": ", url)
 
   user_agent <- paste(
@@ -349,7 +353,7 @@ pt_fetch_text <- function(url, label = url, timeout_sec = 30, retries = 3) {
     txt <- tryCatch({
       h <- curl::new_handle(
         useragent = user_agent,
-        followlocation = TRUE,
+        followlocation = FALSE,
         timeout = timeout_sec,
         connecttimeout = timeout_sec,
         httpheader = c(
@@ -358,13 +362,14 @@ pt_fetch_text <- function(url, label = url, timeout_sec = 30, retries = 3) {
           "Pragma" = "no-cache"
         )
       )
-      raw <- curl::curl_fetch_memory(url, handle = h)$content
+      raw <- cdec_reservoir_transfer(url, h, timeout_sec, reservoir_cdec, transfer, route)
       pt_force_utf8(rawToChar(raw))
     }, error = function(e) {
       last_error <<- conditionMessage(e)
       NULL
     })
 
+    reservoir_cdec$check()
     if (!is.null(txt) && nzchar(txt)) {
       return(txt)
     }
@@ -372,6 +377,7 @@ pt_fetch_text <- function(url, label = url, timeout_sec = 30, retries = 3) {
     Sys.sleep(1 + attempt)
   }
 
+  if (!is.null(route)) reservoir_cdec$finish()
   stop("Could not fetch ", label, ". Last error: ", last_error)
 }
 
@@ -1165,7 +1171,8 @@ station_index <- station_index_raw |>
 ## especially when CDEC is missing current reservoir observations.  Do not treat
 ## partial coverage as a parser failure; report it clearly in the feed summary
 ## and in the BRIM Ops panel.
-storage_html <- pt_fetch_text(cdec_getall_url, label = "CDEC latest reservoir storage table")
+storage_html <- pt_fetch_text(cdec_getall_url, label = "CDEC latest reservoir storage table",
+                              route = "/dynamicapp/getAll")
 
 storage_tbl <- tryCatch(
   pt_parse_getall_storage(storage_html),
@@ -1189,7 +1196,9 @@ if (nrow(storage_tbl) > 0 && all(is.na(storage_tbl$storage_af))) {
 ## Daily RES summary ending at midnight.  This is not live, but it provides a
 ## useful daily hydrologic snapshot and sometimes includes context fields that
 ## the latest table does not provide.
-res_daily_html <- pt_fetch_text(cdec_res_daily_url, label = "CDEC RES daily reservoir report")
+res_daily_html <- pt_fetch_text(cdec_res_daily_url, label = "CDEC RES daily reservoir report",
+                                route = "/reportapp/javareports")
+reservoir_cdec$finish()
 midnight_tbl <- pt_parse_res_daily_report(res_daily_html, source_url = cdec_res_daily_url)
 
 message("CDEC RES daily rows parsed: ", nrow(midnight_tbl))

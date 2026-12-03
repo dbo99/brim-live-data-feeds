@@ -116,7 +116,7 @@ class HostedReadiness(unittest.TestCase):
             (root / "jsonlite").mkdir()
             (root / "jsonlite/DESCRIPTION").touch()
             env = dict(BRIM_CDEC_CONTROL_DIR=tmp, CDEC_SRC=tmp, CDEC_RSCRIPT="/usr/bin/true",
-                       CDEC_RLIB=tmp, CDEC_OUT=tmp, CDEC_FIXTURE_DRIVER=__file__, CDEC_CANARY_PATH="/canary")
+                       CDEC_RLIB=tmp, CDEC_OUT=tmp, SNOW_PILLOW_FETCH_END_DATE="2026-12-03", CDEC_FIXTURE_DRIVER=__file__, CDEC_CANARY_PATH="/canary")
             marker = ["--symlink", "/usr/lib/test-target", "/etc/alternatives/test"]
             for kind in ("proof", "swe", "reservoir"):
                 with self.subTest(kind=kind), patch("cdec_linux_child.math_library_links", return_value=marker), \
@@ -127,6 +127,11 @@ class HostedReadiness(unittest.TestCase):
                     self.assertIn(marker, [cmd[i:i+3] for i in range(len(cmd)-2)])
                     self.assertEqual("--unshare-net" in cmd, kind == "proof")
                     self.assertIn("--clearenv", cmd)
+                    if kind == "swe":
+                        cutoff = cmd.index("SNOW_PILLOW_FETCH_END_DATE")
+                        self.assertEqual(cmd[cutoff-1:cutoff+2], ["--setenv", "SNOW_PILLOW_FETCH_END_DATE", "2026-12-03"])
+                    else:
+                        self.assertNotIn("SNOW_PILLOW_FETCH_END_DATE", cmd)
                     self.assertIn("--reuid=65534", cmd)
                     mounts = [(v, cmd[i+2]) for i,v in enumerate(cmd) if v in ("--ro-bind", "--bind")]
                     self.assertTrue({("--ro-bind", "/usr"), ("--ro-bind", "/rlib")} <= set(mounts))

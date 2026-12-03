@@ -16,7 +16,7 @@ env:
 jobs:
   prepare-candidate:
     if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.SWE_PROVIDER_CLEARANCE != '' && (github.event_name != 'schedule' || github.event.schedule == '20 22 * * *' || startsWith(vars.SWE_PROVIDER_CLEARANCE, 'standing/')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     concurrency:
       group: nrcs-provider-preparation
       cancel-in-progress: false
@@ -59,7 +59,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libcurl4-openssl-dev \
             libssl-dev \
-            libxml2-dev
+            libxml2-dev bubblewrap
+          python3 -B scripts/cdec_linux_child.py check-proof-isolation
 
       - name: Install R package dependencies
         if: ${{ steps.gate.outputs.already_spent != 'true' }}
@@ -123,20 +124,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/snow_pillow_daily_gate.py acquire
 
+      - name: Bind the isolated CDEC supervisor
+        if: ${{ steps.gate.outputs.already_spent != 'true' }}
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: actions/upload-artifact
+          ref: cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          path: .cdec-uploader
+          persist-credentials: false
+
       - name: Build isolated Snow Pillow candidate
         if: ${{ steps.gate.outputs.already_spent != 'true' }}
         timeout-minutes: 25
-        shell: Rscript {0}
+        id: cdec_build
+        uses: ./.github/actions/cdec-controlled-build
         env:
-          SNOW_PILLOW_BOUNDED_HTTP: "true"
-          SNOW_PILLOW_BUILD_ROOT: ${{ runner.temp }}/snow-pillow-build-root
-        run: |
-          setwd(Sys.getenv("SNOW_PILLOW_BUILD_ROOT"))
-          source(file.path(
-            Sys.getenv("GITHUB_WORKSPACE"),
-            "scripts",
-            "build_snow_pillow_latest.R"
-          ))
+          GH_TOKEN: ${{ github.token }}
+          CDEC_RULESET_ID: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).ruleset_id }}
+          CDEC_RULESET_VERSION: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).ruleset_updated_at }}
+          CDEC_ROOT: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).root }}
+          CDEC_QA_WORKFLOW_ID: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_workflow }}
+          CDEC_ACCEPTED_PROOF_RUN: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_run }}
+          CDEC_ACCEPTED_PROOF_SOURCE: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_source }}
+          CDEC_WORKFLOW: swe
+
+      - name: CDEC terminal ${{ steps.cdec_build.outputs.marker }}
+        if: always() && steps.gate.outputs.already_spent != 'true' && steps.cdec_build.outputs.marker != ''
+        run: 'true'
 
       - name: Validate and describe Snow Pillow candidate artifact
         if: ${{ steps.gate.outputs.already_spent != 'true' }}
