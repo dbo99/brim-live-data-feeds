@@ -1,15 +1,15 @@
 name: CDEC Live control
 on:
   workflow_run:
-    workflows: [Qualify isolated CDEC Live control]
+    workflows: [Build snow pillow SWE latest feed, Build CDEC reservoir latest GeoJSON]
     types: [requested]
     branches: [main]
 permissions: {}
 jobs:
   control:
-    if: github.event.workflow_run.run_attempt == 1 && github.run_attempt == '1' && vars.CDEC_LIVE_QA != ''
+    if: github.event.workflow_run.run_attempt == 1 && github.run_attempt == '1' && vars.CDEC_LIVE_CONTROL != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     permissions:
       contents: write
       actions: read
@@ -21,13 +21,12 @@ jobs:
       - name: Verify source and advance the protected CDEC control record
         env:
           GH_TOKEN: ${{ github.token }}
-          CDEC_MODE: proof
-          CDEC_WAIT_SECONDS: '1080'
-          CDEC_RULESET_ID: ${{ fromJSON(vars.CDEC_LIVE_QA).ruleset_id }}
-          CDEC_RULESET_VERSION: ${{ fromJSON(vars.CDEC_LIVE_QA).ruleset_updated_at }}
-          CDEC_QA_WORKFLOW_ID: ${{ fromJSON(vars.CDEC_LIVE_QA).workflow_id }}
-          CDEC_QA_SOURCE: ${{ fromJSON(vars.CDEC_LIVE_QA).source }}
-          CDEC_ROOT: ${{ fromJSON(vars.CDEC_LIVE_QA).root }}
-          CDEC_QA_RUN_NUMBER: ${{ fromJSON(vars.CDEC_LIVE_QA).run_number }}
-          CDEC_QA_END: ${{ fromJSON(vars.CDEC_LIVE_QA).end }}
+          CDEC_MODE: production
+          CDEC_WAIT_SECONDS: '3300'
+          CDEC_RULESET_ID: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).ruleset_id }}
+          CDEC_RULESET_VERSION: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).ruleset_updated_at }}
+          CDEC_ROOT: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).root }}
+          CDEC_QA_WORKFLOW_ID: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_workflow }}
+          CDEC_ACCEPTED_PROOF_RUN: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_run }}
+          CDEC_ACCEPTED_PROOF_SOURCE: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_source }}
         run: python3 -I scripts/cdec_control_entry.py

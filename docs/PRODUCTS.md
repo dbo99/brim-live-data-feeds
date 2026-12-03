@@ -132,6 +132,11 @@ ownership.
   California-focused screening.
 - **Workflow:** [`.github/workflows/build-cdec-reservoir-feed.yml`](../.github/workflows/build-cdec-reservoir-feed.yml).
 - **Producer:** [`scripts/build_cdec_reservoir_latest.R`](../scripts/build_cdec_reservoir_latest.R).
+- **Provider coordination:** The read-only collector and SWE share the CDEC
+  control ref for covered requests, retries and redirects. The trusted controller
+  authenticates ownership and records completion or backoff. A timed hold expires
+  at its verified UTC deadline. Unresolved ownership or ambiguous directives
+  block further CDEC transfers. Reservoir scheduling and publication are independent.
 - **Sources:** CDEC latest sensor-15 table, CDEC daily reservoir report,
   curated station/capacity inputs, selective CNRFC observed storage fallback,
   and USACE availability context.
@@ -532,7 +537,11 @@ ownership.
 - **Workflow:** [`.github/workflows/build-snow-pillow-latest.yml`](../.github/workflows/build-snow-pillow-latest.yml).
 - **Producer:** [`scripts/build_snow_pillow_latest.R`](../scripts/build_snow_pillow_latest.R).
 - **Sources:** USDA NRCS AWDB/SNOTEL and CDEC snow sensors.
-- **Daily operation:** The owner may approve up to seven consecutive Pacific
+- **Standing operation:** `SWE_PROVIDER_CLEARANCE` accepts
+  `standing/first-Pacific-date/reviewed-source-SHA/prior-product-SHA/successful-run-ID`.
+  The 22:20 and 23:47 UTC schedules share one first acquisition per eligible
+  Pacific day. Reconcile backwards to the last verified four-file generation.
+  The finite scheduled form permits up to 28 consecutive Pacific
   dates using the existing repository variable `SWE_PROVIDER_CLEARANCE` in
   the form `schedule/first-date/last-date/reviewed-source-SHA/prior-product-SHA/last-reviewed-run-ID`.
   Use ISO dates and complete Git commit IDs. A separately approved manual term
@@ -551,13 +560,15 @@ ownership.
   Each phase verifies current main source and all four predecessor blobs.
   Each successful publisher reads back its run-tagged commit or confirms the
   previous generation on a validated no-op. Either outcome spends the day. The
-  publisher retains the generation SHA in a run-scoped generation receipt for eight days. Successors
+  publisher retains the generation SHA in a run-scoped generation receipt for 35 days. Successors
   validate that receipt and the first-attempt job history from the approved
   term. An interrupted build, unknown spend or missing generation holds the term.
 - **Coordination and revocation:** Serialize SWE preparation. Before acquisition,
   inspect actual SWE, SCAN, SNOTEL SMS and CDEC reservoir preparation jobs.
   A completed preparation may publish independently. An incomplete inventory
-  or pending preparation blocks acquisition. This queue check is a snapshot.
+  or unknown competing preparation blocks acquisition. A reservoir run on the
+  reviewed transport can prepare independently. Both feeds claim the protected
+  CDEC control record immediately before their first covered transfer.
   Disable SWE and clear the term to revoke it. Jobs recheck workflow enablement
   before acquisition and publication. Repository variables can be snapshotted
   at queue time. Keep the workflow disabled while reconciling outstanding SWE

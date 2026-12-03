@@ -14,6 +14,11 @@ WORKFLOW = ".github/workflows/build-snow-pillow-latest.yml"
 SHARED = {288862661, 287560809, 398301342, 281942719}
 SOURCE = (WORKFLOW, ".github/actions/setup-r-hardened", "scripts/configure_apt_mirror_order.sh",
           "scripts/snow_pillow_daily_gate.py", "scripts/snow_pillow_daily_http.R",
+          "scripts/cdec_control.R", "scripts/cdec_record.py", "scripts/cdec_session.py",
+          "scripts/cdec_backoff.py", "scripts/cdec_supervise.py",
+          ".github/workflows/cdec-live-control.yml", ".github/actions/cdec-controlled-build",
+          "scripts/cdec_live.py", "scripts/cdec_live_jobs.py", "scripts/cdec_control_entry.py",
+          "scripts/cdec_linux_child.py",
           "scripts/build_snow_pillow_latest.R", "scripts/snow_pillow_partial_refresh_helpers.R",
           "scripts/snow_pillow_publisher.py", "scripts/main_publisher.py",
           "data/input/snow_pillow_station_index.csv", "data/input/snow_pillow_swe_normal_medians.csv")
@@ -33,7 +38,7 @@ QUEUED_WORKFLOWS = {
     398301342: (".github/workflows/build-snotel-sms-current-wy.yml",
                 "a62b80a24ef61f2090d2f44ece0f6fcf774f0972"),
     288862661: (".github/workflows/build-snow-pillow-latest.yml",
-                "9191978aa54cc851db2d95089d44fe95f4881154"),
+                "a147bda93bf25025dabb397c3d035302ca43c9cb"),
 }
 
 
@@ -108,7 +113,21 @@ def jobs(run, get):
     return rows
 
 
-def nonconflict(run_id, get):
+def controlled_reservoir(run, source):
+    # Only the enrolled production transport can overlap on its non-CDEC work.
+    path = ".github/workflows/build-cdec-reservoir-feed.yml"
+    if (not source or run["workflow_id"] != 281942719 or run.get("path") != path
+            or run.get("event") not in ("schedule", "workflow_dispatch")
+            or run.get("head_branch") != "main" or run.get("run_attempt") != 1
+            or (run.get("repository") or {}).get("id") != 1247282299
+            or (run.get("head_repository") or {}).get("id") != 1247282299
+            or not re.fullmatch("[0-9a-f]{40}", run.get("head_sha") or "")):
+        return False
+    return not git("diff", "--name-only", source, run["head_sha"], "--", path,
+                   "scripts/build_cdec_reservoir_latest.R", *SOURCE)
+
+
+def nonconflict(run_id, get, source=None):
     def revision(spec):
         return git("rev-parse", "--verify", spec)
 
@@ -120,7 +139,7 @@ def nonconflict(run_id, get):
             require(run["workflow_id"] == workflow and run["status"] == status
                     and run["id"] not in seen, "Inconsistent shared workflow inventory")
             seen.add(run["id"])
-            if run["id"] == run_id:
+            if run["id"] == run_id or controlled_reservoir(run, source):
                 continue
             if status != "in_progress" and queued_under_lock(run, revision):
                 continue
@@ -365,7 +384,7 @@ def main(phase):
             print("already_spent=true", file=out)
         return
     if phase == "acquire":
-        nonconflict(run_id, github)
+        nonconflict(run_id, github, source)
         with open(env["GITHUB_ENV"], "a") as out:
             print(f"SNOW_PILLOW_FETCH_END_DATE={day}", file=out)
     if phase == "publish":

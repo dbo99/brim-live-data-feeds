@@ -1,6 +1,8 @@
+source(file.path(Sys.getenv("GITHUB_WORKSPACE", unset = "."), "scripts", "cdec_control.R"), local = TRUE)
+
 # Serial GETs, one fresh HTTP/1.1 connection per attempt. The native size
 # limit also applies to transfers without a known Content-Length (curl 8.4+).
-snow_daily_http <- function(transfer = curl::curl_fetch_memory) {
+snow_daily_http <- function(transfer = curl::curl_fetch_memory, control = cdec_control()) {
   if (numeric_version(curl::curl_version()$version) < "8.4.0")
     stop("SWE requires libcurl 8.4+ for streaming size limits")
   attempts <- c(NRCS = 0L, CDEC = 0L)
@@ -9,10 +11,12 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory) {
   held <- NULL
   stop_run <- function(reason) {
     held <<- reason
+    control$finish()
     stop(reason, call. = FALSE)
   }
   check <- function() {
     if (!is.null(held)) stop(held, call. = FALSE)
+    control$check()
   }
   get <- function(url, timeout) {
     check()
@@ -34,6 +38,7 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory) {
                                maxfilesize = allowance, timeout = timeout, connecttimeout = min(30, timeout),
                                useragent = "BRIM-snow-pillow-latest/1.0")
     # Charge before I/O. Release unused bytes only for a complete measured response.
+    if (provider == "CDEC") control$begin("/dynamicapp/req/JSONDataServlet")
     attempts[[provider]] <<- attempts[[provider]] + 1L
     charged <<- charged + allowance
     message("SWE_HTTP reserve ", provider, " attempt=", attempts[[provider]],
@@ -47,9 +52,10 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory) {
     status <- info$status_code
     if (!inherits(resp, "error")) {
       measured <- length(resp$content)
-      if (measured > allowance) stop_run("Native SWE response exceeded its bound")
-      charged <<- charged - (allowance - measured)
+      if (measured <= allowance) charged <<- charged - (allowance - measured)
     }
+    if (provider == "CDEC") control$observe(info, if (inherits(resp, "error")) resp)
+    if (!is.na(measured) && measured > allowance) stop_run("Native SWE response exceeded its bound")
     if (inherits(resp, "curl_error_filesize_exceeded")) stop_run("SWE response or aggregate body cap")
     headers <- rawToChar(info$headers)
     if (status %in% c(401L, 403L, 429L) || (status >= 300L && status < 400L) ||
@@ -58,5 +64,5 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory) {
     if (inherits(resp, "error")) stop(resp)
     resp
   }
-  list(get = get, check = check)
+  list(get = get, check = check, finish_cdec = control$finish)
 }

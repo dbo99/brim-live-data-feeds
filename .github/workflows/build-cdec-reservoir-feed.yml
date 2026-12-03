@@ -11,16 +11,18 @@ permissions: {}
 
 jobs:
   prepare-candidate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
 
     steps:
-      - name: Check out latest branch tip
+      - name: Check out exact source event
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Prefer Canonical Ubuntu APT mirror with Azure fallback
@@ -37,7 +39,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libcurl4-openssl-dev \
             libssl-dev \
-            libxml2-dev
+            libxml2-dev bubblewrap
+          python3 -B scripts/cdec_linux_child.py check-proof-isolation
 
       - name: Install R package dependencies
         uses: r-lib/actions/setup-r-dependencies@v2
@@ -53,13 +56,30 @@ jobs:
             any::tibble
             any::purrr
 
+      - name: Bind the isolated CDEC supervisor
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: actions/upload-artifact
+          ref: cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          path: .cdec-uploader
+          persist-credentials: false
+
       - name: Build latest CDEC reservoir GeoJSON
-        shell: Rscript {0}
+        id: cdec_build
+        uses: ./.github/actions/cdec-controlled-build
         env:
-          CDEC_RESERVOIR_GEOJSON: ${{ runner.temp }}/cdec-reservoir-candidate/candidate/docs/data/cdec_reservoir_latest.geojson
-          CDEC_RESERVOIR_SUMMARY_JSON: ${{ runner.temp }}/cdec-reservoir-candidate/candidate/docs/data/cdec_reservoir_latest_summary.json
-        run: |
-          source("scripts/build_cdec_reservoir_latest.R")
+          GH_TOKEN: ${{ github.token }}
+          CDEC_RULESET_ID: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).ruleset_id }}
+          CDEC_RULESET_VERSION: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).ruleset_updated_at }}
+          CDEC_ROOT: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).root }}
+          CDEC_QA_WORKFLOW_ID: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_workflow }}
+          CDEC_ACCEPTED_PROOF_RUN: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_run }}
+          CDEC_ACCEPTED_PROOF_SOURCE: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_source }}
+          CDEC_WORKFLOW: reservoir
+
+      - name: CDEC terminal ${{ steps.cdec_build.outputs.marker }}
+        if: always() && steps.cdec_build.outputs.marker != ''
+        run: 'true'
 
       - name: Validate and describe candidate artifact
         shell: bash
