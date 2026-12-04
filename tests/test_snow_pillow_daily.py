@@ -42,6 +42,20 @@ class DailySlot(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate.slot(dict(self.env, SWE_CRON=env["SWE_CRON"]), later, "start", later)
 
+    def test_standing_overnight_arrivals_and_midnight_queue(self):
+        standing = self.env["SWE_CLEARANCE"].replace("schedule/2026-11-26/2026-11-30", "standing/2026-12-03")
+        env = dict(self.env, SWE_CLEARANCE=standing)
+        for stamp in ("2026-12-04T11:06:38+00:00", "2026-12-04T11:41:18+00:00",
+                      "2026-12-04T08:00:00+00:00"):
+            created = datetime.fromisoformat(stamp)
+            for phase in ("start", "acquire", "publish"):
+                self.assertEqual(gate.slot(env, created, phase, created)[-1], date(2026, 12, 4))
+                self.assertEqual(gate.fetch_cutoff(created, True), date(2026, 12, 3))
+            with self.assertRaisesRegex(ValueError, "publish headroom"):
+                gate.slot(env, created.replace(day=5, hour=8), "publish", created)
+        nominal = created.replace(hour=22, minute=20)
+        self.assertEqual(gate.fetch_cutoff(nominal, True), date(2026, 12, 4))
+
     def test_day_28_and_receipt_retention(self):
         env = dict(self.env, SWE_CLEARANCE=self.env["SWE_CLEARANCE"].replace(
             "2026-11-26/2026-11-30", "2026-11-01/2026-11-28"))
@@ -388,11 +402,18 @@ class GenerationChain(unittest.TestCase):
         with patch.dict(os.environ, env), patch.object(gate, "github", get), \
                 patch.object(gate, "datetime", wraps=datetime) as clock:
             clock.now.return_value = now
+            for path in (gate.PRODUCT[1], gate.PRODUCT[3]):
+                candidate = Path("snow-pillow-candidate/candidate") / path
+                candidate.parent.mkdir(parents=True, exist_ok=True)
+                candidate.write_text(json.dumps({"fetch_end_date": "2026-11-27"}))
             for phase in ("start", "acquire", "publish"):
                 gate.main(phase)
             self.assertEqual(Path("runner.env").read_text().splitlines(),
                              ["SNOW_PILLOW_FETCH_END_DATE=2026-11-27",
                               f"SWE_PREDECESSOR_GENERATION={self.anchor}"])
+            candidate.write_text(json.dumps({"fetch_end_date": "2026-11-26"}))
+            with self.assertRaisesRegex(ValueError, "candidate fetch cutoff"):
+                gate.main("publish")
             with patch.dict(os.environ, SWE_PREDECESSOR_GENERATION=self.anchor):
                 gate.main("receipt")
             self.assertEqual(Path("swe-generation.txt").read_text().strip(), self.anchor)

@@ -58,6 +58,15 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+def fetch_cutoff(created, standing):
+    # Before the ordinary afternoon opportunity, use the last completed
+    # Pacific day. Later arrivals keep the existing provider query window.
+    day = created.astimezone(PACIFIC).date()
+    if standing and created < datetime.combine(day, time(22, 20), timezone.utc):
+        return day - timedelta(days=1)
+    return day
+
+
 def slot(env, now, phase, created):
     retention = env.get("GITHUB_RETENTION_DAYS", "")
     require(re.fullmatch(r"[1-9][0-9]{0,3}", retention) and int(retention) >= 35,
@@ -87,9 +96,11 @@ def slot(env, now, phase, created):
             and (event == "schedule" or first == last), "Outside finite SWE term")
     release = datetime.combine(day + timedelta(days=1), time.min, PACIFIC)
     target = datetime.combine(day, time(22, 20), timezone.utc)
-    require(target <= created <= now and now + timedelta(minutes={
+    require(created <= now, "SWE event creation in the future")
+    require(standing or target <= created, "Finite SWE slot before nominal trigger")
+    require(now + timedelta(minutes={
         "start": 80, "acquire": 50, "publish": 20
-    }[phase]) < release, "SWE day or remaining headroom ineligible")
+    }[phase]) < release, f"Insufficient SWE {phase} headroom before Pacific midnight")
     return source, prior, int(anchor), first, day
 
 
@@ -277,15 +288,20 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
         latest = stamp
         git("merge-base", "--is-ancestor", run["head_sha"], current["head_sha"])
         bootstrap_run = run["id"] == anchor_id
+        historical_gate = False
         if bootstrap_run:
             require(stamp.astimezone(PACIFIC).date() < first and live_product == bootstrap,
                     "Wrong SWE bootstrap predecessor")
             git("diff", "--quiet", bootstrap, run["head_sha"], "--", *SOURCE)
         else:
             require(run["event"] == "schedule", "Unexpected intervening manual acquisition")
-            # Before the first standing release only the known previous
-            # operating closure may supply a skipped-spend bridge.
-            if git("diff", "--name-only", source, run["head_sha"], "--", *SOURCE):
+            # Authenticate a historical closure before interpreting its job steps.
+            changed = git("diff", "--name-only", source, run["head_sha"], "--", *SOURCE)
+            gate_path = "scripts/snow_pillow_daily_gate.py"
+            if changed == gate_path:
+                historical_gate = (git("rev-parse", run["head_sha"] + ":" + gate_path)
+                                   == "7f2a8ede117f8754b43ff9c91c7381c7bda69433")
+            if changed and not historical_gate:
                 require(stamp.astimezone(PACIFIC).date() < first, "Unreviewed intervening SWE source")
                 git("diff", "--quiet", bootstrap, run["head_sha"], "--", *SOURCE)
         prep, pub = completed_jobs(run, get)
@@ -295,6 +311,18 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
                     and numbers == sorted(set(numbers))
                     and all(step["status"] == "completed" for step in job["steps"]),
                     "Incomplete SWE terminal steps")
+        if historical_gate:
+            # Only a terminal initial-gate refusal under the previous release
+            # can bridge the guard change. Every downstream spend step skipped.
+            boundary = ("Refuse an expired or unbound slot before setup",
+                        "Check finite slot and shared provider activity",
+                        "Bind the isolated CDEC supervisor", *CANDIDATE_STEPS)
+            require(run["conclusion"] == "failure" and
+                    skipped_acquisition(run, prep, pub) and
+                    outcomes(prep, boundary) == [(boundary[0], "failure")] +
+                    [(name, "skipped") for name in boundary[1:]],
+                    "Unproved pre-acquisition refusal under previous SWE gate")
+            continue
         if not bootstrap_run and skipped_acquisition(run, prep, pub, standing=True):
             continue
         require(run["conclusion"] == prep["conclusion"] == pub["conclusion"] == "success"
@@ -316,7 +344,7 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
     raise ValueError("No authenticated delivery in bounded SWE history")
 
 
-def predecessor(source, prior, head, day, spent=False):
+def predecessor(source, prior, head, day, spent=False, *, requested=None):
     git("fetch", "--quiet", "--no-tags", "origin", "refs/heads/main")
     live = git("rev-parse", "FETCH_HEAD")
     for rev in (source, prior, head):
@@ -328,12 +356,16 @@ def predecessor(source, prior, head, day, spent=False):
     require(product_commit(live) == product_commit(prior), "Wrong live SWE predecessor")
     git("diff", "--quiet", prior, live, "--", *PRODUCT)
     git("diff", "--quiet", head, "--", *SOURCE, *PRODUCT)
+    cutoffs = set()
     for path in (PRODUCT[1], PRODUCT[3]):
         summary = json.loads(Path(path).read_text())
         cutoff = date.fromisoformat(summary["fetch_end_date"])
+        cutoffs.add(cutoff)
         require(summary["current_water_year"] == day.year + (day.month >= 10)
                 and (cutoff < day or (spent and cutoff == day)),
                 "Duplicate, stale or unsupported SWE source day")
+    require(len(cutoffs) == 1, "Inconsistent SWE predecessor fetch dates")
+    return requested is not None and requested in cutoffs
 
 
 def check_enabled(get):
@@ -363,7 +395,7 @@ def main(phase):
             and current["status"] == "in_progress",
             "Unbound SWE run")
     created = created_at(current)
-    source, prior, anchor_id, first, day = slot(env, datetime.now(timezone.utc), phase, created)
+    source, prior, anchor_id, first, budget_day = slot(env, datetime.now(timezone.utc), phase, created)
     spent = False
     if env["SWE_CLEARANCE"].startswith("standing/"):
         prior, spent = standing_generation(source, prior, anchor_id, first, current, github, phase)
@@ -376,8 +408,11 @@ def main(phase):
                                f"created=%3E%3D{start:%Y-%m-%dT%H:%M:%SZ}&per_page=100"), "workflow_runs")
         rows = [row for row in rows if row["run_number"] >= anchor["run_number"]]
         prior = generation(source, prior, rows, current, anchor, github)
-    predecessor(source, prior, head, day, spent)
-    if spent:
+    cutoff = fetch_cutoff(created, env["SWE_CLEARANCE"].startswith("standing/"))
+    require(cutoff.year + (cutoff.month >= 10) == budget_day.year + (budget_day.month >= 10),
+            "Fetch cutoff outside current SWE water year")
+    covered = predecessor(source, prior, head, budget_day, spent, requested=cutoff)
+    if spent or covered:
         require(phase == "start", "SWE source day already spent")
         check_enabled(github)
         with open(env["GITHUB_OUTPUT"], "a") as out:
@@ -386,8 +421,13 @@ def main(phase):
     if phase == "acquire":
         nonconflict(run_id, github, source)
         with open(env["GITHUB_ENV"], "a") as out:
-            print(f"SNOW_PILLOW_FETCH_END_DATE={day}", file=out)
+            print(f"SNOW_PILLOW_FETCH_END_DATE={cutoff}", file=out)
     if phase == "publish":
+        candidate = Path(env["RUNNER_TEMP"]) / "snow-pillow-candidate" / "candidate"
+        for path in (PRODUCT[1], PRODUCT[3]):
+            summary = json.loads((candidate / path).read_text())
+            require(summary["fetch_end_date"] == cutoff.isoformat(),
+                    "SWE candidate fetch cutoff differs from admitted slot")
         with open(env["GITHUB_ENV"], "a") as out:
             print(f"SWE_PREDECESSOR_GENERATION={prior}", file=out)
     check_enabled(github)
