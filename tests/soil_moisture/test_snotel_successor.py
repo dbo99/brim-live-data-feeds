@@ -330,6 +330,63 @@ class SuccessorTests(unittest.TestCase):
         with patch.dict(prior,run_attempt=2), self.assertRaises(ValueError):admit()
         with patch.dict(prior,created_at='2026-10-05T14:30:00Z'), self.assertRaises(ValueError):admit()
 
+    def test_prior_gate_source_requires_exact_pre_acquisition_failure(self):
+        self.standing_fixture()
+        old = self.source
+        prior = self.runs[-2]
+        prior['conclusion'] = 'failure'
+        prep, pub = self.proofs[prior['id']]['jobs']
+        prep.update(conclusion='failure', steps=self.refusal_steps)
+        initial_get = self.get
+        artifacts = dict(total_count=0, artifacts=[])
+        def get(path):
+            if path == f"actions/runs/{prior['id']}/artifacts?per_page=100":
+                return artifacts
+            return initial_get(path)
+        self.get = get
+        guard = self.repo/'scripts/snotel_first_run.py'
+        guard.parent.mkdir(exist_ok=True)
+        guard.write_text('# changed gate diagnostics')
+        self.git('add', '--', 'scripts/snotel_first_run.py')
+        self.git('commit', '-qm', 'Updated gate')
+        self.source = self.git('rev-parse','HEAD')
+        self.runs[-1]['head_sha'] = self.source
+        self.env.update(GITHUB_SHA=self.source, GITHUB_WORKFLOW_SHA=self.source)
+        self.policy['reviewed_head'] = self.source
+        def admit():
+            raw = json.dumps(self.policy,sort_keys=True,separators=(',',':'))
+            self.env['NRCS_CLEARANCE'] = 'schedule/standing/'+hashlib.sha256(raw.encode()).hexdigest()
+            return self.admit(raw=raw)
+
+        with self.assertRaisesRegex(ValueError, 'Git object lookup'):
+            admit()
+        self.policy['prior_gate_source'] = old
+        self.assertEqual(admit()['cutoff'], '2026-10-04')
+        for value in ('invalid', self.source):
+            with patch.dict(self.policy,prior_gate_source=value),self.assertRaises(ValueError):
+                admit()
+        with patch.dict(artifacts,total_count=1,artifacts=[{'id':1}]),self.assertRaisesRegex(ValueError,'prior gate artifacts'):
+            admit()
+        with patch.dict(self.refusal_steps[5],conclusion='failure'),self.assertRaises(ValueError):
+            admit()
+        with patch.dict(pub,conclusion='success'),self.assertRaises(ValueError):
+            admit()
+
+    def test_scheduled_refusal_reports_only_public_check_and_http_status(self):
+        # A gate lookup can fail before any receipt is available. Neither stderr
+        # nor a caller's exception body is suitable for the public job log.
+        reply = subprocess.CompletedProcess([], 1, b'', b'private text (HTTP 403)')
+        with patch.object(f.subprocess,'run',return_value=reply):
+            try:
+                f.require_enabled(lambda path: f.get_github(path,'fixture'))
+            except ValueError as exc:
+                detail = f.scheduled_refusal(exc)
+            else:
+                self.fail('read should fail')
+        self.assertRegex(detail.pop('gate_site'),r'^require_enabled:[0-9]+$')
+        self.assertEqual(detail, {'github_read':403})
+        self.assertEqual(f.scheduled_refusal(ValueError('private text')), {'gate_site':'admit-term'})
+
     def test_standing_checkpoint_duplicate_and_next_day(self):
         import copy
         import os
