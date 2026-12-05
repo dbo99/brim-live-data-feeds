@@ -119,11 +119,17 @@ def verify_artifact(row, name, owner):
 READY_DIGEST = hashlib.sha256(b"READY\n").hexdigest()
 
 
-def writer_store(env):
+def writer_store(env, before_ref_update=None):
     api = LiveAPI(env["GH_TOKEN"], writer=True)
+
+    def prepared(record):
+        if before_ref_update is not None:
+            before_ref_update(api)
+        print("CDEC prepared " + encode(record).decode().strip(), flush=True)
+
     store = PublicGitRecord(api, int(env["CDEC_RULESET_ID"]), env["CDEC_RULESET_VERSION"],
                             qualification=env["CDEC_MODE"] == "proof",
-                            prepared=lambda r: print("CDEC prepared " + encode(r).decode().strip(),flush=True))
+                            prepared=prepared)
     verify_rules(api, store.ruleset_id, store.rule_time)
     return api, store
 
@@ -470,19 +476,47 @@ def incident_release(store, child):
     incident_ticket(store)
 
 
-def reconcile_swe410(env, parent, api, store):
-    # Separate, expiring owner instruction to the existing trusted control job.
-    # Publishing source or a failed-spend receipt cannot trigger this transition.
-    action, source, number, expiry, ticket = env["SWE410_APPLY"].split("/")
-    run = api("GET", "actions/runs/" + parent["GITHUB_RUN_ID"] + "/attempts/1")
-    check(action == "release-unknown" and source == env["GITHUB_SHA"] == run["head_sha"]
-          and env.get("SWE410_PAUSED") == "true" and not env.get("SWE410_RELEASE")
-          and ticket == SWE410_TICKET
-          and parent["CDEC_WORKFLOW"] == "swe" and run["workflow_id"] == WORKFLOW_IDS["swe"]
-          and run["event"] == "schedule" and run["run_attempt"] == 1
-          and str(run["id"]) == parent["GITHUB_RUN_ID"] and str(run["run_number"]) == number
-          and utc(run["created_at"]) <= time.time() < int(expiry) <= utc(run["created_at"])+3600,
+def reconcile_swe410(env, event):
+    workflow = ".github/workflows/cdec-live-control.yml"
+    check(env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["CDEC_MODE"] == "production"
+          and env["GITHUB_JOB"] == "control" and env["GITHUB_ACTIONS"] == "true"
+          and env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REPOSITORY_ID"] == str(REPO_ID)
+          and env["GITHUB_REF_TYPE"] == "branch" and env["GITHUB_REF"] == "refs/heads/main"
+          and env["GITHUB_WORKFLOW_REF"] == REPO + "/" + workflow + "@refs/heads/main"
+          and env["GITHUB_RUN_ATTEMPT"] == "1" and event["repository"]["id"] == REPO_ID,
+          "Unexpected controller event")
+    decision = env.get("SWE410_APPLY", "")
+    check(decision and event["inputs"] == {"swe410_decision": decision}
+          and env.get("SWE410_CLEARANCE_ABSENT") == "true" and not env.get("SWE410_RELEASE")
+          and env.get("SHARED_PROVIDER_HOLD") == "false", "Unbound or expired SWE410 decision")
+    parts = decision.split("/")
+    check(len(parts) == 5, "Unbound or expired SWE410 decision")
+    action, source, actor, expiry, ticket = parts
+    check(action == "manual-release-unknown" and oid(source) == env["GITHUB_WORKFLOW_SHA"] == env["GITHUB_SHA"]
+          and actor.isascii() and actor.isdecimal() and actor == env["GITHUB_ACTOR_ID"] == str(event["sender"]["id"])
+          and ticket == SWE410_TICKET and 1 <= len(expiry) <= 10 and expiry.isascii() and expiry.isdecimal(),
           "Unbound or expired SWE410 decision")
+    expires = int(expiry)
+
+    def require_paused(api):
+        # The operator keeps the clearance absent throughout the transaction.
+        # Check the live workflow interlock again immediately before the ref PATCH.
+        swe = api("GET", "actions/workflows/288862661")
+        check(swe["id"] == WORKFLOW_IDS["swe"] and swe["path"] == PATHS["swe"]
+              and swe["state"] == "disabled_manually" and time.time() < expires,
+              "Unbound or expired SWE410 decision")
+
+    api, store = writer_store(env, before_ref_update=require_paused)
+    run = api("GET", "actions/runs/" + env["GITHUB_RUN_ID"] + "/attempts/1")
+    created = utc(run["created_at"])
+    check(run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
+          and run["workflow_id"] == 437830969 and run["path"] == workflow
+          and run["event"] == "workflow_dispatch" and run["head_branch"] == "main"
+          and run["head_sha"] == source and str(run["id"]) == env["GITHUB_RUN_ID"]
+          and str(run["actor"]["id"]) == str(run["triggering_actor"]["id"]) == actor
+          and run["run_attempt"] == 1 and run["status"] == "in_progress"
+          and created <= time.time() < expires <= created + 3600, "Unauthenticated or closed run")
+    require_paused(api)
     old = api("GET","actions/runs/47474611402/attempts/1")
     check(old["repository"]["id"] == old["head_repository"]["id"] == REPO_ID
           and old["event"] == "schedule" and old["head_branch"] == "main" and old["path"] == PATHS["swe"]
@@ -494,7 +528,7 @@ def reconcile_swe410(env, parent, api, store):
           and all(j["run_id"] == old["id"] and j["run_attempt"] == 1 and j["head_sha"] == old["head_sha"]
                   and j["status"] == "completed" for j in page["jobs"]), "Wrong SWE410 jobs")
     incident_ticket(store)
-    check(store.tip() == ticket and time.time() < int(expiry), "Stale SWE410 decision")
+    check(store.tip() == ticket and time.time() < expires, "Stale SWE410 decision")
     child = store.replace(ticket,CLEAR)
     incident_release(store,child)
     print("SWE410 retrospective release " + child,flush=True)
@@ -534,15 +568,16 @@ def authenticator(api, env):
 
 def control(env):
     event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
+    if env["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+        reconcile_swe410(env, event)
+        return
     parent = producer_context(env, event)
     kind, _, _ = event_context(parent)
     seconds = int(env["CDEC_WAIT_SECONDS"])
     check(0 < seconds <= 3300, "Invalid controller timeout")
     end = time.monotonic() + seconds
+    check(kind != "swe" or not env.get("SWE410_APPLY"), "Unexpected controller event")
     api, store = writer_store(env)
-    if env.get("SWE410_APPLY") and kind == "swe":
-        reconcile_swe410(env, parent, api, store)
-        return
     ticket = owner = None
     run_identity = {}
     def poll(method,path):

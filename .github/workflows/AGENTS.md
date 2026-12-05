@@ -59,8 +59,12 @@ Preserve or deliberately improve all of these:
 The trusted `control` job in `cdec-live-control.yml` may advance
 `refs/heads/ops/cdec-backoff` for separately authorized main-branch SWE and
 reservoir runs. It authenticates the source, owner, parent and receipt.
-Only that job writes control state. Both collectors have read-only repository
-access and their provider subprocesses receive no GitHub credentials. An
+For the SWE410 incident alone, the same job may accept an explicitly
+authorized main-branch manual dispatch to reconcile the original ticket while
+the SWE workflow is disabled and its spending clearance is absent. The manual
+route ends after the protected child readback. Only that job writes control
+state. Both collectors have read-only repository access and their provider
+subprocesses receive no GitHub credentials. An
 interrupted owner requires reconciliation before further covered transfers.
 
 All product writers publish to the shared `main` branch through the bounded publisher.
