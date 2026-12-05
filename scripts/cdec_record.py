@@ -150,7 +150,9 @@ class LiveAPI:
             "PATCH": r"git/refs/heads/ops/cdec-backoff",
         }
         check(method == "GET" or self.writer, "Read-only collector")
-        check(method in allowed and re.fullmatch(allowed[method], path), "Invalid control API operation")
+        swe_state_read = self.writer and method == "GET" and path == "actions/workflows/288862661"
+        check(swe_state_read or (method in allowed and re.fullmatch(allowed[method], path)),
+              "Invalid control API operation")
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "brim-cdec-control",
                    "Authorization": "Bearer " + self._token, "Content-Type": "application/json"}
         req = Request(self._base + ("/" + path if path else ""), method=method, headers=headers,
