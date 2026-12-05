@@ -39,6 +39,7 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory, control = cdec_c
                                useragent = "BRIM-snow-pillow-latest/1.0")
     # Charge before I/O. Release unused bytes only for a complete measured response.
     if (provider == "CDEC") control$begin("/dynamicapp/req/JSONDataServlet")
+    control$account(list(op = "reserve", provider = provider))
     attempts[[provider]] <<- attempts[[provider]] + 1L
     charged <<- charged + allowance
     message("SWE_HTTP reserve ", provider, " attempt=", attempts[[provider]],
@@ -54,6 +55,19 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory, control = cdec_c
       measured <- length(resp$content)
       if (measured <= allowance) charged <<- charged - (allowance - measured)
     }
+    # Send bounded measurements before control classification can stop the child.
+    kind <- "ok"
+    if (inherits(resp, "error")) {
+      classes <- intersect(class(resp), c("curl_error_couldnt_resolve_host",
+                            "curl_error_couldnt_connect", "curl_error_operation_timedout",
+                            "curl_error_filesize_exceeded"))
+      kind <- if (length(classes)) classes[[1L]] else "transport_error"
+    }
+    fields <- tryCatch(cdec_http_fields(info$headers, status), error = function(e) NULL)
+    retry <- if (is.null(fields)) character() else fields$retry_after
+    control$account(list(op = "measurement", code = if (length(status) == 1L && !is.na(status)) as.integer(status) else 0L,
+                         size = if (is.na(measured)) -1L else measured, kind = kind,
+                         complete_headers = !is.null(fields), retry = I(unname(retry))))
     if (provider == "CDEC") control$observe(info, if (inherits(resp, "error")) resp)
     if (!is.na(measured) && measured > allowance) stop_run("Native SWE response exceeded its bound")
     if (inherits(resp, "curl_error_filesize_exceeded")) stop_run("SWE response or aggregate body cap")

@@ -9,6 +9,7 @@ on:
 permissions: {}
 
 env:
+  SWE410_RELEASE: ${{ fromJSON(vars.CDEC_LIVE_CONTROL || '{}').swe410_release }}
   SWE_CLEARANCE: ${{ vars.SWE_PROVIDER_CLEARANCE }}
   NRCS_HOLD: ${{ vars.SCAN_PROVIDER_HOLD }}
   SWE_CRON: ${{ github.event.schedule }}

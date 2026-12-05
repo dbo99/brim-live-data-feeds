@@ -5,7 +5,44 @@ import re
 import math
 import time
 
-from cdec_backoff import Hold, ROUTES, check, claim, finish, response_hold, validate_owner
+from cdec_backoff import Hold, ROUTES, check, claim, deadline, timestamp, finish, response_hold, validate_owner
+
+
+BODY_LIMIT = 4 * 1024**2
+TOTAL_LIMIT = 64 * 1024**2
+SWE_LIMITS = {"NRCS": 32, "CDEC": 288}
+KINDS = {"ok", "no_measurement", "transport_error", "curl_error_couldnt_resolve_host",
+         "curl_error_couldnt_connect", "curl_error_operation_timedout", "curl_error_filesize_exceeded"}
+
+
+def spend_totals(rows):
+    """Replay the write-ahead reservations; an incomplete body consumes its whole allowance."""
+    counts = dict.fromkeys(SWE_LIMITS, 0)
+    known = charged = 0
+    check(isinstance(rows, list) and len(rows) <= sum(SWE_LIMITS.values()), "Invalid SWE ledger length")
+    for index, row in enumerate(rows):
+        check(isinstance(row, list) and len(row) == 6, "Invalid SWE ledger entry")
+        provider, size, status, kind, backoff, headers_complete = row
+        check(provider in counts and type(size) is int and type(status) is int
+              and (status == 0 or 100 <= status <= 599) and kind in KINDS
+              and (backoff in ("unknown","indefinite","none") or timestamp(backoff)),
+              "Invalid SWE ledger row")
+        allowance = min(BODY_LIMIT, TOTAL_LIMIT - charged)
+        check(allowance > 0 and counts[provider] < SWE_LIMITS[provider], "SWE budget exhausted")
+        check((kind == "ok" and 0 <= size <= allowance)
+              or (kind != "ok" and size == -1), "Invalid SWE measurement")
+        check(type(headers_complete) is bool and (not headers_complete or status >= 200)
+              and (headers_complete or backoff != "none" or kind in
+                   ("curl_error_couldnt_connect", "curl_error_couldnt_resolve_host")),
+              "Inconsistent SWE headers")
+        check(kind != "no_measurement" or (index == len(rows)-1 and status == 0 and backoff == "unknown"),
+              "Unpaired SWE reservation")
+        check(kind != "ok" or status >= 200, "Unidentified SWE response")
+        check(not (status == 429 and backoff == "none"), "Missing backoff")
+        counts[provider] += 1
+        known += max(size, 0)
+        charged += allowance if size == -1 else size
+    return counts, known, charged
 
 
 class Session:
@@ -18,6 +55,8 @@ class Session:
         self.closed = False
         self.failed = False
         self.finished = False
+        self.spend = []
+        self.accounting_error = False
 
     def handle(self, request):
         try:
@@ -31,6 +70,13 @@ class Session:
     def _handle(self, request):
         check(not self.closed and type(request) is dict, "Closed or invalid CDEC session")
         op = request.get("op")
+        if op in ("reserve", "measurement"):
+            try:
+                self.account(request)
+            except Exception:
+                self.accounting_error = True
+                raise
+            return
         if op == "begin":
             route = request.get("route")
             origin = request.get("redirect_origin")
@@ -57,6 +103,11 @@ class Session:
         check(self.pending is not None, "Unexpected CDEC response")
         if op == "no_connection":
             check(set(request) == {"op"}, "Invalid connection outcome")
+            if self.owner["feed"] == "swe" and self.spend:
+                last = self.spend[-1]
+                if last[:3] == ["CDEC", -1, 0] and last[3] in (
+                        "curl_error_couldnt_resolve_host", "curl_error_couldnt_connect"):
+                    last[4] = "none"  # the transport confirmed zero headers and no connection
         else:
             check(set(request) == {"op", "status", "retry_after"} and op == "response",
                   "Invalid CDEC response evidence")
@@ -71,6 +122,31 @@ class Session:
                     held["redirect_origin_sha256"] = hashlib.sha256(origin.encode("ascii")).hexdigest()
                 finish(self.store, self.ticket, self.owner, held)
         self.pending = None
+
+    def account(self, request):
+        check(self.owner["feed"] == "swe", "Unexpected SWE meter")
+        if request["op"] == "reserve":
+            provider = request["provider"]
+            check(set(request) == {"op","provider"} and (not self.spend or self.spend[-1][3] != "no_measurement")
+                  and (provider != "CDEC" or self.pending is not None), "Unpaired SWE reservation")
+            row = [provider, -1, 0, "no_measurement", "unknown", False]
+            spend_totals(self.spend + [row])
+            self.spend.append(row)
+            return
+        check(self.spend and self.spend[-1][3] == "no_measurement" and
+              set(request) == {"op","size","code","kind","complete_headers","retry"}, "Unpaired SWE measurement")
+        headers, values = request["complete_headers"], request["retry"]
+        code = request["code"]
+        check(type(headers) is bool and isinstance(values,list) and all(isinstance(v,str) for v in values)
+              and (not headers or 200 <= code <= 599) and (headers or not values)
+              and request["kind"] != "no_measurement", "Invalid response classification")
+        backoff = "none" if headers else "unknown"
+        if values or code == 429:
+            until = deadline(values[0], math.ceil(self.clock())) if len(values) == 1 else None
+            backoff = "indefinite" if until is None else until
+        row = [self.spend[-1][0], request["size"], code, request["kind"], backoff, headers]
+        spend_totals(self.spend[:-1] + [row])
+        self.spend[-1] = row
 
     def message(self, raw):
         try:

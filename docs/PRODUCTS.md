@@ -573,6 +573,15 @@ ownership.
   before acquisition and publication. Repository variables can be snapshotted
   at queue time. Keep the workflow disabled while reconciling outstanding SWE
   jobs and any already reserved transfers before replacement or re-enablement.
+- **Failed SWE acquisitions:** The supervisor reserves before each transfer.
+  An ordinary nonzero builder exit retains its ordered failure ledger for 35
+  days. Incomplete bodies consume the full outstanding allowance. Only the
+  independent terminal job graph, immutable artifact and applicable protected
+  CDEC disposition can reconcile a spent day. Publication still requires the
+  existing four-file validation and generation receipt. Missing evidence or
+  unresolved provider directives hold admission. A retrospective owner decision
+  for the December 4 incident requires the exact original ownership commit and
+  its separately approved, append-only disposition.
 - **Hosted transport:** Per run, allow up to 32 NRCS and 288 CDEC serial GETs,
   including retries and both fallback paths. The cumulative body budget is
   64 MiB with at most 4 MiB per GET. Libcurl 8.4 or newer enforces the
