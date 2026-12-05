@@ -139,6 +139,10 @@ def slot(policy, env, clock):
         fields = (fields - {'first_run'}) | {'daily_release_utc'}
     if standing:
         fields.remove('slots')
+        if 'prior_gate_source' in policy:
+            fields.add('prior_gate_source')
+            require(isinstance(policy['prior_gate_source'], str)
+                    and re.fullmatch('[0-9a-f]{40}', policy['prior_gate_source']), 'Prior scheduled gate source')
         if 'reviewed_zero_spend' in policy:
             fields.add('reviewed_zero_spend')
             receipt = policy['reviewed_zero_spend']
@@ -365,6 +369,19 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
                 # A refusal on the previous source must validate against that
                 # explicitly approved closure, even after the repair is merged.
                 reviewed = receipt['source_sha']
+            # A source rebind can preserve an earlier, fully authenticated gate refusal.
+            # Only the exact provider-free failure graph may use the former closure.
+            previous = policy.get('prior_gate_source')
+            if (previous and not rolling and not pre_queue and workflow == active_workflow
+                    and utc(run['created_at']) >= utc(policy['first_start_utc'])
+                    and run['conclusion'] == prep['conclusion'] == 'failure'
+                    and graph(prep, prep_names, ['success']*4 + ['failure','skipped','skipped','success','success'])
+                    and reader.git(['merge-base',source,reviewed]).decode().strip() != reviewed):
+                reader.git(['merge-base','--is-ancestor',previous,reviewed])
+                reader.git(['merge-base','--is-ancestor',previous,source])
+                require(not complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), 'artifacts'),
+                        'Unexpected prior gate artifacts')
+                reviewed = previous
             reader.git(['diff','--quiet',reviewed,source,'--',*operating_paths()])
             if receipt and run['id'] == receipt['run_id']:
                 require(workflow == active_workflow and prep['conclusion'] == run['conclusion'] == 'failure'
@@ -716,6 +733,26 @@ def supervise(argv, root, *, preflight_seconds=300, acquisition_seconds=1920,
     return receipt
 
 
+def scheduled_refusal(exc):
+    """Identify a public source check without emitting exception text or runtime values."""
+    site = 'admit-term'
+    detail = {}
+    trace = exc.__traceback__
+    while trace is not None:
+        frame = trace.tb_frame
+        if frame.f_globals is globals():
+            name = frame.f_code.co_name
+            if name == 'get_github':
+                result = frame.f_locals.get('result')
+                if isinstance(result, subprocess.CompletedProcess) and result.returncode:
+                    status = re.search(rb'\(HTTP ([1-5][0-9]{2})\)', result.stderr or b'')
+                    detail['github_read'] = int(status[1]) if status else 'failed'
+            elif name not in ('main', 'require', 'utc', 'strict_object', 'unique', 'complete'):
+                site = f'{name}:{trace.tb_lineno}'
+        trace = trace.tb_next
+    return dict(gate_site=site, **detail)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('phase', choices=('prepare', 'publish', 'check-source', 'admit-term'))
@@ -810,7 +847,9 @@ def main():
         return 0
     except Exception as exc:
         # Never interpolate an exception body, URL, path or provider payload.
-        print(json.dumps(dict(status='HELD', stage='finite_host_admission_or_preparation', exception_type=type(exc).__name__)))
+        detail = scheduled_refusal(exc) if args.phase == 'admit-term' else {}
+        print(json.dumps(dict(status='HELD', stage='finite_host_admission_or_preparation',
+                              exception_type=type(exc).__name__, **detail)))
         return 2
 
 
