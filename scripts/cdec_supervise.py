@@ -8,7 +8,7 @@ import tempfile
 from cdec_session import Session
 
 
-def run_collector(store, owner, command, child_env, *, pipe_root=None, pipe_group=None, clock=None, **popen):
+def run_collector(store, owner, command, child_env, *, pipe_root=None, pipe_group=None, clock=None, failed_exit=None, **popen):
     """No credentials are copied from the supervisor environment into the child.
 
     The deployment launcher must separately enforce credential/process isolation.
@@ -48,9 +48,10 @@ def run_collector(store, owner, command, child_env, *, pipe_root=None, pipe_grou
                         session.closed = True
                     os.write(a, session.message(line))
                 unresolved = session.ticket is not None and not session.finished
-                if child.returncode == 0 and (session.failed or unresolved):
-                    return 1
-                return child.returncode
+                rc = child.returncode or int(session.failed or unresolved)
+                if failed_exit and 0 < child.returncode < 128:
+                    failed_exit(session, rc)
+                return rc
         finally:
             os.close(q)
             os.close(a)

@@ -481,6 +481,227 @@ class GenerationChain(unittest.TestCase):
             self.history()
 
 
+class FailureAccounting(unittest.TestCase):
+    """Exercise the real FIFO supervisor and R transport with in-memory transfers."""
+    owner = dict(feed="swe",run=100,attempt=1,job=90,source="a"*40)
+
+    def supervise(self, command, feed="swe", deny=False):
+        from cdec_backoff import CLEAR, Hold
+        from cdec_supervise import run_collector
+        import cdec_live_jobs as live
+        owner = dict(self.owner, feed=feed)
+        class Store:
+            ticket = final = None
+            rev = "1"*40
+            state = CLEAR
+            def read(self):
+                return self.rev, self.state
+            def tip(self):
+                return self.rev
+            def replace(self, expected, value):
+                if deny: raise Hold("fixture control unavailable")
+                assert self.rev == expected
+                self.state = value
+                self.rev = ("2" if value["state"] == "owned" else "3")*40
+                if value["state"] == "owned": self.ticket = self.rev
+                else: self.final = value["state"]
+                return self.rev
+        store = Store()
+        with tempfile.TemporaryDirectory() as temp, patch.object(live, "upload_ready") as upload:
+            env = dict(PATH=os.environ["PATH"], HOME=temp)
+            rc = run_collector(store, owner, ["Rscript","--vanilla",*command], env,
+                failed_exit=lambda sess, code: live.retain_failed_swe({},store,sess,code),
+                cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if upload.called:
+                name, _, raw = upload.call_args.args
+                self.assertEqual((name,upload.call_args.kwargs), (live.spend_name(owner),dict(days=35)))
+                self.assertEqual(upload.call_count,1)
+            else: raw = None
+        return rc,store,raw
+
+    def test_clearance_absent_scheduled_parent_and_queue_identity(self):
+        import hashlib
+        data = (ROOT / gate.WORKFLOW).read_bytes()
+        blob = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+        self.assertEqual(gate.QUEUED_WORKFLOWS[gate.SWE_ID], (gate.WORKFLOW,blob))
+        skipped = dict(conclusion="skipped",steps=[])
+        for overall in ("skipped","success"):
+            self.assertTrue(gate.skipped_acquisition(dict(conclusion=overall),skipped,skipped,standing=True))
+        self.assertFalse(gate.skipped_acquisition(dict(conclusion="cancelled"),skipped,skipped,standing=True))
+        self.assertFalse(gate.skipped_acquisition(dict(conclusion="success"),skipped,
+                                                   dict(conclusion="success",steps=[]),standing=True))
+
+    def test_ordinary_exit_retains_full_unmeasured_reservation(self):
+        from cdec_session import spend_totals, BODY_LIMIT
+        body = ('source("scripts/snow_pillow_daily_http.R"); '
+                'h <- snow_daily_http(function(...) quit(save="no",status=75)); '
+                'h$get("https://cdec.water.ca.gov/dynamicapp/req/JSONDataServlet?fixture",1)')
+        rc,store,raw = self.supervise(["-e", body])
+        self.assertEqual(rc,75)
+        r = json.loads(raw)
+        self.assertEqual(r["owner"],self.owner)
+        self.assertEqual(r["exit"],75)
+        self.assertEqual(r["ticket"],store.tip())
+        self.assertIsNone(r["disposition"])
+        self.assertFalse(r["control_refused"])
+        self.assertEqual(r["transfers"],[["CDEC",-1,0,"no_measurement","unknown",False]])
+        self.assertEqual(spend_totals(r["transfers"]), ({"NRCS":0,"CDEC":1},0,BODY_LIMIT))
+        self.assertEqual(store.state["state"],"owned")
+
+    def test_transport_exception_and_control_exchange_are_distinct(self):
+        body = ('source("scripts/snow_pillow_daily_http.R"); '
+                'h <- snow_daily_http(function(...) stop("private-fixture")); '
+                'h$get("https://cdec.water.ca.gov/dynamicapp/req/JSONDataServlet?fixture",1)')
+        rc,store,raw = self.supervise(["-e",body])
+        self.assertNotEqual(rc,0)
+        self.assertNotIn(b"private-fixture",raw)
+        self.assertEqual(json.loads(raw)["transfers"],[["CDEC",-1,0,"transport_error","unknown",False]])
+        self.assertEqual(store.state["state"],"owned")
+        rc,_,raw = self.supervise(["-e",body],deny=True)
+        self.assertNotEqual(rc,0)
+        self.assertTrue(json.loads(raw)["control_refused"])
+        self.assertEqual(json.loads(raw)["transfers"],[])
+
+    def test_swe_science_and_reservoir_success_still_release(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for scenario, feed in (("swe-data","swe"),("redirect-clean","reservoir")):
+                with self.subTest(scenario=scenario):
+                    rc, store, raw = self.supervise(
+                        ["tests/cdec_backoff/driver.R",scenario,str(Path(temp)/scenario)],feed)
+                    self.assertEqual(rc,0)
+                    self.assertIsNone(raw)
+                    self.assertEqual(store.final,"clear")
+
+    def failed_jobs(self):
+        run = dict(id=100, run_number=410, run_attempt=1, head_sha="a"*40, conclusion="failure")
+        prep = dict(id=90,conclusion="failure",steps=[dict(name=n,number=i+1,status="completed",
+            started_at="2026-12-04T10:00:00Z",completed_at="2026-12-04T10:01:00Z",conclusion=c)
+            for i,(n,c) in enumerate(zip(gate.CANDIDATE_STEPS,("failure","skipped","skipped")))])
+        pub = dict(conclusion="skipped",steps=[])
+        return run,prep,pub
+
+    def artifact(self, raw):
+        import hashlib
+        from cdec_live_jobs import spend_name
+        return dict(id=77,name=spend_name(self.owner),created_at="2026-12-04T10:00:05Z",
+            size_in_bytes=len(raw),digest="sha256:"+hashlib.sha256(raw).hexdigest(),expired=False,
+            workflow_run=dict(id=100,head_sha="a"*40,head_branch="main",
+                              repository_id=gate.REPO_ID,head_repository_id=gate.REPO_ID))
+
+    def verify(self, raw, *, changes=None, absent=False, pub=None):
+        run,prep,skipped = self.failed_jobs()
+        row = self.artifact(raw)
+        row.update(changes or {})
+        rows = [] if absent else [row]
+        gate.spent_failure(run,prep,pub or skipped,lambda path: dict(total_count=len(rows),artifacts=rows),
+                           download=lambda key:raw, now=500)
+
+    def measured_exit(self):
+        body = ('source("scripts/snow_pillow_daily_http.R"); '
+                'h <- snow_daily_http(function(...) list(status_code=200L,content=charToRaw("0"),'
+                'headers=charToRaw("HTTP/1.1 200 OK\\r\\n\\r\\n"))); '
+                'h$get("https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1/data?fixture",1);'
+                'quit(save="no",status=11)')
+        rc,_,raw = self.supervise(["-e",body])
+        self.assertEqual(rc,11)
+        return raw
+
+    def test_authentic_receipt_identity_completeness_and_backoff(self):
+        from cdec_backoff import Hold
+        raw = self.measured_exit()
+        self.verify(raw)
+        for row in (dict(expired=True),dict(name="wrong"),dict(digest="sha256:"+"0"*64),
+                    dict(created_at="2026-12-04T09:59:00Z")):
+            with self.subTest(row=row), self.assertRaises(ValueError):self.verify(raw,changes=row)
+        with self.assertRaises(ValueError): self.verify(raw,absent=True)
+        with self.assertRaises(ValueError): self.verify(raw,pub=dict(conclusion="success",steps=[]))
+        rec=json.loads(raw)
+        for fields in (dict(owner=dict(self.owner,attempt=2)),dict(owner=dict(self.owner,source="b"*40)),
+                       dict(owner=dict(self.owner,job=91)),dict(accounting_error=True),
+                       dict(transfers=[["CDEC",-1,0,"no_measurement","unknown",False]]),
+                       dict(transfers=[["NRCS",1,429,"ok",501,True]]),
+                       dict(transfers=[["NRCS",1,429,"ok","indefinite",True]]),
+                       dict(transfers=[["NRCS",1,429,"ok","none",True]])):
+            with self.subTest(fields=fields),self.assertRaises((ValueError,Hold)):
+                self.verify(gate.encode(dict(rec,**fields)))
+        self.verify(gate.encode(dict(rec,transfers=[["NRCS",1,429,"ok",499,True]])))
+
+    def test_cdec_429_failure_requires_expiry_and_durable_terminal(self):
+        from cdec_backoff import Hold, CLEAR
+        from cdec_live import export_terminal
+        from cdec_live_jobs import terminal_label, end_prefix, READY_DIGEST
+        with tempfile.TemporaryDirectory() as temp:
+            rc,store,raw = self.supervise(["tests/cdec_backoff/driver.R","swe-refuse",str(Path(temp)/"reads")])
+        self.assertNotEqual(rc,0)
+        state = export_terminal(store.state)
+        rec = json.loads(raw)
+        self.assertEqual((state["state"],rec["disposition"]),("hold","hold"))
+        self.assertEqual(rec["transfers"][0][:4],["CDEC",4,429,"ok"])
+        self.assertTrue(rec["transfers"][0][5])
+        ticket, child = rec["ticket"],store.tip()
+        run,prep,pub = self.failed_jobs()
+        artifact = self.artifact(raw)
+        label = terminal_label(gate.encode(dict(ticket=ticket,record=state)))
+        signal = dict(artifact,id=78,name=end_prefix(self.owner)+label.replace(" ","_"),
+                      size_in_bytes=6,digest="sha256:"+READY_DIGEST)
+        def get(path):
+            if path.startswith("actions/runs/100/artifacts?"):
+                return dict(total_count=2,artifacts=[artifact,signal])
+            if path.startswith("compare/"):
+                return dict(status="ahead",merge_base_commit=dict(sha=ticket),commits=[dict(sha=child)])
+            self.fail(path)
+        from unittest.mock import Mock
+        reader=Mock()
+        reader.read.return_value=(child,state)
+        reader.read_commit.side_effect=lambda rev: (
+            (dict(sha=child,parents=[dict(sha=ticket)]),state) if rev == child else
+            (dict(sha=ticket),dict(scope=CLEAR["scope"],state="owned",owner=self.owner)))
+        with patch.object(gate,"GitRecord",return_value=reader):
+            later=max(state["until"],rec["transfers"][0][4])+1
+            gate.spent_failure(run,prep,pub,get,download=lambda i:raw,now=later)
+            with self.assertRaises((ValueError,Hold)):
+                gate.spent_failure(run,prep,pub,get,download=lambda i:raw,now=state["observed"])
+            with patch.dict(signal,digest="sha256:"+"0"*64),self.assertRaises(Hold):
+                gate.spent_failure(run,prep,pub,get,download=lambda i:raw,now=later)
+
+    def test_spent_day_keeps_last_published_generation(self):
+        _,prep,pub=self.failed_jobs()
+        anchor_id=98
+        def event(i,ordinal,creation,**kw):
+            row=dict(id=i,run_number=ordinal,head_branch="main",head_sha="a"*40,run_attempt=1,
+                     status="completed",event="schedule",workflow_id=gate.SWE_ID,created_at=creation)
+            return dict(row,**kw)
+        anchor=event(anchor_id,409,"2026-11-29T20:00:00Z",conclusion="success")
+        failed=event(100,410,"2026-12-04T10:00:00Z",conclusion="failure")
+        published="c"*40
+        names=("Verify SWE term and predecessor before publication",
+               "Reconcile and publish Snow Pillow candidate onto current main",
+               "Read back the published generation","Retain the verified generation for successor admission")
+        def succeeded(names):
+            return dict(conclusion="success",steps=[dict(name=n,number=i+1,status="completed",
+                        conclusion="success") for i,n in enumerate(names)])
+        raw=self.measured_exit()
+        for stamp,expected in (("2026-12-04T11:00:00Z",True),("2026-12-05T11:00:00Z",False)):
+            current=event(112,411,stamp,status="in_progress")
+            def get(path):
+                if path.startswith("actions/workflows/"):
+                    return dict(total_count=3,workflow_runs=[current,failed,anchor])
+                if path == "actions/runs/100/artifacts?per_page=100":
+                    return dict(total_count=1,artifacts=[self.artifact(raw)])
+                self.fail(path)
+            with (
+                patch.dict(os.environ,SWE_CLEARANCE="fixture"),
+                patch.object(gate,"git",return_value=""),
+                patch.object(gate,"product_commit",return_value=published),
+                patch.object(gate,"completed_jobs",side_effect=[
+                    (prep,pub),(succeeded(gate.CANDIDATE_STEPS),succeeded(names))]),
+                patch.object(gate,"generation_label",return_value=published),
+                patch.object(gate,"artifact_bytes",return_value=raw)
+            ):
+                self.assertEqual(gate.standing_generation("a"*40,published,anchor_id,date(2026,12,1),
+                                 current,get,"start"),(published,expected))
+
+
 class NativeHTTP(unittest.TestCase):
     def test_curl_transport(self):
         seen = []

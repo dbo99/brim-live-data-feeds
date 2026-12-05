@@ -25,6 +25,9 @@ jobs:
           CDEC_WAIT_SECONDS: '3300'
           CDEC_RULESET_ID: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).ruleset_id }}
           CDEC_RULESET_VERSION: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).ruleset_updated_at }}
+          SWE410_RELEASE: ${{ fromJSON(vars.CDEC_LIVE_CONTROL || '{}').swe410_release }}
+          SWE410_PAUSED: ${{ vars.SWE_PROVIDER_CLEARANCE == '' }}
+          SWE410_APPLY: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).swe410_apply }}
           CDEC_ROOT: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).root }}
           CDEC_QA_WORKFLOW_ID: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_workflow }}
           CDEC_ACCEPTED_PROOF_RUN: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_run }}

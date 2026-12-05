@@ -2,18 +2,21 @@
 # owner identity belong to its trusted supervisor. Open pipes only at CDEC entry.
 cdec_control <- function() {
   tx <- rx <- NULL
-  blocked <- FALSE
+  blocked <- NULL
   started <- FALSE
   completed <- FALSE
-  refuse <- function() {
-    blocked <<- TRUE
-    stop("CDEC control unresolved or provider hold", call. = FALSE)
+  refuse <- function(reason = "CDEC control unresolved or provider hold") {
+    if (is.null(blocked)) {
+      blocked <<- reason
+      message(reason)
+    }
+    stop(blocked, call. = FALSE)
   }
-  check <- function() if (blocked) refuse()
+  check <- function() if (!is.null(blocked)) refuse()
   send <- function(request) {
     check()
     if (completed) refuse()
-    ok <- tryCatch({
+    reply <- tryCatch({
       if (is.null(tx)) {
         dir <- Sys.getenv("BRIM_CDEC_CONTROL_DIR")
         if (!nzchar(dir)) refuse()
@@ -24,9 +27,12 @@ cdec_control <- function() {
       if (nchar(line, type = "bytes") > 8191L) refuse()
       writeLines(line, tx)
       flush(tx)
-      identical(readLines(rx, n = 1L, warn = FALSE), "OK")
-    }, error = function(e) FALSE)
-    if (!ok) refuse()
+      readLines(rx, n = 1L, warn = FALSE)
+    }, error = function(e) character())
+    if (!identical(reply, "OK")) {
+      reason <- if (identical(reply, "HOLD")) "supervisor refused" else "acknowledgement missing"
+      refuse(paste("CDEC control", reason))
+    }
   }
   begin <- function(route, redirect_origin = NULL) {
     request <- list(op = "begin", route = route)
@@ -43,7 +49,8 @@ cdec_control <- function() {
       send(list(op = "no_connection"))
       return(invisible(NULL))
     }
-    fields <- tryCatch(cdec_http_fields(headers, status), error = function(e) refuse())
+    fields <- tryCatch(cdec_http_fields(headers, status), error = function(e)
+      refuse("CDEC transport response headers incomplete"))
     send(list(op = "response", status = as.integer(status),
               retry_after = I(unname(fields$retry_after))))
     invisible(fields)
@@ -53,7 +60,7 @@ cdec_control <- function() {
     if (started) send(list(op = "finish"))
     completed <<- TRUE
   }
-  list(begin = begin, observe = observe, check = check, refuse = refuse, finish = finish,
+  list(account = send, begin = begin, observe = observe, check = check, refuse = refuse, finish = finish,
        unissued = function() send(list(op = "no_connection")))
 }
 

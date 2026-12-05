@@ -145,19 +145,32 @@ def prepare_store(env, send_signal, save_terminal):
     return owner, store
 
 
-def upload_ready(name, env):
+def upload_ready(name, env, data=b"READY\n", days=1):
     # Invoke the same official uploader distribution as the workflow. Its
     # runtime artifact capability is confined to the read-only JS action parent.
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp, name)
-        path.write_bytes(b"READY\n")
+        path.write_bytes(data)
         action_env = {k: env[k] for k in ("PATH","HOME","RUNNER_TEMP","RUNNER_ENVIRONMENT",
                       "GITHUB_RUN_ID","GITHUB_RUN_ATTEMPT","GITHUB_REPOSITORY","GITHUB_WORKSPACE",
                       "ACTIONS_RUNTIME_TOKEN","ACTIONS_RESULTS_URL") if k in env}
         action_env.update({"INPUT_PATH":str(path), "INPUT_ARCHIVE":"false", "INPUT_OVERWRITE":"false",
                            "INPUT_INCLUDE-HIDDEN-FILES":"false",
-                           "INPUT_RETENTION-DAYS":"1", "INPUT_IF-NO-FILES-FOUND":"error"})
+                           "INPUT_RETENTION-DAYS":str(days), "INPUT_IF-NO-FILES-FOUND":"error"})
         subprocess.run([env["CDEC_NODE"],env["CDEC_UPLOADER"]],env=action_env,check=True,timeout=45)
+
+
+def spend_name(owner):
+    return f"swe-spent-{owner['run']}-{owner['attempt']}-{owner['job']}"
+
+
+def retain_failed_swe(env, store, session, rc):
+    # Credentials, identity, return status, reservation order and publication of
+    # this receipt belong to the supervisor. The receipt never releases a ticket.
+    record = dict(version=1, owner=session.owner, exit=rc, transfers=session.spend,
+                  control_refused=session.failed, accounting_error=session.accounting_error,
+                  ticket=store.ticket, disposition=getattr(store,"final",None))
+    upload_ready(spend_name(session.owner), env, encode(record), days=35)
 
 
 def build(env):
@@ -167,7 +180,7 @@ def build(env):
         ticket, record = receipt["ticket"], receipt["record"]
         label = terminal_label(raw)
         # Only this supervisor has the artifact capability. R has only direction-restricted FIFOs.
-        upload_ready(end_prefix(owner) + label.replace(" ", "_"), env)
+        upload_ready(end_prefix(owner) + label.replace(" ", "_"), env, days=35 if kind == "swe" else 1)
         end = time.monotonic() + 90
         while time.monotonic() < end:
             if terminal_committed(store.reader,ticket,owner,record):
@@ -214,7 +227,8 @@ def build(env):
             canary.flush()
             child_env["CDEC_CANARY_PATH"] = canary.name
             rc = run_collector(store, owner, [sys.executable,"-B",str(launcher),kind], child_env,
-                               pipe_group=os.getgid())
+                               pipe_group=os.getgid(), failed_exit=(lambda session, rc: retain_failed_swe(
+                                   env, store, session, rc)) if kind == "swe" else None)
     finally:
         print("::" + stop + "::", flush=True)
     if kind == "proof":
@@ -414,6 +428,10 @@ def recorded_outcome(api, env, owner, ticket):
                   or (j["status"] == "completed" and j["conclusion"] == "skipped") for j in rows),
               "Cannot attribute an artifact to a single job")
         evidence = phase_receipt(api,kind,owner,ticket,jobs[0])
+    if kind == "swe" and evidence and evidence[1] == "failure" and json.loads(evidence[0])["record"] == CLEAR:
+        phase = phase_receipt(api,kind,owner,ticket,jobs[0])
+        check(phase == (evidence[0],"phase_complete"), "Unconfirmed failed-build phase completion")
+        evidence = phase
     if kind == "proof":
         check(evidence is not None, "Missing approved proof terminal")
         rec = json.loads(evidence[0])["record"]
@@ -425,11 +443,71 @@ def recorded_outcome(api, env, owner, ticket):
     return evidence
 
 
-def available_evidence(store, rev, state, root, previous):
+SWE410_TICKET = "8d7756dc4c90d76e7f65a29e351dac263230953b"
+SWE410_OWNER = dict(feed="swe", run=47474611402, attempt=1, job=145530986982,
+                    source="e2fd6a165b830049c6c5d8edb641972726c47d02")
+SWE410_GRAPH = "151a6f8564de34cadc28765f1e3903e980528298a05f5c5960a1fba587682d95"
+
+
+def incident_graph(jobs):
+    data = [(j["id"], j["name"], j["conclusion"],
+             [(s["number"],s["name"],s["conclusion"]) for s in j["steps"]])
+            for j in sorted(jobs,key=lambda j:j["name"])]
+    return hashlib.sha256(json.dumps(data,separators=(",",":")).encode()).hexdigest()
+
+
+def incident_ticket(store):
+    commit, prior = store.read_commit(SWE410_TICKET)
+    check([p["sha"] for p in commit["parents"]] == ["2d9c99263f736da83a27041b625b329e2451228b"]
+          and prior == dict(state="owned",scope=CLEAR["scope"],owner=SWE410_OWNER),
+          "Wrong SWE410 owner or parent")
+
+
+def incident_release(store, child):
+    commit, state = store.read_commit(oid(child))
+    check(state == CLEAR and [p["sha"] for p in commit["parents"]] == [SWE410_TICKET],
+          "Wrong SWE410 disposition child")
+    incident_ticket(store)
+
+
+def reconcile_swe410(env, parent, api, store):
+    # Separate, expiring owner instruction to the existing trusted control job.
+    # Publishing source or a failed-spend receipt cannot trigger this transition.
+    action, source, number, expiry, ticket = env["SWE410_APPLY"].split("/")
+    run = api("GET", "actions/runs/" + parent["GITHUB_RUN_ID"] + "/attempts/1")
+    check(action == "release-unknown" and source == env["GITHUB_SHA"] == run["head_sha"]
+          and env.get("SWE410_PAUSED") == "true" and not env.get("SWE410_RELEASE")
+          and ticket == SWE410_TICKET
+          and parent["CDEC_WORKFLOW"] == "swe" and run["workflow_id"] == WORKFLOW_IDS["swe"]
+          and run["event"] == "schedule" and run["run_attempt"] == 1
+          and str(run["id"]) == parent["GITHUB_RUN_ID"] and str(run["run_number"]) == number
+          and utc(run["created_at"]) <= time.time() < int(expiry) <= utc(run["created_at"])+3600,
+          "Unbound or expired SWE410 decision")
+    old = api("GET","actions/runs/47474611402/attempts/1")
+    check(old["repository"]["id"] == old["head_repository"]["id"] == REPO_ID
+          and old["event"] == "schedule" and old["head_branch"] == "main" and old["path"] == PATHS["swe"]
+          and old["run_number"] == 410 and old["head_sha"] == SWE410_OWNER["source"] and old["id"] == SWE410_OWNER["run"]
+          and old["workflow_id"] == WORKFLOW_IDS["swe"] and old["run_attempt"] == 1
+          and old["status"] == "completed" and old["conclusion"] == "failure", "Wrong SWE410 run")
+    page = api("GET","actions/runs/47474611402/attempts/1/jobs?per_page=100")
+    check(page["total_count"] == len(page["jobs"]) == 2 and incident_graph(page["jobs"]) == SWE410_GRAPH
+          and all(j["run_id"] == old["id"] and j["run_attempt"] == 1 and j["head_sha"] == old["head_sha"]
+                  and j["status"] == "completed" for j in page["jobs"]), "Wrong SWE410 jobs")
+    incident_ticket(store)
+    check(store.tip() == ticket and time.time() < int(expiry), "Stale SWE410 decision")
+    child = store.replace(ticket,CLEAR)
+    incident_release(store,child)
+    print("SWE410 retrospective release " + child,flush=True)
+
+
+def available_evidence(store, rev, state, root, previous, incident_child=None):
     """An ordinary foreign forward commit cannot clear a hold or shorten its expiry."""
     commit, exact = store.read_commit(rev)
     check(public_state(exact) == state, "Changed permissive state")
-    if rev == oid(root):
+    if incident_child and rev == oid(incident_child):
+        incident_release(store, rev)
+        return
+    if root is not None and rev == oid(root):
         check(commit["parents"] == [] and state == CLEAR, "Unverified initial record")
         return
     parents = commit["parents"]
@@ -450,7 +528,7 @@ def authenticator(api, env):
     def authenticate(store, rev, state):
         verify_rules(api,int(env["CDEC_RULESET_ID"]),env["CDEC_RULESET_VERSION"])
         available_evidence(store, rev, state, env["CDEC_ROOT"],
-                           lambda owner,ticket: recorded_outcome(api,env,owner,ticket))
+                           lambda owner,ticket: recorded_outcome(api,env,owner,ticket), env.get("SWE410_RELEASE"))
     return authenticate
 
 
@@ -462,6 +540,9 @@ def control(env):
     check(0 < seconds <= 3300, "Invalid controller timeout")
     end = time.monotonic() + seconds
     api, store = writer_store(env)
+    if env.get("SWE410_APPLY") and kind == "swe":
+        reconcile_swe410(env, parent, api, store)
+        return
     ticket = owner = None
     run_identity = {}
     def poll(method,path):

@@ -4,7 +4,7 @@ source("scripts/snow_pillow_daily_http.R")
 # integration tests run both R transports with real supervisor acknowledgements.
 cdec_control <- function() {
   observed <- function(...) invisible(NULL)
-  list(begin = observed, observe = observed, check = observed, finish = observed)
+  list(account = observed, begin = observed, observe = observed, check = observed, finish = observed)
 }
 awdb <- "https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1/data?x=1"
 cdec <- "https://cdec.water.ca.gov/dynamicapp/req/JSONDataServlet?x=1"
