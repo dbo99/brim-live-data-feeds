@@ -13,7 +13,8 @@ import sys
 from cdec_backoff import CLEAR, validate_owner
 from cdec_live import REPO_ID, can_claim
 from cdec_live_jobs import (SWE410_GRAPH, SWE410_OWNER, available_evidence, incident_graph,
-                            incident_release, phase_receipt, recorded_outcome, spend_name, utc)
+                            incident_release, phase_receipt, recorded_outcome, spend_name, utc,
+                            PREVIOUS_SPEND_SOURCE, verify_reviewed_child)
 from cdec_record import GitRecord, encode, oid
 from cdec_session import spend_totals
 
@@ -74,11 +75,23 @@ def fetch_cutoff(created, standing):
     return day
 
 
+def standing_bindings(raw):
+    # A separate owner decision may resolve only unknown NRCS rows of this exact
+    # ledger. These custody bindings do not change the calendar/product authority.
+    base, *items = raw.split(";")
+    require(not items or base.startswith("standing/"), "Invalid historical decisions")
+    require(len(items) <= 32 and len(set(items)) == len(items)
+            and all(re.fullmatch(r"(?:nrcs|archive406)=[0-9a-f]{64}", i) for i in items),
+            "Invalid historical decisions")
+    return base, set(items)
+
+
 def slot(env, now, phase, created):
     retention = env.get("GITHUB_RETENTION_DAYS", "")
     require(re.fullmatch(r"[1-9][0-9]{0,3}", retention) and int(retention) >= 35,
             "Repository receipt retention below 35 days or unknown")
-    fields = env.get("SWE_CLEARANCE", "").split("/")
+    base, _ = standing_bindings(env.get("SWE_CLEARANCE", ""))
+    fields = base.split("/")
     standing = fields[0] == "standing"
     if standing:
         _, first, source, prior, anchor = fields
@@ -225,9 +238,30 @@ def skipped_acquisition(run, prep, pub, *, standing=False):
             and outcomes(prep, CANDIDATE_STEPS) == [(name, "skipped") for name in CANDIDATE_STEPS])
 
 
-def generation_label(run, get):
+def generation_label(run, get, *, custody=None):
     artifacts = complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
     receipts = [a for a in artifacts if a["name"].startswith(RECEIPT)]
+    if custody:
+        product, graph = custody
+        original = "64e0a2b90f70bad8c989d2e36ccaebd86415916f13e53cb4991fb805f90654bf"
+        expiry = "2026-12-08T03:38:55Z"
+        witness = dict(run=run["id"], source=run["head_sha"], product=product, graph=graph,
+                       artifact=15344723946, archive_sha256=original,
+                       blobs={p: git("rev-parse", product + ":" + p) for p in PRODUCT})
+        binding = hashlib.sha256(encode(witness)).hexdigest()
+        require(binding == "d9abd39ec5fe1b48f2d1c997980ec06446685b2212dcec7d8e1c4fb913d6e2a5"
+                and run["event"] == "schedule", "Wrong original SWE406 readback")
+        if receipts:
+            require(len(receipts) == 1 and receipts[0]["id"] == witness["artifact"]
+                    and receipts[0]["name"] == RECEIPT + product and receipts[0]["size_in_bytes"] == 191
+                    and receipts[0]["digest"] == "sha256:" + original and receipts[0]["expires_at"] == expiry
+                    and receipts[0]["workflow_run"] == dict(id=run["id"], repository_id=REPO_ID,
+                        head_repository_id=REPO_ID, head_branch="main", head_sha=run["head_sha"]),
+                    "Conflicting hosted SWE406 receipt")
+        if datetime.now(timezone.utc).timestamp() >= utc(expiry):
+            _, decisions = standing_bindings(os.environ["SWE_CLEARANCE"])
+            require("archive406=" + binding in decisions, "Original SWE406 receipt expired; custody rebind required")
+            return product
     require(len(receipts) == 1 and receipts[0]["expired"] is False, "Missing SWE publication readback receipt or receipt expired")
     return receipts[0]["name"][len(RECEIPT):]
 
@@ -304,7 +338,7 @@ def spent_failure(run, prep, pub, get, *, download=None, now=None):
     require(run["run_attempt"] == 1 and prep["conclusion"] == run["conclusion"] == "failure"
             and pub["conclusion"] == "skipped" and not pub["steps"]
             and outcomes(prep, CANDIDATE_STEPS) == list(zip(CANDIDATE_STEPS, ("failure","skipped","skipped"))),
-            "Unresolved SWE failed acquisition")
+            "Unresolved SWE failed acquisition spending")
     api = lambda method, path: get(path)
     store = GitRecord(api)
     now = int(datetime.now(timezone.utc).timestamp()) if now is None else now
@@ -343,15 +377,42 @@ def spent_failure(run, prep, pub, get, *, download=None, now=None):
     transfers = rec["transfers"]
     counts, _, _ = spend_totals(transfers)
     require(sum(counts.values()) > 0, "Unproved SWE acquisition spending")
-    for _, _, status, _, hold, _ in transfers:
-        require(status not in (401, 403) and (hold == "none" or (type(hold) is int and hold <= now)),
-                "Unresolved SWE provider directive")
+    _, decisions = standing_bindings(os.environ.get("SWE_CLEARANCE", ""))
+    spent_digest = hashlib.sha256(raw).hexdigest()
+    cdec_unknown = False
+    for provider, _, status, kind, hold, headers_complete in transfers:
+        if hold == "unknown" and not headers_complete and kind != "no_measurement" and status == 0:
+            if provider == "NRCS":
+                require("nrcs=" + spent_digest in decisions, "Unresolved SWE provider directive: NRCS")
+            else:
+                cdec_unknown = True
+        else:
+            require(status not in (401, 403) and not 300 <= status < 400 and (hold == "none" or (type(hold) is int and hold <= now)),
+                    "Unresolved SWE provider directive")
     ticket = rec["ticket"]
     if ticket is None:
         require(counts["CDEC"] == 0 and rec["disposition"] is None and not rec["control_refused"],
                 "Missing CDEC ownership evidence")
         return
     ticket = oid(ticket)
+    if rec["disposition"] is None:
+        # A failed child with no ordinary end marker needs its own authenticated
+        # accounting child and explicit subsequent controller resolution.
+        tip, current = store.read()
+        comparison = get(f"compare/{ticket}...{tip}?per_page=2")
+        commits = comparison["commits"]
+        require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == ticket
+                and len(commits) == 2, "Unresolved CDEC failure ticket")
+        blocked, child = (oid(c["sha"]) for c in commits)
+        first, restriction = store.read_commit(blocked)
+        require([p["sha"] for p in first["parents"]] == [ticket] and restriction == {
+            "scope": CLEAR["scope"], "state":"unresolved", "owner":owner, "ticket":ticket,
+            "spent_sha256":spent_digest}, "Unbound failed SWE accounting")
+        second, state = store.read_commit(child)
+        verify_reviewed_child(store, child, second, state, blocked, restriction)
+        reconciled_tip(store, tip, current, child, api, now)
+        return
+    require(not cdec_unknown, "Unresolved SWE provider directive: CDEC")
     phase = phase_receipt(api, "swe", owner, ticket, prep)
     require(phase is not None and phase[1] == "phase_complete", "Missing CDEC terminal signal")
     state = json.loads(phase[0])["record"]
@@ -383,7 +444,7 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
     expected = current["run_number"] - 1
     latest = created_at(current)
     day = latest.astimezone(PACIFIC).date()
-    digest = hashlib.sha256(os.environ["SWE_CLEARANCE"].encode()).hexdigest()
+    digest = hashlib.sha256(standing_bindings(os.environ["SWE_CLEARANCE"])[0].encode()).hexdigest()
     spent_days = set()
     for run in rows[1:]:
         stamp = created_at(run)
@@ -394,7 +455,7 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
         latest = stamp
         git("merge-base", "--is-ancestor", run["head_sha"], current["head_sha"])
         bootstrap_run = run["id"] == anchor_id
-        prior_closure = historical_gate = False
+        prior_closure = historical_gate = prior_recorder = False
         if bootstrap_run:
             require(stamp.astimezone(PACIFIC).date() < first and live_product == bootstrap,
                     "Wrong SWE bootstrap predecessor")
@@ -415,6 +476,9 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
                     prior_closure = not delta
                     historical_gate = (delta == gate_path and
                         git("rev-parse",run["head_sha"] + ":" + gate_path) == OLD_GATE)
+                    if not prior_closure and not historical_gate:
+                        prior_recorder = not git("diff","--name-only",PREVIOUS_SPEND_SOURCE,run["head_sha"],"--",*SOURCE)
+                        prior_closure = prior_recorder
                     require(prior_closure or historical_gate, "Unreviewed intervening SWE source")
         prep, pub = completed_jobs(run, get)
         for job in (prep, pub):
@@ -438,7 +502,7 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
         if not bootstrap_run and skipped_acquisition(run, prep, pub, standing=True):
             continue
         if not bootstrap_run and run["conclusion"] == "failure":
-            require(not prior_closure or run["id"] == SWE410_OWNER["run"], "Unreviewed failure supervisor")
+            require(not prior_closure or prior_recorder or run["id"] == SWE410_OWNER["run"], "Unreviewed failure supervisor")
             spent_failure(run, prep, pub, get)
             failed_day = stamp.astimezone(PACIFIC).date()
             require(failed_day not in spent_days, "Duplicate failed SWE spending")
@@ -454,7 +518,9 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
         require(outcomes(pub, publish) == [(name, "success") for name in publish],
                 "Incomplete SWE publication readback")
         label = live_product if bootstrap_run else live_product + "-" + digest
-        require(generation_label(run, get) == label, "Unbound SWE generation receipt")
+        proof = ((bootstrap, incident_graph([prep, pub])) if bootstrap_run and run["id"] == 46347446766 else None)
+        actual_label = generation_label(run, get, custody=proof) if proof else generation_label(run, get)
+        require(actual_label == label, "Unbound SWE generation receipt")
         # A no-op may retain the exact event predecessor and still consumed its day.
         previous = product_commit(run["head_sha"])
         if previous != live_product:
@@ -506,7 +572,7 @@ def main(phase):
         with open(env["GITHUB_OUTPUT"], "a") as out:
             label = commit
             if env.get("SWE_CLEARANCE", "").startswith("standing/"):
-                label += "-" + hashlib.sha256(env["SWE_CLEARANCE"].encode()).hexdigest()
+                label += "-" + hashlib.sha256(standing_bindings(env["SWE_CLEARANCE"])[0].encode()).hexdigest()
             print("generation=" + label, file=out)
         return
     run_id = int(env["GITHUB_RUN_ID"])

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import stat
@@ -171,8 +172,21 @@ def spend_name(owner):
 
 
 def retain_failed_swe(env, store, session, rc):
-    # Credentials, identity, return status, reservation order and publication of
-    # this receipt belong to the supervisor. The receipt never releases a ticket.
+    # A completed, observed CDEC phase may use its ordinary supervisor signal.
+    # An unfinished request, failed exchange or ambiguous ledger keeps the claim.
+    observed = [row for row in session.spend if row[0] == "CDEC"]
+    if (store.ticket and not session.closed and not session.failed and not session.accounting_error
+            and not getattr(store, "closed", False) and session.pending is None and observed
+            and all(row[4] == "none" and ((row[5] and row[2] >= 200 and not 300 <= row[2] < 400
+                    and row[2] not in (401, 403, 429)) or
+                    (not row[5] and row[2] == 0 and row[3] in ("curl_error_couldnt_connect",
+                     "curl_error_couldnt_resolve_host"))) for row in observed)):
+        try:
+            session.handle({"op": "finish"})
+        except Exception:
+            # The authenticated receipt must survive a failed terminal handshake.
+            # The absence of confirmed disposition keeps subsequent admission closed.
+            session.failed = True
     record = dict(version=1, owner=session.owner, exit=rc, transfers=session.spend,
                   control_refused=session.failed, accounting_error=session.accounting_error,
                   ticket=store.ticket, disposition=getattr(store,"final",None))
@@ -382,7 +396,7 @@ def source_identity(api, source, paths):
                 check(len(cache[current]) == len(tree["tree"]), "Ambiguous source path")
             item = cache[current][part]
             final = index == len(parts)-1
-            folder = not final or path == ".github/actions/cdec-controlled-build"
+            folder = not final or path in (".github/actions/cdec-controlled-build", ".github/actions/setup-r-hardened")
             check((item["type"],item["mode"]) == (("tree","040000") if folder else ("blob","100644")),
                   "Unexpected executable mode")
             current = oid(item["sha"])
@@ -534,6 +548,173 @@ def reconcile_swe410(env, event):
     print("SWE410 retrospective release " + child,flush=True)
 
 
+# A historical recorder is usable only after comparing its full execution closure.
+PREVIOUS_SPEND_SOURCE = "90711a0e178de26002e37d30661a79445ccee3f9"
+RECOVERY_WORKFLOW = ".github/workflows/cdec-live-control.yml"
+RECOVERY_ID = 437830969
+
+
+def failure_evidence(api, env, owner, ticket, download=None):
+    """Authenticate the original supervisor ledger before terminating a failed owner."""
+    from cdec_session import spend_totals
+    validate_owner(owner)
+    check(owner["feed"] == "swe" and owner["attempt"] == 1, "Wrong failure owner")
+    from snow_pillow_daily_gate import SOURCE
+    if owner["source"] != env["GITHUB_SHA"]:
+        closure = source_identity(api, owner["source"], SOURCE)
+        check(closure == source_identity(api, PREVIOUS_SPEND_SOURCE, SOURCE)
+              or closure == source_identity(api, env["GITHUB_SHA"], SOURCE), "Unreviewed failure supervisor")
+    base = f"actions/runs/{owner['run']}/attempts/1"
+    run = api("GET", base)
+    check(run["workflow_id"] == WORKFLOW_IDS["swe"] and run["path"] == PATHS["swe"]
+          and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
+          and run["id"] == owner["run"] and run["head_sha"] == owner["source"]
+          and run["head_branch"] == "main" and run["event"] == "schedule" and run["run_attempt"] == 1
+          and run["status"] == "completed" and run["conclusion"] == "failure", "Incomplete failed SWE attempt")
+    page = api("GET", base + "/jobs?per_page=100")
+    jobs = {j["name"]: j for j in page["jobs"]}
+    check(len(jobs) == len(page["jobs"]) == page["total_count"] == 2
+          and set(jobs) == {"prepare-candidate", "publish-to-main"}
+          and all(j["run_id"] == owner["run"] and j["run_attempt"] == 1 and j["status"] == "completed"
+                  and j["head_sha"] == owner["source"] and j["head_branch"] == "main" for j in jobs.values()),
+          "Incomplete failed SWE jobs")
+    prep, pub = jobs["prepare-candidate"], jobs["publish-to-main"]
+    check(prep["id"] == owner["job"] and prep["conclusion"] == "failure"
+          and pub["conclusion"] == "skipped" and pub["steps"] == [], "Unclosed failed SWE attempt")
+    steps = prep["steps"]
+    numbers = [s["number"] for s in steps]
+    build, = [s for s in steps if s["name"] == BUILD["swe"]]
+    before = ("Set up job", "Check out exact source event", "Refuse an expired or unbound slot before setup",
+              "Prefer Canonical Ubuntu APT mirror with Azure fallback", "Set up R", "Install Linux system libraries",
+              "Install R package dependencies", "Prepare isolated Snow Pillow build root",
+              "Check finite slot and shared provider activity", "Bind the isolated CDEC supervisor")
+    after = ("CDEC terminal ", "Validate and describe Snow Pillow candidate artifact",
+             "Upload validated Snow Pillow publication candidate")
+    cleanup = ("Post Bind the isolated CDEC supervisor", "Post Install R package dependencies",
+               "Post Check out exact source event", "Complete job")
+    expected = ([(n, "success") for n in before] + [(BUILD["swe"], "failure")] +
+                [(n, "skipped") for n in after] + [(n, "success") for n in cleanup])
+    check(numbers == sorted(set(numbers)) and all(s["status"] == "completed" for s in steps)
+          and [(s["name"], s["conclusion"]) for s in steps] == expected, "Unexpected failed SWE graph")
+    page = api("GET", f"actions/runs/{owner['run']}/artifacts?per_page=100")
+    rows = page["artifacts"]
+    check(len({a["id"] for a in rows}) == len(rows) == page["total_count"], "Incomplete failure inventory")
+    spent, = [a for a in rows if a["name"] == spend_name(owner)]
+    check(all(a == spent or a["name"].startswith(f"cdec-ready-{owner['run']}-1-{owner['job']}-") for a in rows)
+          and len(rows) <= 2, "Conflicting failure inventory")
+    binding = spent["workflow_run"]
+    check(binding["id"] == owner["run"] and binding["repository_id"] == binding["head_repository_id"] == REPO_ID
+          and binding["head_sha"] == owner["source"] and binding["head_branch"] == "main"
+          and spent["expired"] is False and 0 < spent["size_in_bytes"] <= 65536 and type(spent["id"]) is int
+          and utc(build["started_at"]) <= utc(spent["created_at"]) <= utc(build["completed_at"]),
+          "Unbound spent artifact")
+    if download is None:
+        # Same fixed-repository artifact operation as the read-only SWE history verifier.
+        raw = subprocess.check_output(["gh", "api", f"repos/{REPO}/actions/artifacts/{spent['id']}/zip"], timeout=20)
+    else:
+        raw = download(spent["id"])
+    digest = hashlib.sha256(raw).hexdigest()
+    check(len(raw) == spent["size_in_bytes"] and spent["digest"] == "sha256:" + digest, "Wrong spent bytes")
+    rec = json.loads(raw)
+    check(encode(rec) == raw and set(rec) == {"version","owner","exit","transfers","control_refused",
+          "accounting_error","ticket","disposition"} and type(rec["version"]) is int and rec["version"] == 1
+          and rec["owner"] == owner and type(rec["exit"]) is int and 0 < rec["exit"] < 128
+          and rec["ticket"] == oid(ticket) and rec["control_refused"] is False and rec["accounting_error"] is False
+          and rec["disposition"] is None, "Unverified failed ownership")
+    counts, _, _ = spend_totals(rec["transfers"])
+    check(counts["CDEC"] > 0 and all(row[3] != "no_measurement" for row in rec["transfers"]),
+          "Unreconciled acquisition spending")
+    for _, size, status, kind, hold, headers in rec["transfers"]:
+        if hold == "unknown":
+            check(not headers and status == 0 and size == -1 and kind != "ok", "Contradictory unknown response")
+        if hold == "none" and not headers:
+            check(status == 0 and size == -1 and kind in ("curl_error_couldnt_connect",
+                  "curl_error_couldnt_resolve_host"), "Unproved no-connection outcome")
+    state = dict(scope=CLEAR["scope"], state="unresolved", owner=owner, ticket=ticket, spent_sha256=digest)
+    return state, (spent["id"], incident_graph(list(jobs.values())), rec["transfers"])
+
+
+def verify_reviewed_child(store, rev, commit, state, parent, restriction):
+    """An ordinary forward Git write cannot mint the trusted controller's step attestation."""
+    check(state == CLEAR and [p["sha"] for p in commit["parents"]] == [parent], "Wrong disposition child")
+    match = re.fullmatch(r"Recover CDEC ([1-9][0-9]*) ([0-9a-f]{32})", commit["message"])
+    check(match is not None, "Missing controller identity")
+    api = store.api
+    base = f"actions/runs/{match[1]}/attempts/1"
+    run = api("GET", base)
+    check(str(run["id"]) == match[1] and run["workflow_id"] == RECOVERY_ID and run["path"] == RECOVERY_WORKFLOW
+          and run["event"] == "workflow_dispatch" and run["head_branch"] == "main" and run["run_attempt"] == 1
+          and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
+          and run["status"] == "completed" and run["conclusion"] == "success", "Unverified manual controller")
+    paths = SOURCE_PATHS + ("scripts/snow_pillow_daily_gate.py",)
+    check(source_identity(api, run["head_sha"], paths) ==
+          source_identity(api, os.environ["GITHUB_SHA"], paths), "Unknown recovery execution source")
+    page = api("GET", base + "/jobs?per_page=100")
+    check(page["total_count"] == len(page["jobs"]) == 1, "Ambiguous controller job")
+    job, = page["jobs"]
+    check(job["name"] == "control" and job["run_attempt"] == 1 and job["run_id"] == run["id"]
+          and job["head_sha"] == run["head_sha"] and job["status"] == "completed" and job["conclusion"] == "success"
+          and sum(s["name"] == "Verified CDEC recovery " + rev and s["status"] == "completed"
+                  and s["conclusion"] == "success" for s in job["steps"]) == 1, "Unattested disposition child")
+    blocked, _ = store.read_commit(parent)
+    check([p["sha"] for p in blocked["parents"]] == [oid(restriction["ticket"])], "Disconnected failure ticket")
+    _, owned = store.read_commit(restriction["ticket"])
+    check(owned == dict(state="owned", scope=CLEAR["scope"], owner=restriction["owner"]), "Wrong failure ticket")
+
+
+def recover_failed(env, event):
+    raw = env["SWE_RECOVERY"]
+    check(not env.get("SWE410_APPLY") and event["inputs"] == {"swe410_decision": raw}
+          and env["GITHUB_JOB"] == "control" and env["GITHUB_ACTIONS"] == "true"
+          and env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["CDEC_MODE"] == "production"
+          and env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REPOSITORY_ID"] == str(REPO_ID)
+          and env["GITHUB_RUN_ATTEMPT"] == "1" and env["GITHUB_REF"] == "refs/heads/main"
+          and env["GITHUB_WORKFLOW_REF"] == REPO + "/" + RECOVERY_WORKFLOW + "@refs/heads/main"
+          and event["repository"]["id"] == REPO_ID and env["SWE410_CLEARANCE_ABSENT"] == "true"
+          and env["SHARED_PROVIDER_HOLD"] == "false", "Unbound recovery dispatch")
+    action, source, actor, slot, expiry, expected, ticket, run, job, origin, artifact, digest, graph = raw.split("/")
+    check(action == "resolve-cdec" and oid(source) == env["GITHUB_WORKFLOW_SHA"] == env["GITHUB_SHA"]
+          and actor == str(event["sender"]["id"]) == env["GITHUB_ACTOR_ID"]
+          and re.fullmatch("[0-9]{1,10}", expiry), "Unbound recovery decision")
+    owner = dict(feed="swe", attempt=1, run=int(run), job=int(job), source=oid(origin))
+    def interlock(api):
+        check(time.time() < int(expiry) and api("GET","actions/workflows/288862661")["state"] == "disabled_manually"
+              and api("GET","actions/workflows/437830969")["state"] == "active", "Recovery revoked or expired")
+    api, store = writer_store(env, before_ref_update=interlock)
+    dispatch = api("GET", f"actions/runs/{env['GITHUB_RUN_ID']}/attempts/1")
+    check(dispatch["event"] == "workflow_dispatch" and dispatch["workflow_id"] == RECOVERY_ID
+          and dispatch["path"] == RECOVERY_WORKFLOW and str(dispatch["id"]) == env["GITHUB_RUN_ID"]
+          and dispatch["repository"]["id"] == dispatch["head_repository"]["id"] == REPO_ID
+          and dispatch["head_branch"] == "main" and dispatch["head_sha"] == source and dispatch["run_attempt"] == 1
+          and str(dispatch["run_number"]) == slot
+          and str(dispatch["actor"]["id"]) == str(dispatch["triggering_actor"]["id"]) == actor
+          and dispatch["status"] == "in_progress" and utc(dispatch["created_at"]) <= time.time()
+          < int(expiry) <= utc(dispatch["created_at"]) + 3600, "Invalid recovery window")
+    interlock(api)
+    check(store.tip() == oid(expected), "Stale recovery decision")
+    record, (aid, job_graph, rows) = failure_evidence(api, env, owner, oid(ticket))
+    check(record["spent_sha256"] == digest and aid == int(artifact) and job_graph == graph, "Wrong recovery evidence")
+    # This decision covers CDEC only. NRCS gates its own authenticated ledger rows.
+    for provider, _, status, _, backoff, _ in rows:
+        if provider == "CDEC":
+            check(status not in (401,403) and not 300 <= status < 400
+                  and (status != 429 or type(backoff) is int) and (backoff in ("unknown","none") or
+                  (type(backoff) is int and backoff <= time.time())), "Known CDEC restriction")
+    _, owned = store.read_commit(ticket)
+    check(owned == dict(scope=CLEAR["scope"], state="owned", owner=owner), "Wrong recovery owner")
+    if expected == ticket:
+        expected = store.replace(ticket, record)
+    commit, actual = store.read_commit(expected)
+    check(actual == record and [p["sha"] for p in commit["parents"]] == [ticket]
+          and store.tip() == expected, "Stale failure disposition")
+    store.prefix = "Recover CDEC " + env["GITHUB_RUN_ID"] + " "
+    child = store.replace(expected, CLEAR)
+    commit, actual = store.read_commit(child)
+    check(actual == CLEAR and [p["sha"] for p in commit["parents"]] == [expected], "Missing recovery child")
+    output("recovered", child)
+
+
+
 def available_evidence(store, rev, state, root, previous, incident_child=None):
     """An ordinary foreign forward commit cannot clear a hold or shorten its expiry."""
     commit, exact = store.read_commit(rev)
@@ -549,6 +730,9 @@ def available_evidence(store, rev, state, root, previous, incident_child=None):
     ticket = oid(parents[0]["sha"])
     owned, prior = store.read_commit(ticket)
     public_state(prior)
+    if prior["state"] == "unresolved":
+        verify_reviewed_child(store, rev, commit, state, ticket, prior)
+        return
     check(prior["state"] == "owned" and len(owned["parents"]) == 1, "Unauthenticated control release")
     evidence = previous(prior["owner"],ticket)
     check(evidence is not None, "Missing collector attestation")
@@ -569,7 +753,10 @@ def authenticator(api, env):
 def control(env):
     event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
     if env["GITHUB_EVENT_NAME"] == "workflow_dispatch":
-        reconcile_swe410(env, event)
+        if env.get("SWE_RECOVERY"):
+            recover_failed(env, event)
+        else:
+            reconcile_swe410(env, event)
         return
     parent = producer_context(env, event)
     kind, _, _ = event_context(parent)
@@ -613,6 +800,15 @@ def control(env):
                 if outcome is not None:
                     raw, result = outcome
                     finish_owned(store, owner, ticket, raw, result, int(time.time()))
+                    return
+                if kind == "swe" and job["status"] == "completed" and job["conclusion"] == "failure":
+                    if api("GET", f"actions/runs/{owner['run']}/attempts/1")["status"] != "completed":
+                        time.sleep(3)
+                        continue
+                    record, _ = failure_evidence(api, env, owner, ticket)
+                    check(store.read() == (ticket, dict(scope=CLEAR["scope"], state="owned", owner=owner)),
+                          "Stale failed owner")
+                    store.replace(ticket, record)
                     return
                 check(job["status"] != "completed", "Interrupted owner; durable reconciliation required")
         time.sleep(15)
