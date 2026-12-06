@@ -25,6 +25,11 @@ def public_state(value):
     if value.get("state") == "owned":
         check(set(value) == fields, "Unexpected owner fields")
         return value
+    if value["state"] == "unresolved":
+        check(set(value) == fields | {"ticket","spent_sha256"} and owner["feed"] == "swe"
+              and oid(value["ticket"]) and re.fullmatch("[0-9a-f]{64}", value["spent_sha256"]),
+              "Unbound failed SWE accounting")
+        return value
     fields.update(("route", "http_status", "observed", "until", "redirected"))
     check(set(value) == fields and value["state"] == "hold"
           and value["route"] in ROUTES[owner["feed"]]

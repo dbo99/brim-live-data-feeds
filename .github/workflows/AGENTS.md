@@ -59,8 +59,9 @@ Preserve or deliberately improve all of these:
 The trusted `control` job in `cdec-live-control.yml` may advance
 `refs/heads/ops/cdec-backoff` for separately authorized main-branch SWE and
 reservoir runs. It authenticates the source, owner, parent and receipt.
-For the SWE410 incident alone, the same job may accept an explicitly
-authorized main-branch manual dispatch to reconcile the original ticket while
+For an authenticated failed SWE acquisition, the same job may append its
+nonpermissive accounting receipt and accept an explicitly authorized main-branch
+manual dispatch to reconcile the exact ticket and CDEC restriction while
 the SWE workflow is disabled and its spending clearance is absent. The manual
 route ends after the protected child readback. Only that job writes control
 state. Both collectors have read-only repository access and their provider

@@ -73,7 +73,7 @@ class GitRecord:
         child = oid(commit["sha"])
         check(commit["tree"]["sha"] == tree and [p["sha"] for p in commit["parents"]] == [expected],
               "Control parent/tree mismatch")
-        if self.record_prepared is not None and record.get("state") in ("clear", "hold"):
+        if self.record_prepared is not None and record.get("state") in ("clear", "hold", "unresolved"):
             self.record_prepared({"parent": expected, "child": child,
                                   "record_sha256": hashlib.sha256(data).hexdigest()})
         try:
@@ -150,7 +150,7 @@ class LiveAPI:
             "PATCH": r"git/refs/heads/ops/cdec-backoff",
         }
         check(method == "GET" or self.writer, "Read-only collector")
-        swe_state_read = self.writer and method == "GET" and path == "actions/workflows/288862661"
+        swe_state_read = self.writer and method == "GET" and path in ("actions/workflows/288862661", "actions/workflows/437830969")
         check(swe_state_read or (method in allowed and re.fullmatch(allowed[method], path)),
               "Invalid control API operation")
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "brim-cdec-control",
