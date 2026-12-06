@@ -766,6 +766,13 @@ class StandingTests(unittest.TestCase):
         with self.assertRaisesRegex(g.Refused,"SOURCE_CHANGED"): self.admit()
 
     def test_rolling_published_bytes_duplicate_and_next_day(self):
+        # Once a new-digest generation exists, its history is sufficient even
+        # when the original control artifact and manual anchor have aged out.
+        self.policy["prior_standing"] = dict(generation=self.base, reviewed_source=self.source, policy_sha256="c"*64,
+            accounted_504=dict(run_id=80, job_id=90, source=self.source, day="2026-12-01",
+                               artifact_id=100, artifact_digest="sha256:"+"d"*64))
+        self.raw = json.dumps(self.policy)
+        self.digest = hashlib.sha256(self.raw.encode()).hexdigest()
         run=self.current
         run.update(status="completed",conclusion="success")
         self.jobs[run["id"]]=self.make_jobs(run)
@@ -804,6 +811,32 @@ class StandingTests(unittest.TestCase):
             step["conclusion"]="skipped"
         self.history.remove(failed)
         with self.assertRaisesRegex(g.Refused,"SUCCESSION"): self.admit()
+
+    def test_accounted_failure_charges_only_its_day(self):
+        failed = self.run_row(2, "2026-12-04", "schedule", self.base)
+        failed["conclusion"] = "failure"
+        jobs = self.make_jobs(failed)
+        jobs[0]["conclusion"] = "failure"
+        outcomes = ["success"]*9 + ["failure","skipped","skipped","success","skipped"] + ["success"]*3
+        for step, outcome in zip(jobs[0]["steps"], outcomes):
+            step["conclusion"] = outcome
+        jobs[2].update(steps=[], conclusion="skipped")
+        self.jobs[failed["id"]] = jobs
+        self.control = dict(id=991, name=f"scan-control-{failed['id']}-1", expired=False,
+                            size_in_bytes=500, digest="sha256:"+"b"*64,
+                            workflow_run=dict(id=failed["id"], head_sha=self.base, repository_id=g.REPOSITORY_ID,
+                                              head_repository_id=g.REPOSITORY_ID))
+        self.current = self.run_row(3, "2026-12-05", "schedule", self.base, active=True)
+        self.history = [self.anchor, failed, self.current]
+        self.assertEqual(self.admit()["status"], "ADMITTED")
+        with patch.dict(self.current, created_at="2026-12-04T23:00:00Z"), self.assertRaisesRegex(g.Refused, "DAY_SPENT"):
+            self.admit()
+        with patch.dict(jobs[0]["steps"][12], conclusion="failure"), self.assertRaisesRegex(g.Refused, "SPEND_OR_UNKNOWN"):
+            self.admit()
+        with patch.dict(self.control, expired=True), self.assertRaisesRegex(g.Refused, "MISSING_PRESPEND_CONTROL"):
+            self.admit()
+        with self.assertRaisesRegex(g.Refused, "PROVIDER_HOLD"):
+            self.admit(SCAN_PROVIDER_HOLD="true")
 
     def test_shared_queue_requires_exact_peer_and_excludes_running_preparation(self):
         workflow=398301342

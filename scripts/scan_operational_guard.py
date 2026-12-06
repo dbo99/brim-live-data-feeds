@@ -556,18 +556,38 @@ def terminal_jobs(run):
     return jobs["prepare-candidate"], jobs["publish-to-main"]
 
 
-def verify_unspent(root, run, reviewed, bootstrap_source):
+def verify_standing_history(root, run, reviewed, bootstrap_source, transition):
+    """Return the charged Pacific day only for an authenticated, fully accounted failure."""
     require(run["event"] == "schedule" and re.fullmatch("[0-9a-f]{40}", run["head_sha"]), "UNKNOWN_PRIOR_RUN")
     ancestor(root, run["head_sha"], "HEAD")
     current_code = closure_matches(root, run["head_sha"], reviewed)
-    require(current_code or closure_matches(root, run["head_sha"], bootstrap_source), "UNKNOWN_PRIOR_CODE")
+    prior_code = False
+    if transition and not current_code and closure_matches(root, run["head_sha"], transition["reviewed_source"]):
+        ancestor(root, transition["reviewed_source"], run["head_sha"])
+        prior_code = True
+    require(current_code or prior_code or closure_matches(root, run["head_sha"], bootstrap_source), "UNKNOWN_PRIOR_CODE")
     prepare, publish = terminal_jobs(run)
     results = steps_for(prepare, PREP_STEPS)
-    require(publish["conclusion"] == "skipped" and publish["steps"] == []
-            and results[8:12] == ["skipped"] * 4 and results[13] == "skipped"
+    require(publish["conclusion"] == "skipped" and publish["steps"] == [], "PRIOR_SPEND_OR_UNKNOWN")
+    if results[8:10] == ["success", "failure"]:
+        require(run["conclusion"] == prepare["conclusion"] == "failure" and
+                results == ["success"]*9 + ["failure","skipped","skipped",results[12],"skipped"] + ["success"]*3,
+                "PRIOR_SPEND_OR_UNKNOWN")
+        artifact = original_control(run)
+        day = operating_day(run)
+        if prior_code:
+            # The old recorder failed even for a fully accounted response. Only
+            # the exact original archive reviewed for this rebind can attest it.
+            require(results[12] == "failure" and transition["accounted_504"] == {
+                "run_id":run["id"], "job_id":prepare["id"], "source":run["head_sha"], "day":day.isoformat(),
+                "artifact_id":artifact["id"], "artifact_digest":artifact["digest"]}, "UNBOUND_SPENT_RECEIPT")
+        else:
+            require(current_code and results[12] == "success", "PRIOR_SPEND_OR_UNKNOWN")
+        return day
+    require(results[8:12] == ["skipped"] * 4 and results[13] == "skipped"
             and results[14:] == ["success"] * 3, "PRIOR_SPEND_OR_UNKNOWN")
     if run["conclusion"] == "success":
-        require(current_code and prepare["conclusion"] == "success" and results[:3] == ["success"] * 3
+        require((current_code or prior_code) and prepare["conclusion"] == "success" and results[:3] == ["success"] * 3
                 and results[3:14] == ["skipped"] * 11, "UNKNOWN_DUPLICATE_OUTCOME")
         return
     prefix = results[:8]
@@ -578,6 +598,10 @@ def verify_unspent(root, run, reviewed, bootstrap_source):
             "PRIOR_SPEND_OR_UNKNOWN")
     # The reviewed graph skipped reservation itself. Require its matching original
     # control artifact receipt as well; an ambiguous reserve step is never excused.
+    original_control(run)
+
+
+def original_control(run):
     artifacts = complete_history(github(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
     require(len(artifacts) == 1, "MISSING_PRESPEND_CONTROL")
     artifact = artifacts[0]
@@ -586,6 +610,7 @@ def verify_unspent(root, run, reviewed, bootstrap_source):
             and artifact["size_in_bytes"] > 0 and re.fullmatch("sha256:[0-9a-f]{64}", artifact["digest"])
             and bound["id"] == run["id"] and bound["head_sha"] == run["head_sha"]
             and bound["repository_id"] == bound["head_repository_id"] == REPOSITORY_ID, "MISSING_PRESPEND_CONTROL")
+    return artifact
 
 
 def bundle_digest(entries):
@@ -599,6 +624,12 @@ def bundle_digest(entries):
 def generation_anchor(root, revision, policy, digest, history):
     from scan_soil_moisture_publisher import ALLOWLIST, SUMMARY_PATH, TRACE_SUMMARY_PATH
     commit = latest_generation(root, revision)
+    transition = policy.get("prior_standing", {})
+    reviewed = policy["reviewed_source"]
+    if commit == transition.get("generation"):
+        reviewed = transition["reviewed_source"]
+        digest = transition["policy_sha256"]
+        ancestor(root, reviewed, policy["reviewed_source"])
     baseline = policy["predecessor_commit"]
     ancestor(root, baseline, commit)
     parents = git_text(root, "show", "-s", "--format=%P", commit).split()
@@ -624,7 +655,7 @@ def generation_anchor(root, revision, policy, digest, history):
         require(run["event"] == "workflow_dispatch" and run["head_sha"] == policy["predecessor_source"],
                 "WRONG_BOOTSTRAP_RUN")
     else:
-        require(run["event"] == "schedule" and closure_matches(root, run["head_sha"], policy["reviewed_source"]),
+        require(run["event"] == "schedule" and closure_matches(root, run["head_sha"], reviewed),
                 "WRONG_SUCCESSOR_SOURCE")
     ancestor(root, run["head_sha"], parents[0])
     prepare, publish = terminal_jobs(run)
@@ -652,6 +683,16 @@ def recent_rows(page):
 def standing_slot(policy, env, now, current, history, root):
     fields = {"approved", "schema", "kind", "code_sha256", "budgets", "acquire_only", "first_day",
               "reviewed_source", "predecessor_commit", "predecessor_source", "predecessor_run_id", "runtime_signature"}
+    transition = policy.get("prior_standing")
+    if "prior_standing" in policy:
+        fields.add("prior_standing")
+        require(isinstance(transition, dict) and set(transition) == {
+            "generation", "reviewed_source", "policy_sha256", "accounted_504"}
+            and all(isinstance(transition[k], str) and re.fullmatch("[0-9a-f]{40}", transition[k])
+                    for k in ("generation", "reviewed_source"))
+            and isinstance(transition["policy_sha256"], str) and re.fullmatch("[0-9a-f]{64}", transition["policy_sha256"])
+            and isinstance(transition["accounted_504"], dict) and set(transition["accounted_504"]) == {
+                "run_id", "job_id", "source", "day", "artifact_id", "artifact_digest"}, "INVALID_STANDING_TRANSITION")
     require(set(policy) == fields and policy["kind"] == "standing" and policy["acquire_only"] is False
             and env.get("SCAN_ACQUIRE_ONLY") == "false" and env.get("SCAN_SCHEDULE") in TRIGGERS
             and env["GITHUB_EVENT_NAME"] == "schedule" and current["head_repository"]["id"] == REPOSITORY_ID
@@ -680,8 +721,14 @@ def standing_slot(policy, env, now, current, history, root):
             and len(following) == current["run_number"] - anchor["run_number"]
             and all(r["run_number"] == anchor["run_number"] + i for i, r in enumerate(following, 1)),
             "INCOMPLETE_OR_SUPERSEDED_SUCCESSION")
+    prior_term = transition if transition and commit == transition["generation"] else None
+    spent_days = set()
     for prior in following[:-1]:
-        verify_unspent(root, prior, policy["reviewed_source"], policy["predecessor_source"])
+        spent = verify_standing_history(root, prior, policy["reviewed_source"], policy["predecessor_source"], prior_term)
+        if spent is not None:
+            require(delivered < supported_cutoff(spent) and spent < day and spent not in spent_days,
+                    "BUDGET_DAY_SPENT")
+            spent_days.add(spent)
     require(delivered <= cutoff, "PUBLICATION_AHEAD_OF_SLOT")
     receipt = dict(status="ALREADY_DELIVERED" if delivered == cutoff else "ADMITTED", kind="standing",
                    predecessor_commit=commit, policy_sha256=digest, source_cutoff_date=cutoff.isoformat(),
