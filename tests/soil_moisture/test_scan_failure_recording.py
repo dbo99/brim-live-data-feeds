@@ -176,6 +176,51 @@ class ProvisioningFailureTests(unittest.TestCase):
 
 
 class FailureTests(unittest.TestCase):
+    def test_complete_standing_endpoint_504_account(self):
+        with mock.patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
+            self.check_standing_endpoint_504_account()
+
+    def check_standing_endpoint_504_account(self):
+        from scan_operational_guard import BUDGETS, request_plan
+        source, cutoff = 'a'*40, '2026-12-04'
+        raw = json.dumps({'runtime_signature':'f'*64})
+        env = dict(GITHUB_EVENT_NAME='schedule', GITHUB_SHA=source, GITHUB_RUN_ID='123',
+                   GITHUB_RUN_ATTEMPT='1', SCAN_SOURCE_CUTOFF_DATE=cutoff, SCAN_DAILY_PILOT_JSON=raw)
+        approval = dict(kind='standing', status='ADMITTED', provider_invoked_by_guard=False, budgets=BUDGETS, run_attempt='1', run_id='123',
+                        source_sha=source, source_cutoff_date=cutoff, policy_sha256=hashlib.sha256(raw.encode()).hexdigest())
+        reservation = dict(state='UNKNOWN_RESERVED_BEFORE_LAUNCH', run_id=123, attempt=1,
+                           source_cutoff_date=cutoff, request_plan=request_plan(ROOT, cutoff),
+                           maximum_requests=87, maximum_decoded_bytes=182452224)
+        item = dict(request_key='GET', attempt=1, method='GET', state='COMPLETE', status=504, body_bytes=15,
+                    body_allowance_reserved=BUDGETS['SCAN_HTTP_RESPONSE_BYTES'], timeout_seconds=20)
+        account = dict(requests=1, fatal=None, body_bytes=15, receipts=[item])
+        runtime = dict(status='BUILDER_EXCEPTION', source_sha=source, run_id='123', run_attempt='1', phase='BUILDER', builder_state='EXCEPTION',
+                       exception_class='SIMPLE_ERROR', account_predicate=False, account_refusal='REQUEST_COUNT_TYPE',
+                       account=account)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, env):
+            root = pathlib.Path(tmp)
+            control = root/'scan-control'
+            control.mkdir()
+            for name, value in [('approval-initial', approval), ('approval-pre-acquisition',
+                                dict(approval, runtime_signature='f'*64)), ('campaign-reservation', reservation)]:
+                (control/(name+'.json')).write_text(json.dumps(value))
+            bounded = root/'scan-acquisition-bounded'
+            bounded.mkdir()
+            (bounded/'bounded.json').write_text(json.dumps(dict(returncode=1, reason=None, remaining_owned_processes=[])))
+            (control/'runtime-account.json').write_text(json.dumps(runtime))
+            self.assertEqual(runner.finalize(root, 'failure', 'skipped', 'skipped'), 0)
+            report = json.loads((control/'failure-summary.json').read_text())
+            self.assertEqual(report['outcome'], 'ACCOUNTED_ENDPOINT_504')
+            self.assertEqual(report['build_step'], 'failure')
+            for record, update in [(runtime, {'source_sha':'b'*40}), (account, {'fatal':'scan_provider_refusal'}),
+                                   (account, {'receipts':[]}), (account, {'requests':2}), (item, {'method':'POST'}),
+                                   (item, {'state':'STARTED'}), (item, {'status':429}), (item, {'timeout_seconds':21}),
+                                   (item, {'body_bytes':16}), (account, {'body_bytes':2097153})]:
+                with self.subTest(update=update), mock.patch.dict(record, update):
+                    self.assertFalse(runner.accounted_endpoint_timeout(root, runtime))
+            (control/'campaign-reservation.json').write_text(json.dumps(dict(reservation, run_id=321)))
+            self.assertFalse(runner.accounted_endpoint_timeout(root, runtime))
+
     def child(self,root,name,code,**limits):
         return runner.bounded([sys.executable,'-c',code],root/name,[root],limits.pop('seconds',5),**limits)
     def receipt(self,root,status='BUILT_ACCOUNT_COMPLETE',**values):

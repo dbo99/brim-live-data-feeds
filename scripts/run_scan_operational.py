@@ -32,6 +32,63 @@ def bounded_state(root,name):
     if type(code) is not int:return 'MISSING'
     return 'SUCCESS' if code==0 else 'CHILD_FAILURE'
 
+def accounted_endpoint_timeout(root, runtime):
+    """One complete endpoint 504, with a bound reservation and no provider directive."""
+    import hashlib
+    from scan_operational_guard import BUDGETS, request_plan
+
+    control = root / 'scan-control'
+    initial = diagnostic_json(control / 'approval-initial.json')
+    approval = diagnostic_json(control / 'approval-pre-acquisition.json')
+    reservation = diagnostic_json(control / 'campaign-reservation.json')
+    supervised = diagnostic_json(root / 'scan-acquisition-bounded/bounded.json') or {}
+    if (not all((initial, approval, reservation)) or 'reason' not in supervised or supervised['reason'] is not None
+            or supervised.get('remaining_owned_processes') != [] or type(supervised.get('returncode')) is not int
+            or supervised['returncode'] <= 0):
+        return False
+    cutoff = os.environ.get('SCAN_SOURCE_CUTOFF_DATE')
+    run = os.environ.get('GITHUB_RUN_ID', '')
+    source = os.environ.get('GITHUB_SHA')
+    policy = os.environ.get('SCAN_DAILY_PILOT_JSON', '')
+    if (not run.isdecimal() or not source or not cutoff or not policy
+            or os.environ.get('GITHUB_EVENT_NAME') != 'schedule' or os.environ.get('GITHUB_RUN_ATTEMPT') != '1'):
+        return False
+    signature = approval.get('runtime_signature')
+    if (not signature or signature != json.loads(policy).get('runtime_signature')
+            or approval != dict(initial, runtime_signature=signature)
+            or initial.get('kind') != 'standing' or initial.get('status') != 'ADMITTED'
+            or initial.get('policy_sha256') != hashlib.sha256(policy.encode()).hexdigest()
+            or initial.get('provider_invoked_by_guard') is not False
+            or initial.get('budgets') != BUDGETS or initial.get('source_cutoff_date') != cutoff
+            or any(initial.get(k) != v or runtime.get(k) != v for k, v in
+                   (('source_sha', source), ('run_id', run), ('run_attempt', '1')))):
+        return False
+    expected = dict(state='UNKNOWN_RESERVED_BEFORE_LAUNCH', run_id=int(run), attempt=1,
+                    source_cutoff_date=cutoff, request_plan=request_plan(pathlib.Path(__file__).resolve().parents[1], cutoff),
+                    maximum_requests=BUDGETS['SCAN_HTTP_MAX_REQUESTS'],
+                    maximum_decoded_bytes=BUDGETS['SCAN_HTTP_TOTAL_BYTES'] + 1)
+    if reservation != expected or type(reservation.get('attempt')) is not int:
+        return False
+    account = runtime.get('account')
+    if (runtime.get('status') != 'BUILDER_EXCEPTION' or runtime.get('phase') != 'BUILDER' or runtime.get('builder_state') != 'EXCEPTION'
+            or runtime.get('exception_class') != 'SIMPLE_ERROR' or runtime.get('account_predicate') is not False
+            or runtime.get('account_refusal') != 'REQUEST_COUNT_TYPE' or not isinstance(account, dict)
+            or set(account) != {'requests', 'body_bytes', 'fatal', 'receipts'} or account['fatal'] is not None
+            or type(account['requests']) is not int or account['requests'] != 1):
+        return False
+    size, receipts = account['body_bytes'], account['receipts']
+    if (type(size) is not int or not 0 <= size <= BUDGETS['SCAN_HTTP_RESPONSE_BYTES']
+            or not isinstance(receipts, list) or len(receipts) != 1 or not isinstance(receipts[0], dict)):
+        return False
+    item = receipts[0]
+    timeout = item.get('timeout_seconds')
+    return (type(timeout) in (int, float) and 0 < timeout <= BUDGETS['SCAN_FETCH_TIMEOUT_SEC']
+            and type(item.get('body_bytes')) is int and type(item.get('attempt')) is int
+            and item == dict(request_key='GET', attempt=1, method='GET', state='COMPLETE', status=504,
+                             body_bytes=size, body_allowance_reserved=BUDGETS['SCAN_HTTP_RESPONSE_BYTES'],
+                             timeout_seconds=timeout))
+
+
 def finalize(root,build,validation,metadata):
     """Independent always-step. Raw child logs are never opened or uploaded."""
     states={'success','failure','cancelled','skipped'}
@@ -57,6 +114,10 @@ def finalize(root,build,validation,metadata):
     elif bounded_state(root,'scan-metadata-bounded') in {'MISSING','SUPERVISOR_FAILURE'}:outcome='SUPERVISOR_FAILURE'
     elif metadata!='success' or bounded_state(root,'scan-metadata-bounded')!='SUCCESS':outcome='RUNTIME_RECEIPT_FAILURE'
     else:outcome='VALIDATED_CANDIDATE'
+    if (outcome == 'BUILDER_EXCEPTION' and validation == metadata == 'skipped'
+            and accounted_endpoint_timeout(root, runtime)):
+        # The builder already failed. Only the accounting step succeeds.
+        outcome = 'ACCOUNTED_ENDPOINT_504'
     record=dict(schema='scan-safe-failure-1',outcome=outcome,runtime_status=status,
                 phase=phase,exception_class=error,account_refusal=refusal,build_step=build,
                 validation_step=validation,metadata_step=metadata,
@@ -65,7 +126,7 @@ def finalize(root,build,validation,metadata):
     with (control/'failure-summary.json').open('x') as f:
         json.dump(record,f,sort_keys=True);f.write('\n');f.flush();os.fsync(f.fileno())
     print('SCAN diagnostic '+outcome)
-    return 0 if outcome=='VALIDATED_CANDIDATE' else 1
+    return 0 if outcome in {'VALIDATED_CANDIDATE', 'ACCOUNTED_ENDPOINT_504'} else 1
 
 def audit_candidate(root,account):
     from scan_operational_guard import request_plan
