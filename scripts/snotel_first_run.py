@@ -139,10 +139,11 @@ def slot(policy, env, clock):
         fields = (fields - {'first_run'}) | {'daily_release_utc'}
     if standing:
         fields.remove('slots')
-        if 'prior_gate_source' in policy:
-            fields.add('prior_gate_source')
-            require(isinstance(policy['prior_gate_source'], str)
-                    and re.fullmatch('[0-9a-f]{40}', policy['prior_gate_source']), 'Prior scheduled gate source')
+        for field in ('prior_gate_source', 'prior_qualification_source'):
+            if field in policy:
+                fields.add(field)
+                require(isinstance(policy[field], str) and re.fullmatch('[0-9a-f]{40}', policy[field]),
+                        'Prior scheduled source')
         if 'reviewed_zero_spend' in policy:
             fields.add('reviewed_zero_spend')
             receipt = policy['reviewed_zero_spend']
@@ -371,11 +372,15 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
                 reviewed = receipt['source_sha']
             # A source rebind can preserve an earlier, fully authenticated gate refusal.
             # Only the exact provider-free failure graph may use the former closure.
-            previous = policy.get('prior_gate_source')
+            previous = None
+            for failure, field in ((3, 'prior_qualification_source'), (4, 'prior_gate_source')):
+                outcomes = ['success'] * failure + ['failure'] + ['skipped'] * (6 - failure) + ['success'] * 2
+                if graph(prep, prep_names, outcomes):
+                    previous = policy.get(field)
+                    break
             if (previous and not rolling and not pre_queue and workflow == active_workflow
                     and utc(run['created_at']) >= utc(policy['first_start_utc'])
                     and run['conclusion'] == prep['conclusion'] == 'failure'
-                    and graph(prep, prep_names, ['success']*4 + ['failure','skipped','skipped','success','success'])
                     and reader.git(['merge-base',source,reviewed]).decode().strip() != reviewed):
                 reader.git(['merge-base','--is-ancestor',previous,reviewed])
                 reader.git(['merge-base','--is-ancestor',previous,source])
