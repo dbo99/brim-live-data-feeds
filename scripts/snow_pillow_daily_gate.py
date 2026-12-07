@@ -14,7 +14,7 @@ from cdec_backoff import CLEAR, validate_owner
 from cdec_live import REPO_ID, can_claim
 from cdec_live_jobs import (SWE410_GRAPH, SWE410_OWNER, available_evidence, incident_graph,
                             incident_release, phase_receipt, recorded_outcome, spend_name, utc,
-                            PREVIOUS_SPEND_SOURCE, PR102_SOURCE, verify_reviewed_child)
+                            PREVIOUS_SPEND_SOURCE, PR102_SOURCE, PR104_SOURCE, verify_reviewed_child)
 from cdec_record import GitRecord, encode, oid
 from cdec_session import spend_totals
 
@@ -40,25 +40,31 @@ BUILD = "Build isolated Snow Pillow candidate"
 RECEIPT = "snow-pillow-generation-"
 
 
-# Only these reviewed workflow blobs put all provider work under the same
-# unconditional preparation lock. Older or independently modified peers block.
+# Bind queue enrollment to reviewed release trees and authenticated main events.
 QUEUED_WORKFLOWS = {
-    398301342: (".github/workflows/build-snotel-sms-current-wy.yml",
-                "a62b80a24ef61f2090d2f44ece0f6fcf774f0972"),
-    288862661: (".github/workflows/build-snow-pillow-latest.yml",
-                "585bc29aee64f5e3ff660779f4b576d845345285"),
+    287560809: ".github/workflows/build-scan-soil-moisture-latest.yml",
+    398301342: ".github/workflows/build-snotel-sms-current-wy.yml",
+    SWE_ID: WORKFLOW,
 }
 
 
-def queued_under_lock(run, revision):
-    binding = QUEUED_WORKFLOWS.get(run["workflow_id"])
-    if (binding is None or run["event"] not in ("schedule", "workflow_dispatch")
+def peer_queue_source(text):
+    # A step display name cannot change its job's provider lock.
+    label = r"(?m)^      - name: (?:[A-Za-z][^\r\n]*|\$\{\{ [^\r\n]+ \}\})$"
+    return re.sub(label, "      - name:", text)
+
+
+def queued_under_lock(run, reviewed):
+    path = QUEUED_WORKFLOWS.get(run["workflow_id"])
+    if (not reviewed or path is None or run["event"] not in ("schedule", "workflow_dispatch")
             or run["head_branch"] != "main" or run["run_attempt"] != 1
-            or (run.get("repository") or {}).get("id") != 1247282299
-            or (run.get("head_repository") or {}).get("id") != 1247282299
-            or run["path"] != binding[0] or not re.fullmatch("[0-9a-f]{40}", run["head_sha"])):
+            or (run.get("repository") or {}).get("id") != REPO_ID
+            or (run.get("head_repository") or {}).get("id") != REPO_ID
+            or run["path"] != path or not re.fullmatch("[0-9a-f]{40}", run["head_sha"])):
         return False
-    return revision(run["head_sha"] + ":" + binding[0]) == binding[1]
+    observed = peer_queue_source(git("show", run["head_sha"] + ":" + path))
+    return any(observed == peer_queue_source(git("show", release + ":" + path))
+               for release in (reviewed, PR104_SOURCE))
 
 
 def require(condition, reason):
@@ -87,6 +93,10 @@ def standing_bindings(raw):
     return base, set(items)
 
 
+def settled_term(base):
+    return base.startswith("standing/") and base.rsplit("/", 1)[-1].startswith("after-")
+
+
 def slot(env, now, phase, created):
     retention = env.get("GITHUB_RETENTION_DAYS", "")
     require(re.fullmatch(r"[1-9][0-9]{0,3}", retention) and int(retention) >= 35,
@@ -96,7 +106,12 @@ def slot(env, now, phase, created):
     standing = fields[0] == "standing"
     if standing:
         _, first, source, prior, anchor = fields
-        event, last = "schedule", None
+        if settled_term(base):
+            anchor = anchor.removeprefix("after-")
+            event = env["GITHUB_EVENT_NAME"]
+        else:
+            event = "schedule"
+        last = None
     else:
         event, first, last, source, prior, anchor = fields
     crons = {"20 22 * * *", "47 23 * * *"} if standing else {"20 22 * * *"}
@@ -114,7 +129,7 @@ def slot(env, now, phase, created):
     last = day if standing else date.fromisoformat(last)
     require(first <= day <= last and (standing or (last-first).days < 28)
             and first.year + (first.month >= 10) == last.year + (last.month >= 10)
-            and (event == "schedule" or first == last), "Outside finite SWE term")
+            and (standing or event == "schedule" or first == last), "Outside finite SWE term")
     release = datetime.combine(day + timedelta(days=1), time.min, PACIFIC)
     target = datetime.combine(day, time(22, 20), timezone.utc)
     require(created <= now, "SWE event creation in the future")
@@ -160,9 +175,6 @@ def controlled_reservoir(run, source):
 
 
 def nonconflict(run_id, get, source=None):
-    def revision(spec):
-        return git("rev-parse", "--verify", spec)
-
     seen = set()
     states = ("queued", "in_progress", "requested", "waiting", "pending")
     for workflow, status in product(sorted(SHARED), states):
@@ -173,20 +185,37 @@ def nonconflict(run_id, get, source=None):
             seen.add(run["id"])
             if run["id"] == run_id or controlled_reservoir(run, source):
                 continue
-            if status != "in_progress" and queued_under_lock(run, revision):
+            if status != "in_progress" and queued_under_lock(run, source):
                 continue
             # Unknown workflow versions need positive job-level release evidence.
             peer_jobs = jobs(run, get)
             prep = [j for j in peer_jobs if j["name"] == "prepare-candidate"]
             if (len(prep) == 1 and prep[0]["status"] in ("pending", "waiting", "queued")
-                    and all(j["name"] in ("prepare-candidate", "publish-to-main") for j in peer_jobs)
-                    and queued_under_lock(run, revision)):
+                    and all(j["name"] in ("prepare-candidate", "publish-to-main") or
+                            (workflow == 287560809 and j["name"] == "refuse-private-acquisition"
+                             and j["status"] == "completed" and j["conclusion"] == "skipped"
+                             and not j["steps"]) for j in peer_jobs)
+                    and queued_under_lock(run, source)):
                 continue
             require(len(prep) == 1 and prep[0]["status"] == "completed"
                     and prep[0]["conclusion"] in {"success", "skipped"}
                     and all(j["status"] == "completed" or j["name"] == "publish-to-main"
                             for j in peer_jobs),
                     "Competing or unknown provider preparation")
+
+
+def waiting_for_swe_lock(run, get, source):
+    if run["workflow_id"] != SWE_ID or not queued_under_lock(run, source):
+        return False
+    pending = {"queued", "pending", "waiting", "requested"}
+    if run["status"] in pending:
+        return True
+    if run["status"] != "in_progress":
+        return False
+    peers = jobs(run, get)
+    return (sum(job["name"] == "prepare-candidate" for job in peers) == 1
+            and all(job["name"] in ("prepare-candidate", "publish-to-main")
+                    and job["status"] in pending for job in peers))
 
 
 def git(*args):
@@ -430,36 +459,59 @@ def spent_failure(run, prep, pub, get, *, download=None, now=None):
     reconciled_tip(store, tip, current, commit["sha"], api, now)
 
 
-def standing_generation(source, bootstrap, anchor_id, first, current, get, phase):
+def standing_generation(source, bootstrap, anchor_id, first, current, get, phase, *, release_head=None):
     """Reconcile backwards to the most recent delivery authenticated by this authority."""
     page = get(f"actions/workflows/{SWE_ID}/runs?per_page=100")
     rows = sorted(page["workflow_runs"], key=lambda r: r["run_number"], reverse=True)
+    base, bindings = standing_bindings(os.environ["SWE_CLEARANCE"])
+    settled = settled_term(base)
     require(rows and len({r["id"] for r in rows}) == len(rows) == min(100, page["total_count"])
-            and (phase == "publish" or rows[0]["id"] == current["id"]), "Incomplete or superseded standing opportunity")
+            and len({r["run_number"] for r in rows}) == len(rows), "Incomplete standing inventory")
+    if rows[0]["id"] != current["id"] and phase != "publish":
+        newer = [r for r in rows if r["run_number"] > current["run_number"]]
+        require(settled and release_head is None and newer and all(
+            waiting_for_swe_lock(r, get, source) for r in newer), "Incomplete or superseded standing opportunity")
     rows = [row for row in rows if row["run_number"] <= current["run_number"]]
     require(rows and rows[0]["id"] == current["id"], "Missing current standing run")
     for key in ("run_number", "head_sha", "head_branch", "run_attempt", "status", "event", "workflow_id", "created_at"):
         require(rows[0][key] == current[key], "Inconsistent current SWE run")
-    live_product = product_commit(current["head_sha"])
+    # A release review includes the latest terminal event and any publication
+    # it made after its event checkout. Production phases examine prior events.
+    head = release_head or current["head_sha"]
+    live_product = product_commit(head)
     git("merge-base", "--is-ancestor", bootstrap, live_product)
-    expected = current["run_number"] - 1
+    history = rows if release_head else rows[1:]
+    expected = current["run_number"] if release_head else current["run_number"] - 1
     latest = created_at(current)
     day = latest.astimezone(PACIFIC).date()
-    base, bindings = standing_bindings(os.environ["SWE_CLEARANCE"])
     digest = hashlib.sha256(base.encode()).hexdigest()
     anchor_policy = next((i.split("=")[1] for i in bindings if i.startswith("anchor_policy=")), None)
     spent_days = set()
-    for run in rows[1:]:
+    for run in history:
         stamp = created_at(run)
         require(run["run_number"] == expected and stamp <= latest and run["workflow_id"] == SWE_ID
                 and run["head_branch"] == "main" and run["run_attempt"] == 1
                 and run["status"] == "completed", "Unreconciled standing history")
         expected -= 1
         latest = stamp
-        git("merge-base", "--is-ancestor", run["head_sha"], current["head_sha"])
+        git("merge-base", "--is-ancestor", run["head_sha"], head)
         bootstrap_run = run["id"] == anchor_id
+        if settled:
+            require(run["event"] in ("schedule", "workflow_dispatch") and run["path"] == WORKFLOW
+                    and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID,
+                    "Untrusted SWE history")
+            if bootstrap_run:
+                require(stamp.astimezone(PACIFIC).date() < first and live_product == bootstrap
+                        and product_commit(bootstrap) == bootstrap
+                        and run["conclusion"] in ("success", "failure", "skipped"),
+                        "Wrong settled SWE checkpoint")
+                return live_product, day in spent_days
         prior_closure = historical_gate = prior_recorder = pr102_history = False
-        if bootstrap_run:
+        if settled:
+            # Only events after the release settlement need interpretation.
+            require(not git("diff", "--name-only", source, run["head_sha"], "--", *SOURCE),
+                    "Unreviewed post-checkpoint SWE execution")
+        elif bootstrap_run:
             require(stamp.astimezone(PACIFIC).date() < first and live_product == bootstrap,
                     "Wrong SWE bootstrap predecessor")
             git("diff", "--quiet", bootstrap, run["head_sha"], "--", *SOURCE)
@@ -506,10 +558,12 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
                     "Unproved pre-acquisition refusal under previous SWE gate")
             continue
         if not bootstrap_run and skipped_acquisition(run, prep, pub, standing=True):
-            if pr102_history:
+            if pr102_history or settled:
                 artifacts = complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
                 require(not artifacts, "Conflicting evidence for previous unspent SWE run")
             continue
+        if settled:
+            require(stamp.astimezone(PACIFIC).date() >= first, "Pre-term SWE spending")
         if not bootstrap_run and run["conclusion"] == "failure":
             require(not prior_closure or prior_recorder or pr102_history or run["id"] == SWE410_OWNER["run"], "Unreviewed failure supervisor")
             spent_failure(run, prep, pub, get)
@@ -521,20 +575,23 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
         require(run["conclusion"] == prep["conclusion"] == pub["conclusion"] == "success"
                 and outcomes(prep, CANDIDATE_STEPS) == [(name, "success") for name in CANDIDATE_STEPS],
                 "Unreconciled SWE spending")
+        retention_step = ("Retain SWE generation " + live_product + "-" + digest if settled else
+                          "Retain the verified generation for successor admission")
         publish = ("Verify SWE term and predecessor before publication",
                    "Reconcile and publish Snow Pillow candidate onto current main",
-                   "Read back the published generation", "Retain the verified generation for successor admission")
+                   "Read back the published generation", retention_step)
         require(outcomes(pub, publish) == [(name, "success") for name in publish],
                 "Incomplete SWE publication readback")
-        label = live_product if bootstrap_run else live_product + "-" + digest
-        proof = ((bootstrap, incident_graph([prep, pub])) if bootstrap_run and run["id"] == 46347446766 else None)
-        if bootstrap_run and anchor_policy:
-            # A reviewed standing-to-standing source release may name the exact
-            # prior authority that produced this already pinned run and generation.
-            require(proof is None and run["event"] == "schedule", "Wrong standing predecessor")
-            label = live_product + "-" + anchor_policy
-        actual_label = generation_label(run, get, custody=proof) if proof else generation_label(run, get)
-        require(actual_label == label, "Unbound SWE generation receipt")
+        if not settled:
+            label = live_product if bootstrap_run else live_product + "-" + digest
+            proof = ((bootstrap, incident_graph([prep, pub])) if bootstrap_run and run["id"] == 46347446766 else None)
+            if bootstrap_run and anchor_policy:
+                # A reviewed standing-to-standing source release may name the exact
+                # prior authority that produced this already pinned run and generation.
+                require(proof is None and run["event"] == "schedule", "Wrong standing predecessor")
+                label = live_product + "-" + anchor_policy
+            actual_label = generation_label(run, get, custody=proof) if proof else generation_label(run, get)
+            require(actual_label == label, "Unbound SWE generation receipt")
         # A no-op may retain the exact event predecessor and still consumed its day.
         previous = product_commit(run["head_sha"])
         if previous != live_product:
@@ -574,6 +631,54 @@ def check_enabled(get):
     require(get(f"actions/workflows/{SWE_ID}")["state"] == "active", "SWE authority revoked")
 
 
+def review_checkpoint(get):
+    """Propose a boundary from the installed authority and authenticated terminal state."""
+    live = oid(get("git/ref/heads/main")["object"]["sha"])
+    policy = get("actions/variables/SWE_PROVIDER_CLEARANCE")["value"]
+    base, _ = standing_bindings(policy)
+    kind, first, source, bootstrap, anchor = base.split("/")
+    require(kind == "standing", "No standing SWE authority to settle")
+    git("merge-base", "--is-ancestor", oid(source), live)
+    git("diff", "--quiet", source, live, "--", *SOURCE)
+    latest_path = f"actions/workflows/{SWE_ID}/runs?per_page=1"
+    latest, = get(latest_path)["workflow_runs"]
+    require(latest["status"] == "completed" and latest["run_attempt"] == 1
+            and latest["path"] == WORKFLOW and latest["workflow_id"] == SWE_ID
+            and latest["repository"]["id"] == latest["head_repository"]["id"] == REPO_ID
+            and latest["head_branch"] == "main" and latest["event"] in ("schedule", "workflow_dispatch"),
+            "SWE transition still active")
+    config = json.loads(get("actions/variables/CDEC_LIVE_CONTROL")["value"])
+    require(get("actions/variables/SCAN_PROVIDER_HOLD")["value"] == "false"
+            and not config.get("swe_recovery") and not config.get("swe410_apply"),
+            "Provider restriction or controller recovery active")
+    # The CLI is an isolated read-only process. Bind the outgoing verifier to
+    # the incumbent source and decisions, regardless of the proposed release.
+    os.environ.update(SWE_CLEARANCE=policy, GITHUB_SHA=live,
+                      SWE410_RELEASE=config.get("swe410_release", ""),
+                      CDEC_QA_WORKFLOW_ID=str(config["accepted_proof_workflow"]),
+                      CDEC_ACCEPTED_PROOF_RUN=str(config["accepted_proof_run"]),
+                      CDEC_ACCEPTED_PROOF_SOURCE=config["accepted_proof_source"])
+    api = lambda method, path: get(path)
+    store = GitRecord(api)
+    tip, state = store.read()
+    can_claim(state, int(datetime.now(timezone.utc).timestamp()))
+    available_evidence(store, tip, state, config["root"],
+                       lambda owner, ticket: recorded_outcome(api, os.environ, owner, ticket),
+                       config.get("swe410_release"))
+    generation, spent = standing_generation(source, oid(bootstrap), int(anchor.removeprefix("after-")),
+                                            date.fromisoformat(first), latest, get, "settle", release_head=live)
+    require(get("git/ref/heads/main")["object"]["sha"] == live and store.tip() == tip
+            and get("actions/variables/SWE_PROVIDER_CLEARANCE")["value"] == policy
+            and json.loads(get("actions/variables/CDEC_LIVE_CONTROL")["value"]) == config
+            and get("actions/variables/SCAN_PROVIDER_HOLD")["value"] == "false"
+            and get(latest_path)["workflow_runs"] == [latest],
+            "SWE release boundary moved")
+    return dict(through_run=latest["id"], through_number=latest["run_number"], last_good=generation,
+                budget_day_spent=None if settled_term(base) and latest["id"] == int(anchor[6:]) else spent,
+                protected_tip=tip, incumbent_source=source,
+                earliest_first_day=str(created_at(latest).astimezone(PACIFIC).date() + timedelta(days=1)))
+
+
 def main(phase):
     env = os.environ
     head = env["GITHUB_SHA"]
@@ -587,6 +692,8 @@ def main(phase):
             label = commit
             if env.get("SWE_CLEARANCE", "").startswith("standing/"):
                 label += "-" + hashlib.sha256(standing_bindings(env["SWE_CLEARANCE"])[0].encode()).hexdigest()
+            if settled_term(standing_bindings(env.get("SWE_CLEARANCE", ""))[0]):
+                print("receipt_step=Retain SWE generation " + label, file=out)
             print("generation=" + label, file=out)
         return
     run_id = int(env["GITHUB_RUN_ID"])
@@ -622,6 +729,11 @@ def main(phase):
         return
     if phase == "acquire":
         nonconflict(run_id, github, source)
+        if settled_term(standing_bindings(env["SWE_CLEARANCE"])[0]):
+            # Refuse a known blocked combined acquisition before its first NRCS GET.
+            # The controller still authenticates and atomically claims the actual CDEC transfer.
+            _, state = GitRecord(lambda method, path: github(path)).read()
+            can_claim(state, int(datetime.now(timezone.utc).timestamp()))
         with open(env["GITHUB_ENV"], "a") as out:
             print(f"SNOW_PILLOW_FETCH_END_DATE={cutoff}", file=out)
     if phase == "publish":
@@ -637,4 +749,7 @@ def main(phase):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if sys.argv[1:] == ["review-checkpoint"]:
+        print(json.dumps(review_checkpoint(github), indent=2))
+    else:
+        main(sys.argv[1])

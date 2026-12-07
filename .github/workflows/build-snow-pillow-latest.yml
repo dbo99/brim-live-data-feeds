@@ -265,7 +265,7 @@ jobs:
         id: readback
         run: python3 -B scripts/snow_pillow_daily_gate.py receipt
 
-      - name: Retain the verified generation for successor admission
+      - name: ${{ steps.readback.outputs.receipt_step || 'Retain the verified generation for successor admission' }}
         uses: actions/upload-artifact@v7
         with:
           name: snow-pillow-generation-${{ steps.readback.outputs.generation }}
