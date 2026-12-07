@@ -358,11 +358,13 @@ if (identical(Sys.getenv("SNOW_PILLOW_BOUNDED_HTTP"), "true")) {
   daily_http <- snow_daily_http()
 }
 
-pt_fetch_text <- function(url, label, attempts = PT_FETCH_ATTEMPTS, timeout_sec = PT_FETCH_TIMEOUT_SEC) {
+pt_fetch_text <- function(url, label, attempts = PT_FETCH_ATTEMPTS, timeout_sec = PT_FETCH_TIMEOUT_SEC,
+                          defer_gateway = FALSE) {
 
   label <- pt_chr(label)
   if (is.na(label)) label <- "provider request"
 
+  gateway_only <- defer_gateway && !is.null(daily_http)
   for (attempt in seq_len(attempts)) {
 
     resp <- tryCatch({
@@ -378,6 +380,9 @@ pt_fetch_text <- function(url, label, attempts = PT_FETCH_ATTEMPTS, timeout_sec 
     }, error = function(e) e)
     if (!is.null(daily_http)) daily_http$check()
     if (inherits(resp, "snow_provider_cap")) stop(resp)
+    if (gateway_only) {
+      gateway_only <- !inherits(resp, "error") && isTRUE(resp$verified_gateway)
+    }
 
     if (!inherits(resp, "error")) {
       status <- as.integer(resp$status_code)
@@ -403,13 +408,18 @@ pt_fetch_text <- function(url, label, attempts = PT_FETCH_ATTEMPTS, timeout_sec 
     if (attempt < attempts) Sys.sleep(pmin(10, attempt * 2))
   }
 
+  if (gateway_only) {
+    error <- simpleError(paste(label, "exhausted its attempts on gateway responses"))
+    class(error) <- c("snow_awdb_gateway", class(error))
+    stop(error)
+  }
   message(label, " exhausted ", attempts, " bounded request attempt(s).")
   NULL
 }
 
-pt_json_from_url <- function(url, label, attempts = PT_FETCH_ATTEMPTS) {
+pt_json_from_url <- function(url, label, attempts = PT_FETCH_ATTEMPTS, defer_gateway = FALSE) {
 
-  txt <- pt_fetch_text(url, label = label, attempts = attempts)
+  txt <- pt_fetch_text(url, label = label, attempts = attempts, defer_gateway = defer_gateway)
 
   if (is.null(txt) || !nzchar(txt)) {
     return(NULL)
@@ -606,7 +616,7 @@ fetch_awdb_element <- function(station_triplets,
 
   message("AWDB ", element_code, " chunks: ", length(chunks), " (", length(station_triplets), " stations)")
 
-  fetch_one_awdb_chunk <- function(trips, chunk_label) {
+  fetch_one_awdb_chunk <- function(trips, chunk_label, attempts = PT_FETCH_ATTEMPTS, defer_gateway = FALSE) {
 
     Sys.sleep(pause_sec)
 
@@ -619,7 +629,8 @@ fetch_awdb_element <- function(station_triplets,
 
     resp <- pt_json_from_url(
       awdb_url,
-      label = paste0("AWDB ", element_code, " ", chunk_label, " (", length(trips), " station(s))")
+      label = paste0("AWDB ", element_code, " ", chunk_label, " (", length(trips), " station(s))"),
+      attempts = attempts, defer_gateway = defer_gateway
     )
 
     if (is.null(resp) || !is.data.frame(resp) || nrow(resp) == 0) {
@@ -629,9 +640,21 @@ fetch_awdb_element <- function(station_triplets,
     parse_awdb_data_response(resp, element_code = element_code)
   }
 
+  deferred <- list()
   out <- purrr::imap(chunks, function(trips, idx) {
 
-    chunk_rows <- fetch_one_awdb_chunk(trips, paste0("chunk ", idx, "/", length(chunks)))
+    chunk_rows <- tryCatch(
+      fetch_one_awdb_chunk(trips, paste0("chunk ", idx, "/", length(chunks)),
+                           defer_gateway = length(trips) > 1L),
+      snow_awdb_gateway = function(e) NULL
+    )
+    if (is.null(chunk_rows)) {
+      # Gateway responses say nothing about individual stations. Finish
+      # the other roster chunks first, then use one fallback GET for this group.
+      message("AWDB ", element_code, " deferring gateway-failed chunk ", idx)
+      deferred[[as.character(idx)]] <<- trips
+      return(empty_out)
+    }
 
     ## If a multi-station chunk fails or parses empty, retry station-by-station.
     ## This is slower but much safer for GitHub Actions and avoids publishing a
@@ -651,6 +674,15 @@ fetch_awdb_element <- function(station_triplets,
 
     chunk_rows
   })
+
+  for (idx in names(deferred)) {
+    recovered <- fetch_one_awdb_chunk(deferred[[idx]], paste("deferred chunk", idx), attempts = 1L)
+    if (!nrow(recovered)) {
+      stop("AWDB ", element_code, " deferred chunk ", idx,
+           " remains unavailable", call. = FALSE)
+    }
+    out[[idx]] <- recovered
+  }
 
   dplyr::bind_rows(out)
 }

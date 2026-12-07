@@ -319,12 +319,13 @@ class GenerationChain(unittest.TestCase):
         start = date(2026,11,27)
         current = dict(self.current,head_sha=reviewed)
         skipped = dict(self.prior, head_sha=reviewed, conclusion="skipped")
+        label = bootstrap
         def get(path):
             if path.endswith("/runs?per_page=100"):
                 return dict(total_count=3,workflow_runs=[current,skipped,self.anchor_run])
             row = self.anchor_run if "/31/" in path else skipped
             if "/artifacts?" in path:
-                return dict(total_count=1,artifacts=[dict(id=81,name=gate.RECEIPT+bootstrap,expired=False)])
+                return dict(total_count=1,artifacts=[dict(id=81,name=gate.RECEIPT+label,expired=False)])
             names = [gate.CANDIDATE_STEPS,("Verify SWE term and predecessor before publication",
                      "Reconcile and publish Snow Pillow candidate onto current main","Read back the published generation",
                      "Retain the verified generation for successor admission")]
@@ -339,6 +340,21 @@ class GenerationChain(unittest.TestCase):
                 with patch.dict(skipped,head_sha=old_source):
                     self.assertEqual(gate.standing_generation(reviewed,bootstrap,31,start,current,get,"start"),
                                      (bootstrap,False))
+
+        # A standing predecessor has a digest-qualified receipt from its own policy.
+        prior_digest = "a"*64
+        label = bootstrap + "-" + prior_digest
+        base = f"standing/2026-11-27/{reviewed}/{bootstrap}/31"
+        for suffix, accepted in (("", False), (";anchor_policy=" + "b"*64, False),
+                                 (";anchor_policy=" + prior_digest, True),
+                                 (";anchor_policy=" + prior_digest + ";anchor_policy=" + "b"*64, False)):
+            with self.subTest(suffix=suffix), patch.dict(os.environ, SWE_CLEARANCE=base+suffix):
+                if accepted:
+                    self.assertEqual(gate.standing_generation(reviewed,bootstrap,31,start,current,get,"start"),
+                                     (bootstrap,False))
+                else:
+                    with self.assertRaises(ValueError):
+                        gate.standing_generation(reviewed,bootstrap,31,start,current,get,"start")
 
     def test_standing_workflow_provider_free_duplicate_and_revocation(self):
         workflow = (ROOT/gate.WORKFLOW).read_text()

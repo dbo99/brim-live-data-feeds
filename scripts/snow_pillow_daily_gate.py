@@ -81,8 +81,9 @@ def standing_bindings(raw):
     base, *items = raw.split(";")
     require(not items or base.startswith("standing/"), "Invalid historical decisions")
     require(len(items) <= 32 and len(set(items)) == len(items)
-            and all(re.fullmatch(r"(?:nrcs|archive406)=[0-9a-f]{64}", i) for i in items),
+            and all(re.fullmatch(r"(?:nrcs|archive406|anchor_policy)=[0-9a-f]{64}", i) for i in items),
             "Invalid historical decisions")
+    require(sum(i.startswith("anchor_policy=") for i in items) <= 1, "Ambiguous predecessor policy")
     return base, set(items)
 
 
@@ -444,7 +445,9 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
     expected = current["run_number"] - 1
     latest = created_at(current)
     day = latest.astimezone(PACIFIC).date()
-    digest = hashlib.sha256(standing_bindings(os.environ["SWE_CLEARANCE"])[0].encode()).hexdigest()
+    base, bindings = standing_bindings(os.environ["SWE_CLEARANCE"])
+    digest = hashlib.sha256(base.encode()).hexdigest()
+    anchor_policy = next((i.split("=")[1] for i in bindings if i.startswith("anchor_policy=")), None)
     spent_days = set()
     for run in rows[1:]:
         stamp = created_at(run)
@@ -519,6 +522,11 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
                 "Incomplete SWE publication readback")
         label = live_product if bootstrap_run else live_product + "-" + digest
         proof = ((bootstrap, incident_graph([prep, pub])) if bootstrap_run and run["id"] == 46347446766 else None)
+        if bootstrap_run and anchor_policy:
+            # A reviewed standing-to-standing source release may name the exact
+            # prior authority that produced this already pinned run and generation.
+            require(proof is None and run["event"] == "schedule", "Wrong standing predecessor")
+            label = live_product + "-" + anchor_policy
         actual_label = generation_label(run, get, custody=proof) if proof else generation_label(run, get)
         require(actual_label == label, "Unbound SWE generation receipt")
         # A no-op may retain the exact event predecessor and still consumed its day.

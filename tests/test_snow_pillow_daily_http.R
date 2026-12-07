@@ -75,3 +75,69 @@ if (length(args)) {
   message("Native no-redirect, refusal and known/unknown-length size tests passed")
 }
 message("Daily SWE HTTP accounting and collector integration passed")
+
+# Exercise full-group fallback through the production AWDB URL, parser and meter.
+for (name in c("pt_empty_awdb", "build_awdb_data_url", "parse_awdb_data_response", "fetch_awdb_element")) {
+  expr <- Filter(function(e) is.call(e) && identical(e[[1L]], quote(`<-`)) &&
+                   identical(e[[2L]], as.name(name)), syntax)
+  eval(expr[[1L]])
+}
+test_awdb <- function(statuses, expect_failure = FALSE) {
+  calls <- character()
+  fixture <- function(url, handle) {
+    trips <- utils::URLdecode(sub("^.*stationTriplets=([^&]+).*$", "\\1", url))
+    calls <<- c(calls, trips)
+    i <- length(calls)
+    if (i > length(statuses)) stop("Unplanned fixture GET")
+    code <- statuses[[i]]
+    content <- if (code != 200L) "gateway" else {
+      stations <- strsplit(trips, ",", fixed = TRUE)[[1L]]
+      jsonlite::toJSON(lapply(stations, function(t)
+        list(stationTriplet = t, data = list(list(values = list(list(date = "2026-11-29", value = 0)))))),
+        auto_unbox = TRUE)
+    }
+    list(status_code = code, headers = charToRaw(paste0("HTTP/1.1 ", code, " Fixture\r\n\r\n")),
+         content = charToRaw(content))
+  }
+  daily_http <<- snow_daily_http(fixture)
+  trips <- paste0(1:4, ":CA:SNTL")
+  out <- tryCatch(fetch_awdb_element(trips, "SNWD", as.Date("2026-10-01"), as.Date("2026-11-29"),
+                                     chunk_size = 2L, pause_sec = 0), error = identity)
+  stopifnot(identical(calls, c(rep(paste(trips[1:2], collapse = ","), 3),
+                                paste(trips[3:4], collapse = ","), paste(trips[1:2], collapse = ","))))
+  if (expect_failure) stopifnot(inherits(out, "error"), grepl("deferred chunk 1 remains unavailable", conditionMessage(out)))
+  else stopifnot(identical(out$nrcs_station_triplet, trips), all(out$obs_date == as.Date("2026-11-29")),
+                 all(out$value == 0), all(out$element_code == "SNWD"))
+}
+test_awdb(c(502L, 503L, 502L, 200L, 200L))
+test_awdb(c(502L, 503L, 502L, 200L, 503L), expect_failure = TRUE)
+# Ordinary station-specific failures retain the original individual fallback.
+observed_trips <- character()
+daily_http <- snow_daily_http(function(url, handle) {
+  trips <- utils::URLdecode(sub("^.*stationTriplets=([^&]+).*$", "\\1", url))
+  observed_trips <<- c(observed_trips, trips)
+  list(status_code = 200L, headers = charToRaw("HTTP/1.1 200 OK\r\n\r\n"), content = charToRaw("[]"))
+})
+empty <- fetch_awdb_element(c("1:CA:SNTL","2:CA:SNTL"), "WTEQ", as.Date("2026-10-01"),
+                            as.Date("2026-11-29"), chunk_size = 2L, pause_sec = 0)
+stopifnot(nrow(empty) == 0L, identical(observed_trips,c("1:CA:SNTL,2:CA:SNTL","1:CA:SNTL","2:CA:SNTL")))
+
+# A directly observed error class helps diagnosis without providing clearance.
+observer <- cdec_control()
+observer$observe <- function(info, err) stop("unverified response")
+failed <- snow_daily_http(function(url, handle) {
+  e <- simpleError("private fixture detail")
+  class(e) <- c("curl_error_got_nothing", class(e))
+  stop(e)
+}, observer)
+evidence <- capture.output(refuses(failed$get(cdec, 1), "unverified response"), type = "message")
+stopifnot(any(grepl("result=curl_error_got_nothing header_bytes=0 status=0", evidence)),
+          !any(grepl("private fixture detail", evidence)))
+
+# Incomplete headers cannot authorize gateway deferral. A real directive stops
+# the current run at the transport boundary before station fallback is considered.
+daily_http <- budget(charToRaw("gateway"), 502L, charToRaw("HTTP/1.1 502 Bad Gateway\r\nX: partial"))
+stopifnot(is.null(pt_fetch_text(awdb, "partial headers", attempts = 1L, defer_gateway = TRUE)))
+daily_http <- budget(raw(), 503L, charToRaw("HTTP/1.1 503 Unavailable\r\nRetry-After: 120\r\n\r\n"))
+refuses(pt_fetch_text(awdb, "provider hold", attempts = 1L, defer_gateway = TRUE), "backoff")
+refuses(daily_http$get(awdb, 1), "backoff")
