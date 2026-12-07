@@ -494,6 +494,19 @@ def accounted_failure(log, run, policy_digest, start):
     return day
 
 
+def take_control_reader():
+    # Remove the environment secret before Git, history checks or the acquisition child.
+    token = os.environ.pop('SNOTEL_SMS_CONTROL_READ_TOKEN', '')
+    allowed = ('actions/variables/SCAN_PROVIDER_HOLD',
+               'actions/variables/SNOTEL_SMS_NRCS_CLEARANCE')
+
+    def read(path):
+        require(path in allowed and token, 'Current control reader unavailable')
+        return get_github(path, token)
+
+    return read
+
+
 def check_current_disposition_controls(get, digest):
     # Read at the gate and immediately before consuming its short-lived grant.
     # A missing, unreadable or contradictory control cannot supply clearance.
@@ -865,7 +878,7 @@ def standing_history(policy, reader, source, current_number, digest, get, phase)
     return policy,anchor,[r for r in rows if anchor['run_number'] <= r['run_number'] <= current_number]
 
 
-def admit_successor(env, phase, raw, reader, get, clock):
+def admit_successor(env, phase, raw, reader, get, clock, *, get_control=None):
     policy = read_policy(raw)
     checks_started = clock()
     index, start, end, cutoff = slot(policy, env, checks_started)
@@ -932,7 +945,8 @@ def admit_successor(env, phase, raw, reader, get, clock):
     reader.git(['merge-base','--is-ancestor',source,fresh])
     reader.git(['diff','--quiet',source,fresh,'--', *operating_paths(), 'docs/data/snotel-sms'])
     if 'historical_disposition' in policy:
-        check_current_disposition_controls(get, digest)
+        require(get_control is not None, 'Current control reader unavailable')
+        check_current_disposition_controls(get_control, digest)
     now = clock()
     if 'historical_disposition' in policy:
         require(0 <= (now-checks_started).total_seconds() <= 60, 'Stale disposition admission checks')
@@ -1066,6 +1080,7 @@ def scheduled_refusal(exc):
 
 
 def main():
+    get_control = take_control_reader()
     parser = argparse.ArgumentParser()
     parser.add_argument('phase', choices=('prepare', 'publish', 'check-source', 'admit-term'))
     args = parser.parse_args()
@@ -1088,12 +1103,13 @@ def main():
             reader.git(['merge-base','--is-ancestor',grant['source_sha'],fresh])
             reader.git(['diff','--quiet',grant['source_sha'],fresh,'--',*operating_paths(),'docs/data/snotel-sms'])
             if 'historical_disposition' in read_policy(raw):
-                check_current_disposition_controls(lambda path: get_github(path, token), grant['policy_sha256'])
+                check_current_disposition_controls(get_control, grant['policy_sha256'])
                 grant = consume_term_admission(os.environ, raw, term_file, datetime.now(timezone.utc))
         else:
             phase = 'prepare' if args.phase == 'admit-term' else args.phase
             grant = admit_successor(os.environ, phase, raw, reader,
-                                    lambda path: get_github(path, token), lambda: datetime.now(timezone.utc))
+                                    lambda path: get_github(path, token), lambda: datetime.now(timezone.utc),
+                                    get_control=get_control)
             if args.phase == 'admit-term':
                 require(read_policy(raw)['version'] in (TERM_VERSION,STANDING), 'Scheduled term only')
                 if grant.get('already_delivered'):
