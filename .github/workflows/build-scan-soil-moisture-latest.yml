@@ -15,7 +15,7 @@ on:
         default: false
         required: false
       source_cutoff_date:
-        description: "Frozen eligible source date YYYY-MM-DD; required for acquire-only"
+        description: "Leave empty for standing refresh; explicit date requires separate finite approval"
         type: string
         default: ""
         required: false
@@ -57,6 +57,7 @@ jobs:
       release_not_after: ${{ steps.admission.outputs.release_not_after }}
 
     env:
+      SCAN_REQUESTED_CUTOFF: ${{ inputs.source_cutoff_date }}
       SCAN_SOURCE_CUTOFF_DATE: ${{ inputs.source_cutoff_date }}
       SCAN_SCHEDULE: ${{ github.event.schedule }}
       SCAN_NRCS_CLEARANCE: ${{ vars.SCAN_NRCS_CLEARANCE }}

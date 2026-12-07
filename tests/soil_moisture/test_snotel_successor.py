@@ -258,6 +258,17 @@ class SuccessorTests(unittest.TestCase):
         self.digest=hashlib.sha256(self.raw.encode()).hexdigest()
         self.env.update(NRCS_CLEARANCE='schedule/standing/'+self.digest,SCHEDULE=f.BACKUP_CRON)
 
+    def test_standing_button_uses_authenticated_slot_and_rejects_overrides(self):
+        self.standing_fixture()
+        expected = self.admit()
+        with (patch.dict(self.env,GITHUB_EVENT_NAME='workflow_dispatch',SCHEDULE='',WINDOW_END=''),
+              patch.dict(self.runs[-1],event='workflow_dispatch')):
+            self.assertEqual(self.admit(), expected)
+            with patch.dict(self.env,WINDOW_END='2026-10-05T15:00:00Z'),self.assertRaises(ValueError):
+                self.admit()
+            with patch.dict(self.env,NRCS_CLEARANCE=''),self.assertRaises(ValueError):
+                self.admit()
+
     def test_standing_late_missed_and_same_day_zero_spend(self):
         from datetime import timedelta
         self.standing_fixture()
@@ -509,7 +520,11 @@ class SuccessorTests(unittest.TestCase):
             if path==f"actions/runs/{self.anchor['id']}":self.fail('Original anchor requested after rollover')
             return get(path)
         self.get=recent
-        self.assertEqual(self.admit(),dict(already_delivered=True))
+        for prior_kind, current_kind in (('workflow_dispatch','schedule'),('schedule','workflow_dispatch')):
+            with (patch.dict(charged,event=prior_kind),patch.dict(cur,event=current_kind),
+                  patch.dict(self.env,GITHUB_EVENT_NAME=current_kind,WINDOW_END='',
+                             SCHEDULE=f.DAILY_CRON if current_kind == 'schedule' else '')):
+                self.assertEqual(self.admit(),dict(already_delivered=True))
         self.clock=f.utc('2026-10-07T02:15:00Z')
         cur['created_at']=self.clock.strftime('%Y-%m-%dT%H:%M:%SZ')
         self.env['SNOTEL_JOB_STARTED']=str(int(self.clock.timestamp())-2)
@@ -543,28 +558,38 @@ class SuccessorTests(unittest.TestCase):
     def test_enrolled_queue_requires_exact_peer_workflow(self):
         self.term_fixture()
         wf = 288862661
-        path, oid = f.QUEUED_WORKFLOWS[wf]
+        path = f.QUEUED_WORKFLOWS[wf]
+        oid = 'd'*40
+        reviewed = 'e'*40
         self.active = [dict(id=88,workflow_id=wf,head_sha=self.source,status='queued',
                             run_attempt=1,head_branch='main',path=path,event='schedule',
                             repository=dict(id=1247282299),head_repository=dict(id=1247282299))]
         from unittest.mock import Mock
         reader = Mock()
         reader.git.return_value = oid.encode()
-        f.term_nonconflict(reader,900005,self.get)
-        reader.git.assert_called_once_with(['rev-parse','--verify',self.source+':'+path])
+        f.term_nonconflict(reader,900005,self.get,reviewed)
+        self.assertEqual(reader.git.call_count, 2)
+        reader.git.assert_called_with(['show',reviewed+':'+path])
+        original=(b'jobs:\n  prepare-candidate:\n    concurrency:\n'
+                  b'      group: nrcs-provider-preparation\n    steps:\n'
+                  b'      - name: Retain the verified generation\n        run: echo ok\n')
+        changed=original.replace(b'      - name: Retain the verified generation\n',
+            b"      - name: ${{ steps.readback.outputs.receipt_step || 'Retain the verified generation' }}\n")
+        reader.git.side_effect=lambda args: original if args[-1].startswith(reviewed) else changed
+        f.term_nonconflict(reader,900005,self.get,reviewed)
         self.proofs[88] = dict(total_count=0,jobs=[])
-        reader.git.return_value = b'0'*40
+        reader.git.side_effect = lambda args: oid.encode() if args[-1].startswith(reviewed) else b'0'*40
         with self.assertRaisesRegex(ValueError,'Unknown peer jobs'):
-            f.term_nonconflict(reader,900005,self.get)
+            f.term_nonconflict(reader,900005,self.get,reviewed)
         peer = self.active[0]
         peer['status'] = 'in_progress'
         job = dict(id=33,run_id=88,head_sha=self.source,run_attempt=1,
                    name='prepare-candidate',status='in_progress',conclusion=None)
         self.proofs[88] = dict(total_count=1,jobs=[job])
         with self.assertRaisesRegex(ValueError,'active or unresolved'):
-            f.term_nonconflict(reader,900005,self.get)
+            f.term_nonconflict(reader,900005,self.get,reviewed)
         job.update(status='completed',conclusion='success')
-        f.term_nonconflict(reader,900005,self.get)
+        f.term_nonconflict(reader,900005,self.get,reviewed)
 
     def test_operating_imports_are_independent(self):
         # Use the same two entry modules as the hosted job in a fresh interpreter.
@@ -575,10 +600,10 @@ class SuccessorTests(unittest.TestCase):
 
     def test_dependency_changes_across_reviewed_event_and_fresh_main(self):
         unrelated = ('scripts/scan_soil_moisture_publisher.py', 'scripts/build_snow_pillow_latest.R',
-                     'tests/soil_moisture/test_scan_failure_recording.py', 'scripts/dendra_candidate.py')
+                     'tests/soil_moisture/test_scan_failure_recording.py', 'scripts/dendra_candidate.py',
+                     'tests/soil_moisture/test_snotel_origin.py', 'tests/soil_moisture/test_snotel_snapshot.py')
         relevant = (f.WORKFLOW, w.SNOTEL_CATALOG, 'scripts/soil_moisture/snotel_transport.py',
-                    'scripts/main_publisher.py', 'scripts/soil_moisture/__init__.py',
-                    'tests/soil_moisture/test_snotel_origin.py', 'tests/soil_moisture/test_snotel_snapshot.py')
+                    'scripts/main_publisher.py', 'scripts/soil_moisture/__init__.py')
         reader = w.SnotelGitReader(self.repo)
         original_get = self.get
         cases = [unrelated] + [(path,) for path in relevant] + [('docs/data/snotel-sms/extra.json',)]

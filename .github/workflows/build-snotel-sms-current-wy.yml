@@ -6,36 +6,25 @@ on:
     - cron: '37 13 * * *'
   workflow_dispatch:
     inputs:
-      acquire:
-        description: Separately approved real acquisition
-        type: boolean
-        default: false
-      publish:
-        description: Separately approved main publication
-        type: boolean
-        default: false
-      bootstrap:
-        description: Explicit absence of a prior public product
-        type: boolean
-        default: false
       window_end:
-        description: Approved absolute UTC acquisition-window end (Z)
+        description: Leave empty for standing refresh; deadline for a separately approved finite manual run
         type: string
         required: false
 
 permissions: {}
 
 env:
-  SUCCESSOR: ${{ github.event_name == 'schedule' || !inputs.bootstrap }}
+  SUCCESSOR: 'true'
   SCHEDULE: ${{ github.event.schedule }}
-  ACQUIRE: ${{ github.event_name == 'schedule' || inputs.acquire }}
-  PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
-  BOOTSTRAP: ${{ inputs.bootstrap == true }}
+  ACQUIRE: 'true'
+  PUBLISH: 'true'
+  BOOTSTRAP: 'false'
   WINDOW_END: ${{ inputs.window_end }}
+  STANDING_REFRESH: ${{ startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/standing/') }}
 
 jobs:
   prepare-candidate:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/') && (github.event.schedule == '11 18 * * *' || startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE,'schedule/standing/')))) }}
+    if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && (inputs.window_end != '' || startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE,'schedule/standing/'))) || (github.event_name == 'schedule' && startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/') && (github.event.schedule == '11 18 * * *' || startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE,'schedule/standing/')))) }}
     runs-on: ubuntu-24.04
     concurrency:
       group: nrcs-provider-preparation
@@ -53,16 +42,11 @@ jobs:
         run: |
           set -euo pipefail
           echo "SNOTEL_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-          if [[ "$PUBLISH" == true && "$ACQUIRE" != true ]]; then
-            echo "Publication requires explicit acquisition"; exit 2
+          if [[ -n "$WINDOW_END" && "$STANDING_REFRESH" == true ]]; then
+            echo "Standing refresh uses its existing daily deadline"; exit 2
           fi
-          if [[ "$ACQUIRE" == true && "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
-            echo "A rerun cannot replace spent or missing source-attempt state"; exit 2
-          fi
-          if [[ "$ACQUIRE" != true ]]; then echo "DISABLED: zero source requests"; fi
 
       - name: Check out exact source event
-        if: ${{ github.event_name == 'schedule' || inputs.acquire }}
         uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
@@ -70,7 +54,6 @@ jobs:
           persist-credentials: false
 
       - name: Qualify this runner offline before provider admission
-        if: ${{ github.event_name == 'schedule' || inputs.acquire }}
         shell: bash
         env:
           CATALOG_PIN: ${{ vars.SNOTEL_SMS_PUBLIC_CATALOG_SHA256 }}
@@ -79,12 +62,6 @@ jobs:
           set -euo pipefail
           umask 077
           test "$(python3 -c 'import sys; print(sys.version_info >= (3,12))')" = True
-          timeout --signal=KILL 180s sudo unshare --net -- \
-            runuser -u "$(id -un)" -- env -i PATH="$PATH" TMPDIR="$RUNNER_TEMP" \
-            PYTHONDONTWRITEBYTECODE=1 \
-            bash -ec 'python3 -B tests/soil_moisture/test_snotel_origin.py && python3 -B tests/soil_moisture/test_snotel_successor.py' \
-            > "$RUNNER_TEMP/snotel-offline-qualification.log" 2>&1
-          echo 'SNOTEL_FOCUSED_ORIGIN_QUALIFICATION_PASS'
           # Actual event checkout and Git objects, not an injected Git fixture.
           timeout --signal=KILL 120s sudo unshare --net -- \
             runuser -u "$(id -un)" -- env -i PATH="$PATH" RUNNER_TEMP="$RUNNER_TEMP" \
@@ -95,7 +72,7 @@ jobs:
 
       - name: Check scheduled term before acquisition
         id: daily_gate
-        if: ${{ github.event_name == 'schedule' && (startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/term/') || startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/standing/')) }}
+        if: ${{ (github.event_name == 'schedule' && startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/term/')) || (startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/standing/') && !inputs.window_end) }}
         env:
           SUCCESSOR_POLICY: ${{ secrets.SNOTEL_SMS_SUCCESSOR_POLICY_JSON }}
           NRCS_CLEARANCE: ${{ vars.SNOTEL_SMS_NRCS_CLEARANCE }}
@@ -110,16 +87,13 @@ jobs:
 
       - name: Prepare complete bounded current-WY candidate
         id: prepare
-        if: ${{ steps.daily_gate.outputs.already_delivered != 'true' && (github.event_name == 'schedule' || inputs.acquire) }}
+        if: ${{ steps.daily_gate.outputs.already_delivered != 'true' }}
         shell: bash
         env:
           SUCCESSOR_POLICY: ${{ secrets.SNOTEL_SMS_SUCCESSOR_POLICY_JSON }}
           NRCS_CLEARANCE: ${{ vars.SNOTEL_SMS_NRCS_CLEARANCE }}
           PROVIDER_HOLD: ${{ vars.SCAN_PROVIDER_HOLD }}
           GH_TOKEN: ${{ github.token }}
-          R9_GRANT_EXACT_MATCH: >-
-            ${{ inputs.bootstrap && vars.SNOTEL_SMS_FIRST_RUN_JSON == format('{{"activated_at_utc":"{0}","approval_id":"L11-SNOTEL-SMS-R9-HOSTED-ORIGIN-AND-FIRST-PRODUCT-20261112","catalog_sha256":"{1}","limits":{{"attempts":32,"finalization_seconds":120,"station_bytes":1048576,"station_seconds":60,"total_bytes":33554432,"total_seconds":1920}},"roster_sha256":"{2}","run_number":2,"source_sha":"{3}","version":"snotel-first-run-1","window_end":"{4}"}}', fromJSON(vars.SNOTEL_SMS_FIRST_RUN_JSON || '{}').activated_at_utc, vars.SNOTEL_SMS_PUBLIC_CATALOG_SHA256, vars.SNOTEL_SMS_PUBLIC_ROSTER_SHA256, github.sha, inputs.window_end) }}
-          GRANT_ACTIVATED_AT: ${{ inputs.bootstrap && fromJSON(vars.SNOTEL_SMS_FIRST_RUN_JSON || '{}').activated_at_utc || '' }}
           CATALOG_PIN: ${{ vars.SNOTEL_SMS_PUBLIC_CATALOG_SHA256 }}
           ROSTER_PIN: ${{ vars.SNOTEL_SMS_PUBLIC_ROSTER_SHA256 }}
           RELEASE_APPROVED: ${{ vars.SNOTEL_SMS_PUBLIC_RELEASE_APPROVED }}
@@ -145,7 +119,7 @@ jobs:
 
   publish-to-main:
     needs: prepare-candidate
-    if: ${{ (github.event_name == 'schedule' || (inputs.acquire && inputs.publish)) && github.ref == 'refs/heads/main' && needs.prepare-candidate.outputs.candidate_ready == 'true' }}
+    if: ${{ github.ref == 'refs/heads/main' && needs.prepare-candidate.outputs.candidate_ready == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -177,9 +151,6 @@ jobs:
           NRCS_CLEARANCE: ${{ vars.SNOTEL_SMS_NRCS_CLEARANCE }}
           PROVIDER_HOLD: ${{ vars.SCAN_PROVIDER_HOLD }}
           GH_TOKEN: ${{ github.token }}
-          R9_GRANT_EXACT_MATCH: >-
-            ${{ inputs.bootstrap && vars.SNOTEL_SMS_FIRST_RUN_JSON == format('{{"activated_at_utc":"{0}","approval_id":"L11-SNOTEL-SMS-R9-HOSTED-ORIGIN-AND-FIRST-PRODUCT-20261112","catalog_sha256":"{1}","limits":{{"attempts":32,"finalization_seconds":120,"station_bytes":1048576,"station_seconds":60,"total_bytes":33554432,"total_seconds":1920}},"roster_sha256":"{2}","run_number":2,"source_sha":"{3}","version":"snotel-first-run-1","window_end":"{4}"}}', fromJSON(vars.SNOTEL_SMS_FIRST_RUN_JSON || '{}').activated_at_utc, vars.SNOTEL_SMS_PUBLIC_CATALOG_SHA256, vars.SNOTEL_SMS_PUBLIC_ROSTER_SHA256, github.sha, inputs.window_end) }}
-          GRANT_ACTIVATED_AT: ${{ inputs.bootstrap && fromJSON(vars.SNOTEL_SMS_FIRST_RUN_JSON || '{}').activated_at_utc || '' }}
           SOURCE_SHA: ${{ needs.prepare-candidate.outputs.source_sha }}
           CATALOG_PIN: ${{ vars.SNOTEL_SMS_PUBLIC_CATALOG_SHA256 }}
           ROSTER_PIN: ${{ vars.SNOTEL_SMS_PUBLIC_ROSTER_SHA256 }}

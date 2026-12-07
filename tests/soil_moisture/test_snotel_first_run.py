@@ -17,9 +17,7 @@ from test_snotel_snapshot import fixture
 
 class GrantTests(unittest.TestCase):
     def setUp(self):
-        self.grant = dict(version='snotel-first-run-1',
-            approval_id=f.APPROVAL, source_sha='a'*40,
-            run_number=2, activated_at_utc='2026-11-12T19:00:00Z', window_end='2026-11-12T21:30:00Z', catalog_sha256='b'*64,
+        self.grant = dict(source_sha='a'*40, window_end='2026-11-12T21:30:00Z', catalog_sha256='b'*64,
             roster_sha256='c'*64, limits=dict(f.LIMITS))
         self.env = dict(GITHUB_REPOSITORY=f.REPO, GITHUB_EVENT_NAME='workflow_dispatch',
             GITHUB_REF='refs/heads/main', GITHUB_WORKFLOW_REF=f.REPO+'/'+f.WORKFLOW+'@refs/heads/main',
@@ -27,35 +25,6 @@ class GrantTests(unittest.TestCase):
             CATALOG_PIN='b'*64, ROSTER_PIN='c'*64, RELEASE_APPROVED='true',
             ACQUIRE='true', PUBLISH='true', BOOTSTRAP='true', WINDOW_END=self.grant['window_end'])
         self.clock = f.utc('2026-11-12T19:30:00Z')
-
-    def auth(self, grant=None, env=None, phase='prepare'):
-        e=dict(self.env, SNOTEL_SMS_FIRST_RUN_JSON=json.dumps(grant or self.grant));e.update(env or {})
-        return f.authorize(e, phase, self.clock)
-
-    def test_valid_prepare_and_publish(self):
-        self.assertEqual(self.auth(), self.grant)
-        self.assertEqual(self.auth(phase='publish'), self.grant)
-
-    def test_environment_refusals(self):
-        for key, value in dict(GITHUB_REPOSITORY='other/repo',GITHUB_EVENT_NAME='schedule',
-                GITHUB_REF='refs/heads/test', GITHUB_WORKFLOW_REF='other', GITHUB_RUN_ATTEMPT='2',
-                GITHUB_RUN_ID='', GITHUB_RUN_NUMBER='3', GITHUB_SHA='d'*40, CATALOG_PIN='d'*64,
-                ROSTER_PIN='d'*64, RELEASE_APPROVED='false', ACQUIRE='false', PUBLISH='false',
-                BOOTSTRAP='false', WINDOW_END='2026-11-12T22:30:00Z').items():
-            with self.subTest(key=key), self.assertRaises(ValueError):self.auth(env={key:value})
-
-    def test_grant_schema_types_deadline_and_budgets(self):
-        cases=[]
-        for key in self.grant:
-            bad=copy.deepcopy(self.grant);del bad[key];cases.append(bad)
-        for key,value in [('run_number',True),('source_sha','main'),('window_end','2026-11-15T07:59:59Z'),
-                          ('window_end','2026-11-12T20:00:00Z'),('approval_id','other')]:
-            bad=copy.deepcopy(self.grant);bad[key]=value;cases.append(bad)
-        for key in f.LIMITS:
-            bad=copy.deepcopy(self.grant);bad['limits'][key]+=1;cases.append(bad)
-        for bad in cases:
-            with self.subTest(bad=bad), self.assertRaises((ValueError,TypeError)):self.auth(bad)
-        with self.assertRaises(ValueError):self.auth(env={'SNOTEL_SMS_FIRST_RUN_JSON':'{"version":1,"version":2}'})
 
     def test_actual_owned_child_deadlines_and_closure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -77,8 +46,8 @@ class GrantTests(unittest.TestCase):
         self.assertEqual(p.returncode,2);self.assertNotIn(b'SECRET_CANARY',p.stdout+p.stderr)
         self.assertEqual(p.stderr,b'');self.assertEqual(json.loads(p.stdout)['status'],'HELD')
 
-    def test_actual_workflow_contract(self):
-        path=Path(__file__).resolve().parents[2]/f.WORKFLOW
+    @staticmethod
+    def workflow(path):
         try:
             import yaml
             obj=yaml.load(path.read_text(),Loader=yaml.BaseLoader)
@@ -93,9 +62,32 @@ class GrantTests(unittest.TestCase):
                 if isinstance(v,int):return str(v)
                 return v
             obj=strings(json.loads(parsed.stdout));obj['on']=obj.pop('true',obj.get('on'))
+        return obj
+
+    def test_reviewed_provider_and_publisher_queues(self):
+        root = Path(__file__).resolve().parents[2]
+        for workflow, path in f.QUEUED_WORKFLOWS.items():
+            with self.subTest(workflow=workflow):
+                jobs = self.workflow(root/path)['jobs']
+                expected = {'prepare-candidate', 'publish-to-main'}
+                if workflow == 287560809:
+                    expected.add('refuse-private-acquisition')
+                    self.assertEqual(jobs['refuse-private-acquisition']['permissions'], {})
+                self.assertEqual(set(jobs), expected)
+                for name, group in [('prepare-candidate', 'nrcs-provider-preparation'),
+                                    ('publish-to-main', 'brim-live-main-publish')]:
+                    self.assertEqual(jobs[name]['concurrency'], {
+                        'group': group, 'cancel-in-progress': 'false', 'queue': 'max'})
+                self.assertEqual(jobs['prepare-candidate']['permissions']['contents'], 'read')
+                self.assertEqual(jobs['publish-to-main']['permissions']['contents'], 'write')
+
+    def test_actual_workflow_contract(self):
+        path=Path(__file__).resolve().parents[2]/f.WORKFLOW
+        obj=self.workflow(path)
         self.assertEqual(set(obj['on']),{'workflow_dispatch','schedule'})
         inputs=obj['on']['workflow_dispatch']['inputs']
-        self.assertTrue(all(inputs[k]['default']=='false' for k in ('acquire','publish','bootstrap')))
+        self.assertEqual(set(inputs), {'window_end'})
+        self.assertEqual(inputs['window_end']['required'],'false')
         prep=obj['jobs']['prepare-candidate'];pub=obj['jobs']['publish-to-main']
         self.assertEqual(prep['permissions'],{'contents':'read','actions':'read'});self.assertEqual(pub['permissions'],{'contents':'write','actions':'read'})
         self.assertEqual(pub['concurrency'],{'group':'brim-live-main-publish','cancel-in-progress':'false','queue':'max'})

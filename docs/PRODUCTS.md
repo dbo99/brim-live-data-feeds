@@ -52,8 +52,8 @@ supports `workflow_dispatch` unless noted otherwise.
 | ASOS/AWOS observed wind | `asos_awos_wind_obs` | NOAA Aviation Weather Center METAR cache | Twice hourly at :17 and :42 | GeoJSON, summary, and manifest | Yes |
 | USGS streamflow | Not declared | USGS Water Data API | Every 4 hours at :23 | GeoJSON and summary | No |
 | USGS groundwater | Not declared | USGS Water Data API | Daily at 13:41 | GeoJSON and summary | No |
-| SNOTEL SMS | `snotel-sms-current-wy` | USDA NRCS | Daily at 18:11 subject to finite successor policy and clearance | `docs/data/snotel-sms/index.json` | Two-file index |
-| SCAN soil moisture | Not declared | USDA NRCS AWDB | Daily at 14:30 | GeoJSON plus current-WY and historical context | No |
+| SNOTEL SMS | `snotel-sms-current-wy` | USDA NRCS | 13:37 and 18:11 UTC, plus manual refresh under the same standing allowance | `docs/data/snotel-sms/index.json` | Two-file index |
+| SCAN soil moisture | Not declared | USDA NRCS AWDB | 14:30 and 19:43 UTC, plus manual refresh under the same standing allowance | GeoJSON plus current-WY and historical context | No |
 | Snow-pillow SWE | Not declared | USDA NRCS AWDB and CDEC | 22:20 UTC target (finite term) | GeoJSON plus current-WY and historical context | No |
 | Winter Storm Levels | `winter_storm_levels` | NOAA/NWS/NCEP NBM | Guarded primary 02:08/08:08/14:08/20:08 and fallback 02:54/08:54/14:54/20:54; manual dry run or explicit `main` publication | `docs/data/winter-storm-levels/winter_storm_levels_manifest.json` | Yes |
 
@@ -65,8 +65,8 @@ migration may establish IDs after producer and consumer review.
 
 | Feed | Effective operating route | Last verified delivery at that date |
 |---|---|---|
-| SCAN SMS | Native finite manual or scheduled admission | Manual run 149 published the five-file full-WY product through November 10. |
-| SNOTEL SMS | Manual successor or separately approved daily slots, each with current clearance | Manual run 3 published the 32-station, 98-sensor pair through November 24. |
+| SCAN SMS | Standing manual and scheduled admission, with a separate finite restoration route | Manual run 149 published the five-file full-WY product through November 10. |
+| SNOTEL SMS | Standing manual and scheduled successors share one daily allowance | Manual run 3 published the 32-station, 98-sensor pair through November 24. |
 | Snow-pillow SWE | Workflow disabled after attended restoration | Manual run 404 published the first four-file WY2027 generation from both providers. |
 | Dendra CDFW | One completed retained release, no recurring refresh | The pointer and manifest identify 30 dated observations from November 16–17. |
 
@@ -501,9 +501,9 @@ ownership.
 - **Workflow:** [`.github/workflows/build-scan-soil-moisture-latest.yml`](../.github/workflows/build-scan-soil-moisture-latest.yml).
 - **Producer:** [`scripts/build_scan_soil_moisture_latest.R`](../scripts/build_scan_soil_moisture_latest.R).
 - **Hosted entry:** [`scripts/run_scan_operational.R`](../scripts/run_scan_operational.R)
-  calls the unchanged producer only after finite admission and native Linux
-  qualification. Manual and scheduled authority are distinct; a cron expression
-  alone does not authorize retrieval. See the SCAN operations section.
+  calls the producer after admission and native Linux qualification. Standing
+  manual refresh and both scheduled triggers share the same completed-day
+  cutoff, spending record and five-file predecessor. See the SCAN operations section.
 - **Source:** USDA NRCS AWDB.
 - **Scheduled writer-managed outputs:** Latest GeoJSON, latest summary,
   current-WY trace, trace summary, and depth style.
@@ -1315,11 +1315,11 @@ withheld outcomes remain distinct from numeric observations. Both files together
 must fit 32 MiB without truncation; legacy replay limits are unchanged.
 
 See [native consumer semantics](BRIM_CONSUMER_CONTRACT.md#snotel-sms-current-wy-successor-pair)
-and [finite successor operation](SOIL_MOISTURE_OPERATIONS.md#finite-successor-operation).
-The operating workflow supports manual and scheduled successors. A default manual
-dispatch reports `DISABLED`. Acquisition requires a matching finite policy,
-current clearance, checked-out event source and verified predecessor. The
-source-bound guard repeats admission before publication. A separate manual
+and [standing and finite operation](SOIL_MOISTURE_OPERATIONS.md#standing-operation).
+With standing clearance, **Run workflow** on main selects the same completed
+source cutoff as a scheduled event. Both entry points require an authenticated
+predecessor, reviewed source, available daily allowance and matching clearance.
+The source-bound guard repeats admission before publication. A separate manual
 synthetic QA workflow exercises saved inputs.
 
 The transport allows at most 32 serial station requests, each with one attempt, zero retries/redirects, 1 MiB body-read allowance and 60 seconds

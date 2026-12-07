@@ -5,7 +5,7 @@ The official product is the committed pair
 The separately released catalog identifies the approved stations and sensors.
 The R11 retained release established the first generation. PR71 added native
 successor admission, and manual run 3 delivered a successor through November 24,
-2026. Use the deployed finite policy, scoped clearance and independently
+2026. Use the installed operating policy, scoped clearance and independently
 acknowledged predecessor for each authorized acquisition.
 
 Native NRCS `DAILY/END` preserves each exact station triplet, signed SMS depth,
@@ -21,18 +21,38 @@ and [publication procedures](PUBLISHING_AND_OPERATIONS.md).
 
 The operating workflow is **Build SNOTEL soil moisture current-WY feed**.
 The separate **Build SNOTEL SMS synthetic replay (QA)** workflow retains its
-older saved-fixture replay behavior. A default operating dispatch only reports
-`DISABLED`, skips checkout and Python, and produces no candidate. It therefore
-does not validate the new snapshot, prior-product importer, transport or publisher.
-Use the [hosted qualification record](SOIL_SMS_HOSTED_QUALIFICATION.md) for the
-scope of saved-input evidence. Use authenticated operating receipts for real
-acquisition, delivery and spending.
+saved-fixture replay for release qualification.
+
+## Standing operation
+
+On main, **Run workflow** with an empty deadline requests the same full-WY
+generation as either scheduled trigger (13:37 or 18:11 UTC). All share one
+first-attempt daily allowance and the installed policy's release deadline.
+An authenticated delivery suppresses a second acquisition for the same cutoff.
+Unknown spending, an incomplete run sequence, provider holds and insufficient
+time refuse acquisition. A missed trigger spends nothing.
+
+The read-only preparation job checks its actual event checkout, runtime,
+catalog and roster before provider access. Synthetic regression suites run at
+source review. The guard authenticates historical test sources only for earlier
+workflows that actually ran them. A separately reviewed source rebind can carry
+provider-free refusals across a workflow change using the original job graphs,
+source closure and required artifacts. Under the shared publisher lock, the
+publisher checks fresh main and the genuine two-file predecessor. The latest
+authenticated delivery becomes the next rolling anchor.
+
+Standing operation requires the masked `SNOTEL_SMS_SUCCESSOR_POLICY_JSON`
+and `SNOTEL_SMS_NRCS_CLEARANCE` bound to its digest. Check the three enrolled
+NRCS preparation locks at source release. A matching queued peer waits, while
+active acquisition or an unknown peer holds admission. Withdraw authority by
+disabling this feed and removing its clearance, then reconcile any in-flight
+spending before replacement. Install a separately approved replacement policy
+first and its matching clearance last.
 
 ## Finite successor operation
 
-The successor uses the committed two-file product as its predecessor. Its manual
-dispatch requires acquisition and publication, bootstrap false and a matching
-UTC deadline. Both jobs verify the main event, reviewed source, catalog, roster,
+The successor uses the committed two-file product as its predecessor. A separately authorized finite manual dispatch requires the matching
+UTC deadline and publishes the validated pair. Both jobs verify the main event, reviewed source, catalog, roster,
 generation, hosted run history and resource clearance. Each run admits at most
 one serial campaign under the original 32-station limits. The existing builder
 queries the complete eligible water-year prefix and the shared publisher
@@ -83,7 +103,7 @@ unchanged budgets and finite matching `window_end`. Only R9 run 2, attempt 1
 qualified under an activation-to-expiry interval of at most four hours and an
 absolute expiry of November 14, 2026 07:59:59 UTC. R8 remains closed and spent
 with UNKNOWN provider accounting.
-The workflow compares the canonical grant internally, passing only the result
+The historical workflow compared the canonical grant internally, passing only the result
 and public pins/clocks to steps so the full private grant is not echoed in logs.
 GitHub string equality is case-insensitive; the Python admission independently
 enforces the fixed approval, exact event source, pins and finite limits.
