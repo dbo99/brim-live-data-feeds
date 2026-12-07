@@ -922,6 +922,12 @@ still apply. An already delivered cutoff skips setup, reservation, acquisition
 and publication. Missed triggers create no spend. A subsequent successful
 full-WY acquisition may supply genuine observations for earlier gaps.
 
+A manual private-custody refusal leaves the daily allowance available only
+when its trusted workflow and first-attempt jobs prove that preparation and
+publication were skipped, the refusal step alone failed, and the complete
+artifact inventory is empty. A partial job graph or unexplained artifact
+blocks successor admission.
+
 At admission and before reservation, reconcile a contiguous sequence from
 the latest authenticated publication to the current run on GitHub's latest
 100-run page. Check trusted preparation and publication job graphs, candidate

@@ -555,10 +555,13 @@ def terminal_jobs(run):
     jobs = {j["name"]: j for j in rows}
     require(len(rows) == 3 and set(jobs) == {"prepare-candidate", "refuse-private-acquisition", "publish-to-main"}
             and all(j["run_id"] == run["id"] and j["run_attempt"] == 1 and j["status"] == "completed"
-                    and j["head_sha"] == run["head_sha"] and j["head_branch"] == "main" for j in rows)
-            and jobs["refuse-private-acquisition"]["conclusion"] == "skipped"
-            and jobs["refuse-private-acquisition"]["steps"] == [], "UNKNOWN_PRIOR_JOB")
-    return jobs["prepare-candidate"], jobs["publish-to-main"]
+                    and j["head_sha"] == run["head_sha"] and j["head_branch"] == "main" for j in rows),
+            "UNKNOWN_PRIOR_JOB")
+    return jobs
+
+
+def skipped_job(job):
+    return job["conclusion"] == "skipped" and job["steps"] == []
 
 
 def verify_standing_history(root, run, reviewed, bootstrap_source, transition):
@@ -571,8 +574,22 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition):
         ancestor(root, transition["reviewed_source"], run["head_sha"])
         prior_code = True
     require(current_code or prior_code or closure_matches(root, run["head_sha"], bootstrap_source), "UNKNOWN_PRIOR_CODE")
+    jobs = terminal_jobs(run)
+    prepare, publish = jobs["prepare-candidate"], jobs["publish-to-main"]
+    refusal = jobs["refuse-private-acquisition"]
+    if not skipped_job(refusal):
+        require((current_code or prior_code) and run["event"] == "workflow_dispatch"
+                and run["conclusion"] == refusal["conclusion"] == "failure"
+                and skipped_job(prepare) and skipped_job(publish)
+                and steps_for(refusal, ("Set up job", "Refuse acquisition without approved private custody",
+                                        "Complete job")) == ["success", "failure", "success"],
+                "UNPROVED_ACQUIRE_ONLY_REFUSAL")
+        if current_code:
+            ancestor(root, reviewed, run["head_sha"])
+        artifacts = complete_history(github(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
+        require(not artifacts, "UNEXPECTED_ACQUIRE_ONLY_ARTIFACT")
+        return
     require(run["event"] == "schedule" or current_code, "UNBOUND_MANUAL_STANDING_HISTORY")
-    prepare, publish = terminal_jobs(run)
     results = steps_for(prepare, PREP_STEPS)
     require(publish["conclusion"] == "skipped" and publish["steps"] == [], "PRIOR_SPEND_OR_UNKNOWN")
     if results[8:10] == ["success", "failure"]:
@@ -664,7 +681,9 @@ def generation_anchor(root, revision, policy, digest, history):
         require(run["event"] in ("schedule", "workflow_dispatch") and closure_matches(root, run["head_sha"], reviewed),
                 "WRONG_SUCCESSOR_SOURCE")
     ancestor(root, run["head_sha"], parents[0])
-    prepare, publish = terminal_jobs(run)
+    jobs = terminal_jobs(run)
+    require(skipped_job(jobs["refuse-private-acquisition"]), "UNKNOWN_PRIOR_JOB")
+    prepare, publish = jobs["prepare-candidate"], jobs["publish-to-main"]
     require(run["conclusion"] == prepare["conclusion"] == publish["conclusion"] == "success"
             and steps_for(prepare, PREP_STEPS) == ["success"] * len(PREP_STEPS)
             and steps_for(publish, PUBLISH_STEPS) == ["success"] * len(PUBLISH_STEPS), "UNPROVED_PUBLISHED_ACCOUNT")

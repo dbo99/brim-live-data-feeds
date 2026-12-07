@@ -817,6 +817,36 @@ class StandingTests(unittest.TestCase):
         self.history.remove(failed)
         with self.assertRaisesRegex(g.Refused,"SUCCESSION"): self.admit()
 
+    def test_provider_free_manual_refusal_leaves_daily_allowance_available(self):
+        failed = self.run_row(2, "2026-12-05", "workflow_dispatch", self.base)
+        failed["conclusion"] = "failure"
+        jobs = self.make_jobs(failed)
+        prepare, refusal, publish = jobs
+        for job in (prepare, publish):
+            job.update(steps=[], conclusion="skipped")
+        names = ("Set up job", "Refuse acquisition without approved private custody", "Complete job")
+        refusal.update(conclusion="failure", steps=[
+            dict(number=i, name=name, conclusion=outcome, status="completed")
+            for i, (name, outcome) in enumerate(zip(names, ("success", "failure", "success")), 1)])
+        self.jobs[failed["id"]] = jobs
+        self.current = self.run_row(3, "2026-12-05", "schedule", self.base, active=True)
+        self.history = [self.anchor, failed, self.current]
+        for event in ("schedule", "workflow_dispatch"):
+            with patch.dict(self.current, event=event):
+                self.assertEqual(self.admit(GITHUB_EVENT_NAME=event, SCAN_SCHEDULE=g.TRIGGERS[0]
+                                            if event == "schedule" else "")["status"], "ADMITTED")
+        for obj, change in ((failed, dict(event="schedule")), (failed, dict(run_attempt=2)),
+                            (failed, dict(path="other")), (refusal, dict(head_sha="e"*40)),
+                            (refusal, dict(id=prepare["id"])), (refusal, dict(steps=refusal["steps"][1:])),
+                            (prepare, dict(conclusion="failure")), (publish, dict(conclusion="success"))):
+            with self.subTest(change=change), patch.dict(obj, change), self.assertRaises(g.Refused):
+                self.admit()
+        with patch.dict(refusal["steps"][1], conclusion="success"), self.assertRaises(g.Refused):
+            self.admit()
+        self.control = dict(id=992, expired=True)
+        with self.assertRaisesRegex(g.Refused, "UNEXPECTED_ACQUIRE_ONLY_ARTIFACT"):
+            self.admit()
+
     def test_accounted_failure_charges_only_its_day(self):
         failed = self.run_row(2, "2026-12-04", "schedule", self.base)
         failed["conclusion"] = "failure"
