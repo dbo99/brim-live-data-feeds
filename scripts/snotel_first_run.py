@@ -142,8 +142,9 @@ def slot(policy, env, clock):
         for field in ('prior_gate_source', 'prior_qualification_source'):
             if field in policy:
                 fields.add(field)
-                require(isinstance(policy[field], str) and re.fullmatch('[0-9a-f]{40}', policy[field]),
-                        'Prior scheduled source')
+                pins = policy[field] if field == 'prior_gate_source' and isinstance(policy[field], list) else [policy[field]]
+                require(pins and all(isinstance(pin, str) and re.fullmatch('[0-9a-f]{40}', pin) for pin in pins)
+                        and len(set(pins)) == len(pins), 'Prior scheduled source')
         if 'reviewed_zero_spend' in policy:
             fields.add('reviewed_zero_spend')
             receipt = policy['reviewed_zero_spend']
@@ -214,16 +215,146 @@ def slot(policy, env, clock):
     return index, start, end, cutoff
 
 
+# Metadata and the one owner-bound job log use authenticated, idempotent GitHub reads.
+# The operation exposed in a refusal comes only from the repository routes below.
+_GH_ROUTE = re.compile(
+    r'(?:git/ref/heads/main|actions/runs|actions/runs/[1-9][0-9]*(?:/(?:artifacts|jobs))?'
+    r'|actions/workflows/[1-9][0-9]*(?:/runs)?|actions/jobs/[1-9][0-9]*/logs)')
+_GH_BYTES = 8 * 1024**2
+_GH_PAGE = 50
+
+
+class GitHubReadError(ValueError):
+    def __init__(self, operation, reason, page=1, attempt=1, status=0):
+        super().__init__('GitHub admission read')
+        self.detail = dict(github_operation=operation, github_read=reason,
+                           github_page=page, github_attempt=attempt)
+        if status:
+            self.detail['github_http'] = status
+
+
+def github_page(operation, query, token, page, limit):
+    from tempfile import TemporaryDirectory
+    deadline = time.monotonic() + 15
+    with TemporaryDirectory(prefix='snotel-gh-') as directory:
+        body = Path(directory) / 'response'
+        for attempt in (1, 2):
+            remaining = deadline - time.monotonic()
+            if remaining < 0.1:
+                raise GitHubReadError(operation, 'timeout', page, attempt)
+            seconds = min(9, remaining)
+            # Keep the bearer out of process arguments, diagnostics and the redirected
+            # storage request. Only the authenticated log endpoint may redirect.
+            args = ['/usr/bin/curl', '--disable', '--silent', '--globoff', '--proto', '=https',
+                    '--proto-redir', '=https', '--connect-timeout', '4', '--max-time', f'{seconds:.3f}',
+                    '--max-filesize', str(limit), '--header', '@-', '--output', str(body),
+                    '--write-out', '%{http_code}\n%header{retry-after}']
+            if operation.endswith('/logs'):
+                args += ['--location', '--max-redirs', '3']
+            url = 'https://api.github.com/repos/' + REPO + '/' + operation + query
+            headers = ('Authorization: Bearer ' + token + '\nAccept: application/vnd.github+json\n'
+                       'X-GitHub-Api-Version: 2022-11-28\n').encode()
+            try:
+                result = subprocess.run([*args, url], input=headers, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, timeout=seconds+1, env={'LC_ALL':'C'})
+                code = result.returncode
+                status_raw, _, directive = result.stdout.partition(b'\n')
+                status = int(status_raw) if re.fullmatch(rb'[0-9]{3}', status_raw) else 0
+            except subprocess.TimeoutExpired:
+                code, status, directive = 28, 0, b''
+            except OSError:
+                raise GitHubReadError(operation, 'client_unavailable', page, attempt) from None
+            if directive:
+                raise GitHubReadError(operation, 'retry_after', page, attempt, status)
+            if code == 63:
+                raise GitHubReadError(operation, 'oversized', page, attempt, status)
+            if code == 0 and status == 200:
+                with body.open('rb') as stream:
+                    data = stream.read(limit + 1)
+                if len(data) > limit:
+                    raise GitHubReadError(operation, 'oversized', page, attempt, status)
+                return data
+            transient_http = status in (500, 502, 503, 504)
+            transient_transport = (status in (0,200) and code in (5,6,7,18,28,52,55,56,92))
+            if attempt == 1 and (transient_http or transient_transport):
+                time.sleep(0.25)
+                continue
+            reason = 'http' if status and status != 200 else ('timeout' if code == 28 else 'transport')
+            raise GitHubReadError(operation, reason, page, attempt, status)
+
+
+def github_object(operation, page, data):
+    try:
+        value = strict_object(data.decode('utf-8'), _GH_BYTES)
+    except (ValueError, UnicodeError, RecursionError):
+        raise GitHubReadError(operation, 'malformed_json', page) from None
+    if not isinstance(value, dict):
+        raise GitHubReadError(operation, 'invalid_response', page)
+    return value
+
+
 def get_github(path, token):
-    # Paths are constructed here from fixed endpoints and validated numeric IDs.
-    require(token, 'Missing job token')
-    result = subprocess.run(['gh', 'api', '--hostname', 'github.com', '--method', 'GET',
-                             'repos/'+REPO+'/'+path], capture_output=True, timeout=15,
-                            env={'PATH': os.environ['PATH'], 'GH_TOKEN': token, 'GH_PROMPT_DISABLED': '1', 'HOME': os.environ['HOME']})
-    require(result.returncode == 0 and len(result.stdout) <= 8 * 1024**2, 'GitHub readback')
-    if re.fullmatch(r'actions/jobs/[1-9][0-9]*/logs', path):
-        return result.stdout
-    return json.loads(result.stdout)
+    from urllib.parse import parse_qsl, urlencode
+    require(isinstance(token, str) and token and '\r' not in token and '\n' not in token, 'Missing job token')
+    operation, _, query = path.partition('?')
+    require(_GH_ROUTE.fullmatch(operation), 'Unrecognized GitHub operation')
+    pairs = parse_qsl(query, strict_parsing=True)
+    params = dict(pairs)
+    require(len(params) == len(pairs) and set(params) <= {'per_page','status','filter','created'},
+            'Unrecognized GitHub query')
+    listed = 'per_page' in params
+    if listed:
+        require(params['per_page'] == '100', 'Unexpected GitHub inventory limit')
+        params['per_page'] = str(_GH_PAGE)
+    key = {'runs':'workflow_runs','jobs':'jobs','artifacts':'artifacts'}.get(operation.rsplit('/',1)[-1])
+    require(listed == (key is not None), 'Unexpected GitHub inventory route')
+    recent = operation == f'actions/workflows/{OPERATING_WORKFLOW_ID}/runs' and set(params) == {'per_page'}
+    total = None
+    rows, seen = [], set()
+    remaining = _GH_BYTES
+    for page in (1, 2):
+        if listed:
+            params['page'] = str(page)
+        if remaining <= 0:
+            raise GitHubReadError(operation, 'oversized', page)
+        data = github_page(operation, ('?' + urlencode(params)) if params else '', token, page, remaining)
+        remaining -= len(data)
+        if operation.endswith('/logs'):
+            return data
+        value = github_object(operation, page, data)
+        if not listed:
+            return value
+        count = value.get('total_count')
+        if (type(count) is not int or count < 0 or (not recent and count > 100)
+                or (total is not None and count != total)):
+            raise GitHubReadError(operation, 'incomplete_inventory', page)
+        total = count
+        # Standing admission consumes only its existing bounded recent-history window.
+        # All other inventories must be complete. Moving/overlapping pages refuse.
+        needed = min(total, 100)
+        items = value.get(key)
+        if not isinstance(items, list) or len(items) != min(_GH_PAGE, needed - len(rows)):
+            raise GitHubReadError(operation, 'incomplete_inventory', page)
+        for row in items:
+            item_id = row.get('id') if isinstance(row, dict) else None
+            if type(item_id) is not int or item_id <= 0 or item_id in seen:
+                raise GitHubReadError(operation, 'inconsistent_inventory', page)
+            seen.add(item_id)
+        rows.extend(items)
+        if len(rows) == needed:
+            if page > 1:
+                # A filtered run inventory can change while it is being paged.
+                # Verify the opening boundary again before trusting the assembled rows.
+                params['page'] = '1'
+                first = github_object(operation, 1, github_page(
+                    operation, '?' + urlencode(params), token, 1, _GH_BYTES))
+                opening = first.get(key)
+                if (first.get('total_count') != total or not isinstance(opening, list)
+                        or opening != rows[:_GH_PAGE]):
+                    raise GitHubReadError(operation, 'moving_inventory', 1)
+            return {key:rows, 'total_count':total}
+    raise GitHubReadError(operation, 'incomplete_inventory', page)
+
 
 
 def complete(response, key):
@@ -382,11 +513,20 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
                     and utc(run['created_at']) >= utc(policy['first_start_utc'])
                     and run['conclusion'] == prep['conclusion'] == 'failure'
                     and reader.git(['merge-base',source,reviewed]).decode().strip() != reviewed):
-                reader.git(['merge-base','--is-ancestor',previous,reviewed])
-                reader.git(['merge-base','--is-ancestor',previous,source])
+                # Select a reviewed ancestral closure for this exact skipped-build graph.
+                # A pin for one gate version cannot attest different executable bytes.
+                pins = previous if isinstance(previous, list) else [previous]
+                for pin in pins:
+                    reader.git(['merge-base','--is-ancestor',pin,reviewed])
+                for pin in pins:
+                    if (reader.git(['merge-base',pin,source]).decode().strip() == pin
+                            and not reader.git(['diff','--name-only',pin,source,'--',*operating_paths()])):
+                        reviewed = pin
+                        break
+                else:
+                    raise ValueError('Unreviewed prior refusal source')
                 require(not complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), 'artifacts'),
                         'Unexpected prior gate artifacts')
-                reviewed = previous
             reader.git(['diff','--quiet',reviewed,source,'--',*operating_paths()])
             if receipt and run['id'] == receipt['run_id']:
                 require(workflow == active_workflow and prep['conclusion'] == run['conclusion'] == 'failure'
@@ -741,18 +881,14 @@ def supervise(argv, root, *, preflight_seconds=300, acquisition_seconds=1920,
 def scheduled_refusal(exc):
     """Identify a public source check without emitting exception text or runtime values."""
     site = 'admit-term'
-    detail = {}
+    detail = exc.detail if isinstance(exc, GitHubReadError) else {}
     trace = exc.__traceback__
     while trace is not None:
         frame = trace.tb_frame
         if frame.f_globals is globals():
             name = frame.f_code.co_name
-            if name == 'get_github':
-                result = frame.f_locals.get('result')
-                if isinstance(result, subprocess.CompletedProcess) and result.returncode:
-                    status = re.search(rb'\(HTTP ([1-5][0-9]{2})\)', result.stderr or b'')
-                    detail['github_read'] = int(status[1]) if status else 'failed'
-            elif name not in ('main', 'require', 'utc', 'strict_object', 'unique', 'complete'):
+            if name not in ('main', 'require', 'utc', 'strict_object', 'unique', 'complete',
+                            '<lambda>', 'get_github', 'github_page'):
                 site = f'{name}:{trace.tb_lineno}'
         trace = trace.tb_next
     return dict(gate_site=site, **detail)
@@ -852,7 +988,7 @@ def main():
         return 0
     except Exception as exc:
         # Never interpolate an exception body, URL, path or provider payload.
-        detail = scheduled_refusal(exc) if args.phase == 'admit-term' else {}
+        detail = scheduled_refusal(exc) if args.phase == 'admit-term' or isinstance(exc, GitHubReadError) else {}
         print(json.dumps(dict(status='HELD', stage='finite_host_admission_or_preparation',
                               exception_type=type(exc).__name__, **detail)))
         return 2
