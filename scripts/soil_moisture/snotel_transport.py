@@ -288,11 +288,18 @@ class StationTransport:
                         response, error_response = exc, True
                     a["status"] = response.code if error_response else response.status
                     _check(type(a["status"]) is int and 100 <= a["status"] <= 599, "invalid HTTP status")
+                    headers = response.headers
+                    if headers is None or getattr(headers, "defects", ()):
+                        a["retry_after"] = "unknown"
+                    else:
+                        directives = (headers.get_all("Retry-After", []) if hasattr(headers, "get_all")
+                                      else [v for k, v in headers.items() if k.lower() == "retry-after"])
+                        if directives:
+                            a["retry_after"] = directives[0] if len(directives) == 1 else "unknown"
                     if error_response:
                         _check(response.fp is not None and not
                                (type(response.fp) is io.BytesIO and response.fp.getbuffer().nbytes == 0),
                                "HTTP error body accounting unavailable")
-                    a["retry_after"] = response.headers.get("Retry-After") if response.headers else None
                     self._read(response, a, saved)
                     self._remaining()
                     if a["status"] != 200:

@@ -290,12 +290,38 @@ class WorkflowTests(unittest.TestCase):
         r=self.run_candidate()
         self.assertEqual((r['status'],r['attempts'],self.calls),('HELD',0,[]))
 
-    def test_oversized_native_field_stops_first_station(self):
+    def test_local_numeric_rejection_continues_without_publication(self):
         b=s.h._json(self.captures[0]['body']);b[0]['data'][0]['values'][0]['origValue']=10**33
-        self.queue=iter([s.h.canonical(b)])
+        self.queue=iter([s.h.canonical(b), *[c['body'] for c in self.captures[1:]]])
         r=self.run_candidate()
-        self.assertEqual((r['status'],r['attempts'],len(self.calls)),('HELD',1,1))
-        self.assertIn('numeric representation',(self.runroot/'failure.txt').read_text())
+        self.assertEqual((r['status'],r['attempts'],r['completed_stations']),('HELD',32,31))
+        self.assertEqual(r['terminal_transfers'][0], [200,len(s.h.canonical(b)),True,'numeric_bounds',None])
+        self.assertFalse((self.runroot/'transfer').exists())
+        self.assertEqual(self.git.reader().product(PRIOR)[0],self.prior)
+
+    def test_receipt_empty_response_and_remaining_observations(self):
+        self.queue=iter([b'[]', *[c['body'] for c in self.captures[1:]]])
+        r=self.run_candidate()
+        self.assertEqual(r['terminal_transfers'][0], [200,2,True,'valid_empty',None])
+        self.assertEqual((r['status'],r['attempts']),('CANDIDATE_READY',32))
+
+    def test_terminal_provider_and_transport_dispositions(self):
+        for i,(response,kind) in enumerate([
+                (Response(b'upstream',503,{}),'http_failure'),
+                (Response(b'upstream',503,{'Retry-After':'7200'}),'retry_after'),
+                (Response(b'upstream',429,{}),'provider_hold'),
+                (Response(b'upstream',429,{'Retry-After':'uncertain'}),'unknown_directive'),
+                (Response(b'upstream',403,{}),'provider_hold'),
+                (Response(b'{}',200,{}),'invalid_payload'),
+                (Response(b'x',503,{'Content-Length':'2'}),'incomplete'),
+                (urllib.error.URLError('private transport detail'),'transport_failure')]):
+            with self.subTest(kind=kind):
+                self.calls=[];self.queue=iter([response])
+                r=self.run_candidate()
+                self.assertEqual((r['status'], len(self.calls)), ('HELD',1))
+                self.assertEqual(r['terminal_transfers'][0][3],kind)
+                self.assertFalse((self.runroot/'transfer').exists())
+                self.runroot.rename(self.root/str(i))
 
     def test_transport_guard_preserves_subsecond_plan_and_actual_rollback(self):
         plan_time = CLOCK.replace('Z', '.750000Z')
@@ -453,7 +479,9 @@ else:raise AssertionError('OS network denial missing')
             d=strings(json.loads(parsed.stdout));d['on']=d.pop('true',d.get('on'))
         self.assertEqual(set(d['on']),{'workflow_dispatch','schedule'})
         inputs=d['on']['workflow_dispatch']['inputs']
-        self.assertEqual([inputs[n]['default'] for n in ('acquire','publish','bootstrap')],['false']*3)
+        self.assertEqual(set(inputs),{'window_end'})
+        self.assertEqual(inputs['window_end']['required'],'false')
+        self.assertEqual([d['env'][n] for n in ('ACQUIRE','PUBLISH','BOOTSTRAP')],['true','true','false'])
         self.assertEqual(d['permissions'],{});self.assertNotIn('concurrency',d)
         jobs=d['jobs'];self.assertEqual(set(jobs),{'prepare-candidate','publish-to-main'})
         prepare,publish=jobs.values()
@@ -481,4 +509,4 @@ else:raise AssertionError('OS network denial missing')
         self.assertIn('schedule/standing/',gate_step['if'])
         self.assertIn("steps.daily_gate.outputs.already_delivered != 'true'",build_step['if'])
         self.assertIn("steps.prepare.outputs.candidate_ready == 'true'",upload['if'])
-        self.assertIn('$GITHUB_RUN_ATTEMPT',raw)
+        self.assertIn("github.run_attempt == '1'",prepare['if'])

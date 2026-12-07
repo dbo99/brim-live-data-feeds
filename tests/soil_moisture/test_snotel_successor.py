@@ -287,6 +287,62 @@ class SuccessorTests(unittest.TestCase):
         self.runs.append(dict(self.runs[-1],id=900006,run_number=6))
         with self.assertRaisesRegex(ValueError,'Superseded'):self.admit()
 
+    def test_public_receipt_uses_only_reviewed_fields(self):
+        result=dict(candidate_ready=True,attempts=2,consumed_body_bytes=7,observed_prefix_bytes=7,
+                    station='private identity',raw_headers='private headers',
+                    terminal_transfers=[[200,5,True,'valid',None],[200,2,True,'valid_empty',None]])
+        grant=dict(source_sha='a'*40,policy_sha256='b'*64,cutoff='2026-12-06')
+        receipt=f.terminal_record(result,grant,99)
+        self.assertEqual((receipt['outcome'],receipt['bytes'],receipt['observed']),('ready',7,7))
+        self.assertNotIn('private',json.dumps(receipt))
+        result['terminal_transfers'].reverse()
+        self.assertEqual(f.terminal_record(result,grant,99),receipt)
+        result.update(candidate_ready=False,consumed_body_bytes=None,
+                      terminal_transfers=[[200,2,True,'valid_empty',None],[None,None,False,'incomplete',None]])
+        unknown=f.terminal_record(result,grant,99)
+        self.assertEqual((unknown['outcome'],unknown['bytes'],unknown['observed']),('held',None,7))
+        result['terminal_transfers'].reverse()
+        with self.assertRaisesRegex(ValueError,'stopping outcome'):f.terminal_record(result,grant,99)
+        result['terminal_transfers'].reverse()
+        result['terminal_transfers'][1][3]='secret text'
+        with self.assertRaises(ValueError):f.terminal_record(result,grant,99)
+
+    def test_terminal_failure_spends_original_day_for_both_triggers(self):
+        self.standing_fixture()
+        prior=self.runs[-2]
+        prior['conclusion']='failure'
+        prep=self.proofs[prior['id']]['jobs'][0]
+        prep.update(conclusion='failure',steps=[dict(s) for s in self.refusal_steps])
+        prep['steps'][4]['conclusion']='success'
+        prep['steps'][5]['conclusion']='failure'
+        record=dict(run=prior['id'],attempt=1,source=self.source,policy=self.digest,
+                    cutoff='2026-10-03',outcome='held',bytes=13,observed=13,
+                    rows=[[200,8,True,'numeric_bounds',None],[503,5,True,'http_failure',None]])
+        get=self.get
+        def native(path):
+            if path == f"actions/jobs/{prep['id']}/logs":
+                return b'2026-10-05T01:30:00Z '+f.TERMINAL.encode()+json.dumps(record).encode()
+            if path == f"actions/runs/{prior['id']}/artifacts?per_page=100":
+                return dict(artifacts=[],total_count=0)
+            return get(path)
+        self.get=native
+        for event,cron in [('schedule',f.BACKUP_CRON),('workflow_dispatch','')]:
+            with patch.dict(self.env,GITHUB_EVENT_NAME=event,SCHEDULE=cron,WINDOW_END=''), patch.dict(self.runs[-1],event=event):
+                for historical_event in ('schedule','workflow_dispatch'):
+                    with patch.dict(prior,event=historical_event):
+                        self.assertEqual(self.admit()['cutoff'],'2026-10-04')
+        with patch.dict(prior,created_at='2026-10-05T17:30:00Z'),self.assertRaisesRegex(ValueError,'budget day spent'):
+            self.admit()
+        for changes in (dict(bytes=14),dict(policy='0'*64),dict(source='0'*40),dict(attempt=True),
+                        dict(rows=[[503,None,False,'incomplete',None]],bytes=None),
+                        dict(rows=[[429,13,True,'provider_hold',None]]),
+                        dict(rows=[[503,13,True,'unknown_directive',None]]),
+                        dict(rows=[[503,13,True,'retry_after',int(self.clock.timestamp())+100]]),
+                        dict(rows=[[200,13,True,'private response or station identifier',None]])):
+            with patch.dict(record,changes), self.assertRaises(ValueError):self.admit()
+        with patch.dict(record,rows=[[429,13,True,'retry_after',1]]):
+            self.assertEqual(self.admit()['cutoff'],'2026-10-04')
+
     def test_standing_reviewed_zero_spend_after_source_rebind(self):
         self.standing_fixture()
         old = self.source

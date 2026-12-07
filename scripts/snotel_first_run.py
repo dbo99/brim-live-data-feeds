@@ -397,7 +397,84 @@ def confirm_reviewed_zero_spend(receipt, run, prep, first_start, get):
             'Unexpected historical artifacts')
 
 
-def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolling=False):
+TERMINAL = 'SNOTEL_TERMINAL_V1 '
+
+
+def transfer_totals(rows):
+    # This allowlist applies before printing any child-supplied values.
+    from soil_network_workflow import LOCAL_REJECTIONS
+    kinds = {'valid', 'valid_empty', 'http_failure', 'unvalidated', 'incomplete', 'reserved',
+             'retry_after', 'provider_hold', 'unknown_directive', 'invalid_payload', 'provider_payload_error',
+             'transport_failure', *LOCAL_REJECTIONS.values()}
+    require(type(rows) is list and len(rows) <= LIMITS['attempts'], 'Terminal attempt bound')
+    total = 0
+    for row in rows:
+        require(type(row) is list and len(row) == 5, 'Terminal row shape')
+        status, size, complete_body, kind, until = row
+        require((status is None or type(status) is int and 100 <= status <= 599)
+                and (size is None or type(size) is int and 0 <= size <= LIMITS['station_bytes'])
+                and type(complete_body) is bool and isinstance(kind, str) and kind in kinds
+                and (until is None if kind != 'retry_after' else type(until) is int and 0 <= until <= 253402300799),
+                'Invalid terminal classification')
+        if size is None:
+            total = None
+        elif total is not None:
+            total += size
+    return total
+
+
+def terminal_record(result, grant, run_id):
+    observed = result['observed_prefix_bytes']
+    require(type(observed) is int and 0 <= observed <= LIMITS['total_bytes'], 'Invalid observed byte count')
+    rows = result['terminal_transfers']
+    measured = transfer_totals(rows)
+    require(len(rows) == result['attempts'] and measured == result['consumed_body_bytes']
+            and (measured is None or measured == observed),
+            'Incomplete transfer accounting')
+    # The public log omits roster order. Group station outcomes before
+    # the single optional transfer-stopping outcome.
+    from soil_network_workflow import LOCAL_REJECTIONS
+    station_kinds = {'valid', 'valid_empty', *LOCAL_REJECTIONS.values()}
+    require(all(row[3] in station_kinds for row in rows[:-1]), 'Transfer followed a stopping outcome')
+    rows = sorted(rows, key=lambda row: (row[3] not in station_kinds, json.dumps(row)))
+    return dict(run=run_id, attempt=1, source=grant['source_sha'],
+                policy=grant['policy_sha256'], cutoff=grant['cutoff'], rows=rows,
+                bytes=measured, observed=observed, outcome='ready' if result['candidate_ready'] else 'held')
+
+
+def accounted_failure(log, run, policy_digest, start):
+    require(isinstance(log, bytes), 'Missing authenticated preparation log')
+    lines = [line.split(b' ', 1)[1] for line in log.splitlines()
+             if re.match(rb'^\d{4}-\d\d-\d\dT[0-9:.]+Z ', line)]
+    day = (utc(run['created_at']) - timedelta(hours=8)).date()
+    require(day < (start - timedelta(hours=8)).date(), 'SNOTEL budget day spent')
+    records = [strict_object(x[len(TERMINAL):].decode(), 8192) for x in lines if x.startswith(TERMINAL.encode())]
+    require(len(records) == 1, 'Missing or conflicting terminal spending receipt')
+    rec = records[0]
+    require(set(rec) == {'run','attempt','source','policy','cutoff','rows','outcome','bytes','observed'}
+            and type(rec['run']) is int and type(rec['attempt']) is int
+            and (rec['run'],rec['attempt'],rec['source'],rec['policy'],rec['cutoff'],rec['outcome']) ==
+            (run['id'],1,run['head_sha'],policy_digest,(day-timedelta(days=1)).isoformat(),'held'),
+            'Unbound terminal spending receipt')
+    rows = rec['rows']
+    require(transfer_totals(rows) == rec['bytes'] and type(rec['bytes']) is int and rows
+            and type(rec['observed']) is int and rec['observed'] == rec['bytes'] <= LIMITS['total_bytes'],
+            'Unknown terminal spending')
+    from soil_network_workflow import LOCAL_REJECTIONS
+    for index,(status,size,complete_body,kind,until) in enumerate(rows):
+        require(complete_body and size is not None, 'Incomplete provider response')
+        if kind in {'valid', 'valid_empty', *LOCAL_REJECTIONS.values()}:
+            require(status == 200 and size > 0, 'Inconsistent scientific outcome')
+        else:
+            require(index == len(rows)-1 and
+                    ((kind == 'http_failure' and status in (500,502,503,504) and size > 0)
+                     or (kind == 'retry_after' and type(status) is int and status not in (401,403) and 200 <= status < 600
+                         and not 300 <= status < 400 and size > 0 and until <= start.timestamp())),
+                    'Outstanding or unknown provider restriction')
+    return day
+
+
+def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolling=False, policy_digest=None):
     """Account for every actual run since the owner-selected successful delivery."""
     current_number = int(env['GITHUB_RUN_NUMBER'])
     ordered = sorted(rows, key=lambda r: r['run_number'])
@@ -434,6 +511,7 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
         for pin in old_pins:
             reader.git(['merge-base', '--is-ancestor', pin, policy['reviewed_head']])
             prior_workflows.add(reader.git(['rev-parse', pin+':'+WORKFLOW]).decode().strip())
+    charged_days = set()
     term_days = set()
     for run in ordered:
         if policy['version'] != STANDING and run['id'] != anchor['id'] and utc(run['created_at']) >= utc(policy['first_start_utc']):
@@ -462,6 +540,21 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
                 'Incomplete predecessor jobs')
         prep, pub = named['prepare-candidate'], named['publish-to-main']
         if run['id'] != anchor['id'] and pub['conclusion'] == 'skipped' and pub['steps'] == []:
+            if (policy['version'] == STANDING and reviewed_workflow and prep['conclusion'] == run['conclusion'] == 'failure'
+                    and graph(prep, prep_names, ['success']*5 + ['failure','skipped','success','success'])
+                    and (policy.get('reviewed_zero_spend') or {}).get('run_id') != run['id']):
+                trusted = policy['reviewed_head']
+                try:
+                    reader.git(['merge-base','--is-ancestor',trusted,source])
+                    reader.git(['diff','--quiet',trusted,source,'--',*operating_paths()])
+                except (ValueError, subprocess.CalledProcessError) as exc:
+                    raise ValueError('Failed acquisition lacks authenticated terminal source') from exc
+                require(not complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), 'artifacts'),
+                        'Unexpected failed acquisition artifact')
+                charged = accounted_failure(get(f"actions/jobs/{prep['id']}/logs"), run, policy_digest, start)
+                require(charged not in charged_days, 'Duplicate historical spending')
+                charged_days.add(charged)
+                continue
             require(run['event'] == 'schedule' or (policy['version'] == STANDING and incumbent), 'Unresolved manual spend')
             if prep['conclusion'] == 'skipped' and run['conclusion'] in ('skipped','success') and prep['steps'] == []:
                 continue
@@ -543,6 +636,8 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
             _, prior_start, prior_end, _ = slot(policy, env, utc(run['created_at']))
             require(prior_start < start and utc(published['completed_at']) <= prior_end
                     and day > deliveries[-1][0], 'Duplicate or out-of-term acquisition')
+        require(day + timedelta(days=1) not in charged_days, 'Duplicate historical delivery spending')
+        charged_days.add(day + timedelta(days=1))
         deliveries.append((day, source, utc(published['started_at']), utc(published['completed_at'])))
     return deliveries
 
@@ -714,7 +809,7 @@ def admit_successor(env, phase, raw, reader, get, clock):
         return {key: row[key] for key in anchor_fields}
     if term:
         deliveries = term_deliveries(reader, policy, env, compact(anchor), [compact(row) for row in runs], start, end, get,
-                                     rolling=standing and anchor['id'] != bootstrap_run)
+                                     rolling=standing and anchor['id'] != bootstrap_run, policy_digest=digest)
         current = check_product_lineage(reader, policy, source, index, cutoff, deliveries)
     else:
         check_history(policy, env, index, start, compact(anchor), [compact(row) for row in runs], get)
@@ -923,6 +1018,10 @@ def main():
             'failure_phase', 'error_type')}
         summary.update(child_exit=receipt['child_exit'], supervision_reason=receipt['reason'])
         print(json.dumps(summary, sort_keys=True))
+        if (result.get('synthetic') is False and receipt['reason'] is None and
+                (receipt['child_exit'], result.get('status')) in ((0,'CANDIDATE_READY'),(2,'HELD'))):
+            terminal = terminal_record(result, grant, int(os.environ['GITHUB_RUN_ID']))
+            print(TERMINAL + json.dumps(terminal, separators=(',',':'), sort_keys=True))
         require(receipt['reason'] is None and receipt['child_exit'] == 0 and
                 result.get('status') == 'CANDIDATE_READY' and result.get('synthetic') is False
                 and result.get('completed_stations') == result.get('attempts') == 32, 'Preparation held')
