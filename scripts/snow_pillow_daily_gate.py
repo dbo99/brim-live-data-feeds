@@ -14,7 +14,7 @@ from cdec_backoff import CLEAR, validate_owner
 from cdec_live import REPO_ID, can_claim
 from cdec_live_jobs import (SWE410_GRAPH, SWE410_OWNER, available_evidence, incident_graph,
                             incident_release, phase_receipt, recorded_outcome, spend_name, utc,
-                            PREVIOUS_SPEND_SOURCE, verify_reviewed_child)
+                            PREVIOUS_SPEND_SOURCE, PR102_SOURCE, verify_reviewed_child)
 from cdec_record import GitRecord, encode, oid
 from cdec_session import spend_totals
 
@@ -458,7 +458,7 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
         latest = stamp
         git("merge-base", "--is-ancestor", run["head_sha"], current["head_sha"])
         bootstrap_run = run["id"] == anchor_id
-        prior_closure = historical_gate = prior_recorder = False
+        prior_closure = historical_gate = prior_recorder = pr102_history = False
         if bootstrap_run:
             require(stamp.astimezone(PACIFIC).date() < first and live_product == bootstrap,
                     "Wrong SWE bootstrap predecessor")
@@ -481,7 +481,10 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
                         git("rev-parse",run["head_sha"] + ":" + gate_path) == OLD_GATE)
                     if not prior_closure and not historical_gate:
                         prior_recorder = not git("diff","--name-only",PREVIOUS_SPEND_SOURCE,run["head_sha"],"--",*SOURCE)
-                        prior_closure = prior_recorder
+                        if not prior_recorder:
+                            pr102_history = not git("diff", "--name-only", PR102_SOURCE,
+                                                    run["head_sha"], "--", *SOURCE)
+                        prior_closure = prior_recorder or pr102_history
                     require(prior_closure or historical_gate, "Unreviewed intervening SWE source")
         prep, pub = completed_jobs(run, get)
         for job in (prep, pub):
@@ -503,9 +506,12 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
                     "Unproved pre-acquisition refusal under previous SWE gate")
             continue
         if not bootstrap_run and skipped_acquisition(run, prep, pub, standing=True):
+            if pr102_history:
+                artifacts = complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
+                require(not artifacts, "Conflicting evidence for previous unspent SWE run")
             continue
         if not bootstrap_run and run["conclusion"] == "failure":
-            require(not prior_closure or prior_recorder or run["id"] == SWE410_OWNER["run"], "Unreviewed failure supervisor")
+            require(not prior_closure or prior_recorder or pr102_history or run["id"] == SWE410_OWNER["run"], "Unreviewed failure supervisor")
             spent_failure(run, prep, pub, get)
             failed_day = stamp.astimezone(PACIFIC).date()
             require(failed_day not in spent_days, "Duplicate failed SWE spending")

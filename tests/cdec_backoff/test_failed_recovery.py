@@ -21,6 +21,26 @@ class FailureRecovery(unittest.TestCase):
     ticket = "1"*40
     unknown = ["CDEC", -1, 0, "transport_error", "unknown", False]
 
+    def test_terminal_source_transition_requires_full_reviewed_closure(self):
+        paths = jobs.SOURCE_PATHS + (jobs.PATHS["reservoir"], "scripts/build_cdec_reservoir_latest.R")
+        current, historical = "1" * 40, "2" * 40
+        changed = set()
+
+        def identity(api, revision, subset):
+            return {path: "new" if revision == current else
+                    "altered" if revision == historical and path in changed else "old"
+                    for path in subset}
+
+        with patch.object(jobs, "source_identity", side_effect=identity):
+            self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
+            with self.assertRaisesRegex(Hold, "Invalid Git identity"):
+                jobs.reviewed_terminal_source(None, "unknown", "unknown", paths)
+            for path in (*gate.SOURCE, *paths):
+                with self.subTest(path=path):
+                    changed.add(path)
+                    self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
+                    changed.clear()
+
     def test_accounting_child_cannot_grant_access(self):
         state = dict(CLEAR, state="unresolved", owner=self.owner, ticket=self.ticket, spent_sha256="b"*64)
         self.assertEqual(public_state(state), state)

@@ -356,6 +356,55 @@ class GenerationChain(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         gate.standing_generation(reviewed,bootstrap,31,start,current,get,"start")
 
+    def test_previous_standing_closure_and_unspent_evidence(self):
+        # Keep the original product and its receipt while two source releases
+        # change the producer. No intermediate publication is available.
+        for contents in ("previous collector", "current collector"):
+            Path(gate.SOURCE[0]).write_text(contents)
+            gate.git("commit", "-qam", contents)
+        current_source = gate.git("rev-parse", "HEAD")
+        previous_source = gate.git("rev-parse", "HEAD^")
+        refused = dict(self.prior, head_sha=previous_source, conclusion="failure")
+        current = dict(self.current, head_sha=current_source)
+        artifacts = []
+
+        def get(path):
+            if path.endswith("/runs?per_page=100"):
+                return dict(total_count=3, workflow_runs=[current, refused, self.anchor_run])
+            if path.endswith("/32/artifacts?per_page=100"):
+                return dict(total_count=len(artifacts), artifacts=artifacts)
+            self.fail(path)
+
+        def steps(names, result):
+            return [dict(name=n, number=i+1, status="completed", conclusion=result)
+                    for i, n in enumerate(names)]
+
+        def completed(run, _):
+            if run["id"] == refused["id"]:
+                return (dict(conclusion="failure", steps=steps(gate.CANDIDATE_STEPS, "skipped")),
+                        dict(conclusion="skipped", steps=[]))
+            publish = ("Verify SWE term and predecessor before publication",
+                       "Reconcile and publish Snow Pillow candidate onto current main",
+                       "Read back the published generation", "Retain the verified generation for successor admission")
+            return (dict(conclusion="success", steps=steps(gate.CANDIDATE_STEPS, "success")),
+                    dict(conclusion="success", steps=steps(publish, "success")))
+
+        def admit():
+            return gate.standing_generation(current_source, self.anchor, self.anchor_run["id"],
+                                            date(2026, 11, 26), current, get, "start")
+
+        with (patch.dict(os.environ, SWE_CLEARANCE="standing/fixture"),
+              patch.object(gate, "PR96", self.anchor), patch.object(gate, "PREVIOUS_SPEND_SOURCE", self.anchor),
+              patch.object(gate, "PR102_SOURCE", previous_source),
+              patch.object(gate, "completed_jobs", side_effect=completed),
+              patch.object(gate, "generation_label", return_value=self.anchor)):
+            self.assertEqual(admit(), (self.anchor, False))
+            artifacts.append(dict(id=2001))
+            with self.assertRaisesRegex(ValueError, "Conflicting evidence"):
+                admit()
+            with patch.object(gate, "PR102_SOURCE", self.anchor), self.assertRaisesRegex(ValueError, "Unreviewed"):
+                admit()
+
     def test_standing_workflow_provider_free_duplicate_and_revocation(self):
         workflow = (ROOT/gate.WORKFLOW).read_text()
         prep, publish = workflow.split("  publish-to-main:")
