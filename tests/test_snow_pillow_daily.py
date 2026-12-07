@@ -42,6 +42,46 @@ class DailySlot(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate.slot(dict(self.env, SWE_CRON=env["SWE_CRON"]), later, "start", later)
 
+    def test_manual_button_and_crons_share_one_standing_slot(self):
+        policy = self.env["SWE_CLEARANCE"].replace("schedule/2026-11-26/2026-11-30","standing/2026-11-26")
+        manual = dict(self.env, SWE_CLEARANCE=policy+"/invalid", GITHUB_EVENT_NAME="workflow_dispatch", SWE_CRON="")
+        with self.assertRaises(ValueError):
+            gate.slot(dict(manual,SWE_CLEARANCE=policy), self.created, "start", self.created)
+        updated = policy.replace("/123", "/after-123")
+        for phase in ("start", "acquire", "publish"):
+            expected = gate.slot(dict(self.env,SWE_CLEARANCE=updated), self.created, phase, self.created)
+            for event,cron in (("workflow_dispatch",""),("schedule","47 23 * * *")):
+                env = dict(self.env,SWE_CLEARANCE=updated,GITHUB_EVENT_NAME=event,SWE_CRON=cron)
+                self.assertEqual(gate.slot(env,self.created,phase,self.created),expected)
+                for overrides in (dict(NRCS_HOLD="true"),dict(GITHUB_RUN_ATTEMPT="2"),dict(SWE_CLEARANCE="")):
+                    with self.assertRaises(ValueError):
+                        gate.slot(dict(env,**overrides),self.created,phase,self.created)
+
+    def test_blocked_cdec_before_manual_acquisition(self):
+        from cdec_backoff import Hold, ORIGIN
+        source = "a"*40
+        policy = f"standing/2026-11-26/{source}/{'b'*40}/after-123"
+        owner = dict(feed="reservoir",run=7,attempt=1,job=8,source=source)
+        current = dict(id=9,workflow_id=gate.SWE_ID,head_sha=source,head_branch="main",
+                       event="workflow_dispatch",run_attempt=1,status="in_progress",
+                       created_at=self.created.isoformat(),run_number=12)
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)/"env"
+            env = dict(self.env,SWE_CLEARANCE=policy,GITHUB_EVENT_NAME="workflow_dispatch",
+                       GITHUB_RUN_ID="9",GITHUB_SHA=source,GITHUB_ENV=str(output))
+            with (patch.dict(os.environ,env),patch.object(gate,"git",return_value=source),
+                  patch.object(gate,"github",return_value=current),patch.object(gate,"nonconflict"),
+                  patch.object(gate,"standing_generation",return_value=("b"*40,False)),
+                  patch.object(gate,"predecessor",return_value=False),
+                  patch.object(gate,"datetime",wraps=datetime) as clock,patch.object(gate,"GitRecord") as store):
+                clock.now.return_value=self.created
+                for state in (dict(scope=ORIGIN,state="owned",owner=owner),
+                              dict(scope=ORIGIN,state="unresolved",owner=owner,ticket="f"*40,spent_sha256="e"*64)):
+                    store.return_value.read.return_value=("d"*40,state)
+                    with self.assertRaises(Hold):
+                        gate.main("acquire")
+                    self.assertFalse(output.exists())
+
     def test_standing_overnight_arrivals_and_midnight_queue(self):
         standing = self.env["SWE_CLEARANCE"].replace("schedule/2026-11-26/2026-11-30", "standing/2026-12-03")
         env = dict(self.env, SWE_CLEARANCE=standing)
@@ -308,6 +348,89 @@ class GenerationChain(unittest.TestCase):
             admit()
         history[-1] = dict(current, id=11000, run_number=553)
         with self.assertRaisesRegex(ValueError, "superseded"): admit()
+
+    def test_settled_events_share_day_and_authenticate_publisher_readback(self):
+        import hashlib
+        policy = f"standing/2026-11-26/{self.anchor}/{self.anchor}/after-31"
+        identity = dict(path=gate.WORKFLOW, repository=dict(id=gate.REPO_ID),
+                        head_repository=dict(id=gate.REPO_ID))
+        current = dict(self.current, **identity, created_at="2026-11-27T02:00:00Z")
+        prior = dict(self.prior, **identity)
+        boundary = dict(self.anchor_run, **identity)
+        marker = "Retain SWE generation " + self.anchor + "-" + hashlib.sha256(policy.encode()).hexdigest()
+        def steps(names):
+            return [dict(number=i, status="completed", name=n, conclusion="success")
+                    for i, n in enumerate(names, 1)]
+        self.prep["steps"] = steps(gate.CANDIDATE_STEPS)
+        self.pub["steps"] = steps(("Verify SWE term and predecessor before publication",
+                                   "Reconcile and publish Snow Pillow candidate onto current main",
+                                   "Read back the published generation", marker))
+        rows = [current, prior, boundary]
+        def get(path):
+            if path == f"actions/workflows/{gate.SWE_ID}/runs?per_page=100":
+                return dict(total_count=len(rows), workflow_runs=rows)
+            if path == "actions/runs/32/jobs?filter=all&per_page=100":
+                return dict(total_count=2, jobs=[self.prep, self.pub])
+            if path == "actions/runs/99/jobs?filter=all&per_page=100":
+                return dict(total_count=1, jobs=[dict(self.prep,run_id=99,status=waiting_status)])
+            self.fail("Unexpected historical or artifact read " + path)
+        def admit():
+            with patch.dict(os.environ, SWE_CLEARANCE=policy):
+                return gate.standing_generation(self.anchor, self.anchor, 31, date(2026,11,26),
+                                                current, get, "acquire")
+        for earlier, later in (("schedule", "workflow_dispatch"), ("workflow_dispatch", "schedule")):
+            prior["event"], current["event"] = earlier, later
+            self.assertEqual(admit(), (self.anchor, True))
+            with patch.dict(current, created_at="2026-11-28T02:00:00Z"):
+                self.assertEqual(admit(), (self.anchor, False))
+        with patch.dict(self.pub["steps"][-1], name=marker[:-1]), self.assertRaisesRegex(ValueError, "readback"):
+            admit()
+        for field in (dict(status="in_progress"), dict(run_attempt=2), dict(path="other"),
+                      dict(head_repository=dict(id=42)), dict(conclusion="cancelled")):
+            with patch.dict(prior, field), self.assertRaises(ValueError):
+                admit()
+        pending = dict(current, id=99, run_number=current["run_number"]+1, status="queued")
+        rows.insert(0, pending)
+        with patch.object(gate, "queued_under_lock", return_value=True):
+            self.assertEqual(admit(), (self.anchor, True))
+            with patch.dict(pending, status="in_progress"):
+                waiting_status = "pending"
+                self.assertEqual(admit(), (self.anchor, True))
+                waiting_status = "in_progress"
+                with self.assertRaisesRegex(ValueError, "superseded"):
+                    admit()
+            with patch.dict(pending, workflow_id=398301342), self.assertRaisesRegex(ValueError, "superseded"):
+                admit()
+        with patch.object(gate, "queued_under_lock", return_value=False), self.assertRaisesRegex(ValueError, "superseded"):
+            admit()
+        rows.pop(0)
+        rows.remove(prior)
+        with self.assertRaisesRegex(ValueError, "history"):
+            admit()
+
+    def test_settlement_handles_release_without_accepting_post_release_drift(self):
+        Path(gate.SOURCE[0]).write_text("new reviewed source")
+        gate.git("commit", "-qam", "Release changed source")
+        source = gate.git("rev-parse", "HEAD")
+        identity = dict(path=gate.WORKFLOW, repository=dict(id=gate.REPO_ID),
+                        head_repository=dict(id=gate.REPO_ID))
+        current = dict(self.current, **identity, head_sha=source)
+        boundary = dict(self.prior, **identity, conclusion="failure")
+        rows = [current, boundary]
+        def get(path):
+            self.assertEqual(path, f"actions/workflows/{gate.SWE_ID}/runs?per_page=100")
+            return dict(total_count=len(rows), workflow_runs=rows)
+        policy = f"standing/2026-11-27/{source}/{self.anchor}/after-32"
+        def admit():
+            with patch.dict(os.environ, SWE_CLEARANCE=policy):
+                return gate.standing_generation(source, self.anchor, 32, date(2026,11,27), current,get,"start")
+        self.assertEqual(admit(), (self.anchor, False))
+        with patch.dict(boundary, created_at=current["created_at"]), self.assertRaisesRegex(ValueError, "checkpoint"):
+            admit()
+        current["run_number"] += 1
+        rows.insert(1,dict(boundary,id=40,run_number=current["run_number"]-1))
+        with self.assertRaisesRegex(ValueError, "Unreviewed post-checkpoint"):
+            admit()
 
     def test_checked_in_source_before_standing_activation(self):
         # An old publication is followed by a source-only release and a
@@ -747,6 +870,7 @@ class FailureAccounting(unittest.TestCase):
                         conclusion="success") for i,n in enumerate(names)])
         raw=self.measured_exit()
         for stamp,expected in (("2026-12-04T11:00:00Z",True),("2026-12-05T11:00:00Z",False)):
+            failed["event"]="schedule"
             current=event(112,411,stamp,status="in_progress")
             def get(path):
                 if path.startswith("actions/workflows/"):
@@ -765,6 +889,21 @@ class FailureAccounting(unittest.TestCase):
             ):
                 self.assertEqual(gate.standing_generation("a"*40,published,anchor_id,date(2026,12,1),
                                  current,get,"start"),(published,expected))
+
+            # The same authenticated ledger also consumes the day under checkpoint
+            # authority when the operator used the manual button.
+            for row in (current,failed,anchor):
+                row.update(path=gate.WORKFLOW, repository=dict(id=gate.REPO_ID),
+                           head_repository=dict(id=gate.REPO_ID))
+            failed["event"]="workflow_dispatch"
+            with (patch.dict(os.environ,SWE_CLEARANCE=f"standing/2026-12-01/{'a'*40}/{published}/after-{anchor_id}"),
+                  patch.object(gate,"git",return_value=""), patch.object(gate,"product_commit",return_value=published),
+                  patch.object(gate,"completed_jobs",return_value=(prep,pub)),
+                  patch.object(gate,"artifact_bytes",return_value=raw)):
+                self.assertEqual(gate.standing_generation("a"*40,published,anchor_id,date(2026,12,1),
+                                 current,get,"start"),(published,expected))
+                with patch.object(gate,"artifact_bytes",return_value=raw+b"changed"), self.assertRaisesRegex(ValueError,"digest"):
+                    gate.standing_generation("a"*40,published,anchor_id,date(2026,12,1),current,get,"start")
 
 
 class NativeHTTP(unittest.TestCase):

@@ -537,32 +537,34 @@ ownership.
 - **Workflow:** [`.github/workflows/build-snow-pillow-latest.yml`](../.github/workflows/build-snow-pillow-latest.yml).
 - **Producer:** [`scripts/build_snow_pillow_latest.R`](../scripts/build_snow_pillow_latest.R).
 - **Sources:** USDA NRCS AWDB/SNOTEL and CDEC snow sensors.
-- **Standing operation:** `SWE_PROVIDER_CLEARANCE` accepts
-  `standing/first-Pacific-date/reviewed-source-SHA/prior-product-SHA/successful-run-ID`.
-  The 22:20 and 23:47 UTC schedules share one first acquisition per eligible
-  Pacific day. Reconcile backwards to the last verified four-file generation.
-  The finite scheduled form permits up to 28 consecutive Pacific
-  dates using the existing repository variable `SWE_PROVIDER_CLEARANCE` in
-  the form `schedule/first-date/last-date/reviewed-source-SHA/prior-product-SHA/last-reviewed-run-ID`.
-  Use ISO dates and complete Git commit IDs. A separately approved manual term
-  uses `workflow_dispatch` and one date. The run ID identifies the last
-  reconciled terminal SWE run on an earlier Pacific date. Check consecutive
-  actual workflow history from that anchor. Before installing or renewing a term,
-  reconcile prior spending, provider restrictions, capacity and the four-file
-  main generation. Do not overlap terms or reissue an unresolved acquisition.
-  `SCAN_PROVIDER_HOLD` must be explicitly false.
-- **Admission:** A main first attempt created at or after the 22:20 UTC target
-  may acquire later on the same Pacific day. The collector uses that date as
-  its inclusive query end. Its native completed-day coverage rules still apply.
-  Setup, acquisition and publication require respectively more than 80, 50 and
-  20 minutes before Pacific midnight. Refuse repeated source days and water-year
-  changes until the new year's predecessor has separate seasonal acceptance.
-  Each phase verifies current main source and all four predecessor blobs.
-  Each successful publisher reads back its run-tagged commit or confirms the
-  previous generation on a validated no-op. Either outcome spends the day. The
-  publisher retains the generation SHA in a run-scoped generation receipt for 35 days. Successors
-  validate that receipt and the first-attempt job history from the approved
-  term. An interrupted build, unknown spend or missing generation holds the term.
+- **Standing operation:** A release may bind `SWE_PROVIDER_CLEARANCE` to
+  `standing/first-Pacific-date/reviewed-source-SHA/last-good-product-SHA/after-settled-run-ID`.
+  The last field is the literal `after-` followed by the terminal GitHub run ID.
+  The Run workflow button on main and the 22:20 and 23:47 UTC schedules then
+  share one acquisition per Pacific budget day. A completed or spent day exits
+  before acquisition. An unresolved attempt blocks both entry points.
+- **Source release:** Run `python3 -B scripts/snow_pillow_daily_gate.py review-checkpoint`
+  with read access to the repository and the incumbent main history available locally.
+  Before replacing authority, reconcile under the incumbent source, verify the
+  returned four-file generation, provider state and terminal run, and fence
+  the transition. Recheck those bindings at installation. Begin on a later
+  Pacific day. The owner approves the successor source and standing clearance.
+  Preserve the release receipt and the original operational evidence.
+- **History and admission:** Successors check consecutive first attempts back
+  to the last authenticated delivery or the explicit settlement. Successful
+  publisher job metadata binds the read-back Git generation and authority digest.
+  A validated no-op also consumes the day. New failure ledgers and their provider
+  dispositions still require independent authentication. Generation artifacts
+  remain available for 35 days. A standing policy ending in a numeric bootstrap
+  ID retains its scheduled-only contract and generation-artifact checks. Finite
+  scheduled terms cover up to 28 dates, and finite manual terms cover one date.
+- **Timing:** For standing operation the actual event creation fixes the
+  Pacific budget day. Before the nominal 22:20 UTC opportunity the query ends
+  on the preceding Pacific date. Later arrivals use the budget date, subject
+  to native completed-day eligibility. The start, acquisition and publication
+  gates require more than 80, 50 and 20 minutes, respectively, before Pacific
+  midnight. Check actual main, the four predecessor blobs, current-water-year
+  continuity and an explicitly false `SCAN_PROVIDER_HOLD` before spending.
 - **Coordination and revocation:** Serialize SWE preparation. Before acquisition,
   inspect actual SWE, SCAN, SNOTEL SMS and CDEC reservoir preparation jobs.
   A completed preparation may publish independently. An incomplete inventory

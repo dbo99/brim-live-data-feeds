@@ -578,17 +578,18 @@ def failure_evidence(api, env, owner, ticket, download=None):
     validate_owner(owner)
     check(owner["feed"] == "swe" and owner["attempt"] == 1, "Wrong failure owner")
     from snow_pillow_daily_gate import SOURCE
-    if owner["source"] != env["GITHUB_SHA"]:
-        closure = source_identity(api, owner["source"], SOURCE)
-        check(closure == source_identity(api, PREVIOUS_SPEND_SOURCE, SOURCE)
-              or closure == source_identity(api, env["GITHUB_SHA"], SOURCE), "Unreviewed failure supervisor")
     base = f"actions/runs/{owner['run']}/attempts/1"
     run = api("GET", base)
     check(run["workflow_id"] == WORKFLOW_IDS["swe"] and run["path"] == PATHS["swe"]
           and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
           and run["id"] == owner["run"] and run["head_sha"] == owner["source"]
-          and run["head_branch"] == "main" and run["event"] == "schedule" and run["run_attempt"] == 1
+          and run["head_branch"] == "main" and run["event"] in ("schedule", "workflow_dispatch")
+          and run["run_attempt"] == 1
           and run["status"] == "completed" and run["conclusion"] == "failure", "Incomplete failed SWE attempt")
+    if owner["source"] != env["GITHUB_SHA"]:
+        closure = source_identity(api, owner["source"], SOURCE)
+        check(closure == source_identity(api, env["GITHUB_SHA"], SOURCE) or
+              (run["event"] == "schedule" and closure == source_identity(api, PREVIOUS_SPEND_SOURCE, SOURCE)), "Unreviewed failure supervisor")
     page = api("GET", base + "/jobs?per_page=100")
     jobs = {j["name"]: j for j in page["jobs"]}
     check(len(jobs) == len(page["jobs"]) == page["total_count"] == 2
