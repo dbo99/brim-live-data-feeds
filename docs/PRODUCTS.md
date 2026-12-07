@@ -1345,6 +1345,14 @@ fully accounted failed acquisition under the same standing source and policy.
 An active restriction, incomplete accounting, missing evidence or conflicting
 receipt holds admission. Both triggers consume the same daily allowance.
 
+A separately approved, digest-bound standing policy may reconcile one historical
+spent failure using its original private evidence and authenticated native job
+history. The original charge remains on its budget day. An unknown historical
+directive has no inferred expiry. Admission still requires the current shared
+provider hold and matching standing clearance to be readable and clear, along
+with the normal source, predecessor, history, coordination and resource checks.
+The private disposition and original evidence stay outside the published product.
+
 Only the two validated product files and
 shared integrity metadata can become an artifact. The separate main-only writer
 uses the existing publisher queue and owns no other feed paths.

@@ -307,6 +307,79 @@ class SuccessorTests(unittest.TestCase):
         result['terminal_transfers'][1][3]='secret text'
         with self.assertRaises(ValueError):f.terminal_record(result,grant,99)
 
+    def test_historical_charge_preserves_original_spending_and_prefers_native_evidence(self):
+        self.standing_fixture()
+        run=dict(self.runs[-2],event='workflow_dispatch',conclusion='failure')
+        prep,pub=self.proofs[run['id']]['jobs']
+        prep.update(conclusion='failure',steps=[dict(s) for s in self.refusal_steps])
+        prep['steps'][4]['conclusion']='success'
+        prep['steps'][5]['conclusion']='failure'
+        reported=dict(status='HELD',failure_phase='station_capture_validation',supervision_reason=None,
+                      child_exit=2,candidate_ready=False,synthetic=False,attempts=2,
+                      consumed_body_bytes=123,completed_stations=1)
+        log=b'2026-10-05T01:32:00Z '+json.dumps(reported).encode()+b'\n'
+        sha=lambda data: hashlib.sha256(data).hexdigest()
+        original=dict(run,repository={'full_name':f.REPO},path=f.WORKFLOW)
+        incident=dict(policy_sha256=self.digest,original_log_sha256=sha(log),
+                      disposition='SPENT_UNRESOLVED_PROVIDER_DIRECTIVE',reported=reported,budget_day='2026-10-04')
+        witnesses={name:json.dumps(obj) for name,obj in [
+            ('run.json',original),('jobs.json',self.proofs[run['id']]),
+            ('artifacts.json',dict(total_count=0,artifacts=[])),('INCIDENT.json',incident)]}
+        hashes={name:sha(raw.encode()) for name,raw in witnesses.items()}
+        hashes['job.log']=sha(log)
+        record=dict(scope='offline_single_incident',residual_uncertainty='accepted_for_proposal_only',
+                    directive='UNKNOWN',directive_expiry=None,spent_day='2026-10-04',source=run['head_sha'],
+                    job=prep['id'],run=run['id'],number=run['run_number'],attempt=1,repository=f.REPO,
+                    workflow=f.WORKFLOW,workflow_id=run['workflow_id'],incumbent_policy_sha256=self.digest,
+                    charged_attempts=2,measured_bytes=123,validated_stations=1,witnesses=hashes)
+        def charge(now,body=log):
+            return f.historical_charge(dict(witnesses=witnesses),record,run,prep,pub,body,f.utc(now))
+        self.assertEqual(str(charge('2026-10-05T19:00:00Z')),'2026-10-04')
+        with self.assertRaisesRegex(ValueError,'budget day spent'):charge('2026-10-05T01:55:00Z')
+        with patch.dict(record,measured_bytes=0),self.assertRaises(ValueError):charge('2026-10-05T19:00:00Z')
+        with patch.dict(record,directive_expiry=1),self.assertRaises(ValueError):charge('2026-10-05T19:00:00Z')
+        terminal=log+b'2026-10-05T01:32:00Z '+f.TERMINAL.encode()+b'{}'
+        incident['original_log_sha256']=hashes['job.log']=sha(terminal)
+        witnesses['INCIDENT.json']=json.dumps(incident)
+        hashes['INCIDENT.json']=sha(witnesses['INCIDENT.json'].encode())
+        with self.assertRaisesRegex(ValueError,'Native terminal evidence'):
+            charge('2026-10-05T19:00:00Z',terminal)
+
+    def test_disposition_needs_live_provider_hold_and_digest_bound_clearance(self):
+        digest='a'*64
+        values={'SCAN_PROVIDER_HOLD':'false','SNOTEL_SMS_NRCS_CLEARANCE':'schedule/standing/'+digest}
+        def get(path):
+            name=path.removeprefix('actions/variables/')
+            return {'name':name,'value':values.get(name)}
+        f.check_current_disposition_controls(get,digest)
+        for name,value in [('SCAN_PROVIDER_HOLD','true'),('SCAN_PROVIDER_HOLD',None),
+                           ('SNOTEL_SMS_NRCS_CLEARANCE','schedule/standing/'+'b'*64),
+                           ('SNOTEL_SMS_NRCS_CLEARANCE',None)]:
+            with patch.dict(values,{name:value}), self.assertRaises(ValueError):
+                f.check_current_disposition_controls(get,digest)
+        def denied(path):
+            raise f.GitHubReadError(path,'http',1,1,403)
+        with self.assertRaises(f.GitHubReadError):f.check_current_disposition_controls(denied,digest)
+
+    def test_disposition_grant_cannot_refresh_age_at_consumption(self):
+        self.standing_fixture()
+        grant=self.admit()
+        text='{}'
+        bundle=dict(record=text,digest=hashlib.sha256(text.encode()).hexdigest(),witnesses={})
+        raw=json.dumps(dict(self.policy,historical_disposition=bundle),separators=(',',':'))
+        digest=hashlib.sha256(raw.encode()).hexdigest()
+        self.env['NRCS_CLEARANCE']='schedule/standing/'+digest
+        path=self.repo/'private-receipt.json'
+        for seconds,valid in [(0,True),(60,True),(61,False),(-1,False)]:
+            adjusted=dict(grant,policy_sha256=digest,checks_started_at=self.clock.timestamp()-seconds)
+            path.write_text(json.dumps(dict(grant=adjusted,run=self.env['GITHUB_RUN_ID'],
+                                            admitted_at=self.clock.timestamp())))
+            if valid:
+                self.assertEqual(f.consume_term_admission(self.env,raw,path,self.clock),adjusted)
+            else:
+                with self.assertRaisesRegex(ValueError,'Expired or missing disposition checks'):
+                    f.consume_term_admission(self.env,raw,path,self.clock)
+
     def test_terminal_failure_spends_original_day_for_both_triggers(self):
         self.standing_fixture()
         prior=self.runs[-2]
