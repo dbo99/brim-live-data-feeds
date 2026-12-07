@@ -371,6 +371,12 @@ class SuccessorTests(unittest.TestCase):
             admit()
         self.policy[field] = old
         self.assertEqual(admit()['cutoff'], '2026-10-04')
+        if field == 'prior_gate_source':
+            with patch.dict(self.policy, {field:[self.source,old]}):
+                self.assertEqual(admit()['cutoff'],'2026-10-04')
+            for pins in ([], [old,old], [self.source], [old,False]):
+                with self.subTest(pins=pins), patch.dict(self.policy,{field:pins}), self.assertRaises(ValueError):
+                    admit()
         for value in ('invalid', self.source):
             with patch.dict(self.policy,{field:value}),self.assertRaises(ValueError):
                 admit()
@@ -383,20 +389,88 @@ class SuccessorTests(unittest.TestCase):
         with patch.dict(pub,conclusion='success'),self.assertRaises(ValueError):
             admit()
 
-    def test_scheduled_refusal_reports_only_public_check_and_http_status(self):
-        # A gate lookup can fail before any receipt is available. Neither stderr
-        # nor a caller's exception body is suitable for the public job log.
-        reply = subprocess.CompletedProcess([], 1, b'', b'private text (HTTP 403)')
-        with patch.dict('os.environ', HOME=str(self.repo)), patch.object(f.subprocess,'run',return_value=reply):
+    def test_github_read_refusal_identifies_route_without_body(self):
+        reply = subprocess.CompletedProcess([], 0, b'403\n', b'private error')
+        with patch.object(f.subprocess, 'run', return_value=reply) as transport:
             try:
-                f.require_enabled(lambda path: f.get_github(path,'fixture'))
-            except ValueError as exc:
+                f.require_enabled(lambda path: f.get_github(path, 'fixture-token'))
+            except f.GitHubReadError as exc:
                 detail = f.scheduled_refusal(exc)
             else:
-                self.fail('read should fail')
-        self.assertRegex(detail.pop('gate_site'),r'^require_enabled:[0-9]+$')
-        self.assertEqual(detail, {'github_read':403})
+                self.fail('denied operation admitted')
+        self.assertRegex(detail.pop('gate_site'), r'^require_enabled:[0-9]+$')
+        self.assertEqual(detail, dict(github_operation=f'actions/workflows/{f.OPERATING_WORKFLOW_ID}',
+                github_read='http', github_http=403, github_page=1, github_attempt=1))
+        self.assertEqual(transport.call_count, 1)
+        self.assertNotIn('fixture-token', str(transport.call_args.args))
+        self.assertNotIn('fixture-token', str(transport.call_args.kwargs['env']))
         self.assertEqual(f.scheduled_refusal(ValueError('private text')), {'gate_site':'admit-term'})
+
+    def test_github_reads_retry_only_bounded_transient_failures(self):
+        def final(args, **kwargs):
+            Path(args[args.index('--output')+1]).write_bytes(b'{"state":"active"}')
+            self.assertNotIn('--location',args)
+            return subprocess.CompletedProcess(args, 0, b'200\n')
+        path = f'actions/workflows/{f.OPERATING_WORKFLOW_ID}'
+        for code, meta, reason, retries in ((56,b'000\n','transport',2), (28,b'000\n','timeout',2),
+                    (0,b'503\n','http',2), (0,b'429\n30','retry_after',1),
+                    (0,b'503\n60','retry_after',1), (63,b'200\n','oversized',1),
+                    (0,b'401\n','http',1), (0,b'403\n','http',1), (0,b'404\n','http',1)):
+            with self.subTest(code=code,meta=meta), patch.object(f.time,'sleep'), patch.object(
+                    f.subprocess,'run',return_value=subprocess.CompletedProcess([],code,meta)) as transport:
+                with self.assertRaises(f.GitHubReadError) as caught:
+                    f.get_github(path,'test')
+                self.assertEqual((caught.exception.detail['github_read'],transport.call_count),(reason,retries))
+        seen = []
+        def transient(args, **kw):
+            seen.append(args[-1])
+            if len(seen)==1:
+                return subprocess.CompletedProcess(args,56,b'000\n')
+            return final(args,**kw)
+        with patch.object(f.time,'sleep'),patch.object(f.subprocess,'run',side_effect=transient):
+            self.assertEqual(f.get_github(path,'test'), {'state':'active'})
+        self.assertEqual(len(seen),2)
+        self.assertEqual(seen[0],seen[1])
+
+    def test_github_pagination_requires_complete_consistent_authenticated_pages(self):
+        path = 'actions/runs/123/jobs?filter=all&per_page=100'
+        first = dict(total_count=51, jobs=[dict(id=i+1) for i in range(50)])
+        last = dict(total_count=51, jobs=[dict(id=51)])
+        def fetch(pages):
+            calls=[]
+            def read(operation,query,token,page,limit):
+                self.assertEqual((operation,token),('actions/runs/123/jobs','test'))
+                self.assertIn('per_page=50',query)
+                self.assertIn('page='+str(page),query)
+                calls.append(page)
+                return json.dumps(pages.pop(0)).encode()
+            with patch.object(f,'github_page',side_effect=read):
+                result=f.get_github(path,'test')
+            self.assertEqual(calls,[1,2,1])
+            return result
+        self.assertEqual([r['id'] for r in fetch([first,last,first])['jobs']],list(range(1,52)))
+        for pages in ([first,dict(last,jobs=[])],[first,dict(last,total_count=52)],
+                      [first,dict(last,jobs=[dict(id=1)])],[dict(first,total_count=101)],
+                      [first,last,dict(first,jobs=first['jobs'][::-1])]):
+            with self.subTest(pages=len(pages)), self.assertRaises(f.GitHubReadError):
+                fetch(pages)
+        with patch.object(f,'github_page',return_value=b'{'):
+            with self.assertRaises(f.GitHubReadError) as caught:f.get_github(path,'test')
+            self.assertEqual(caught.exception.detail['github_read'],'malformed_json')
+
+    def test_only_the_job_log_may_follow_a_signed_redirect(self):
+        raw=b'2026-12-01T00:00:00Z fixture\n'
+        def read(args,**kwargs):
+            self.assertIn('--location',args)
+            self.assertNotIn('--location-trusted',args)
+            self.assertEqual(args[args.index('--proto-redir')+1],'=https')
+            self.assertEqual(args[args.index('--header')+1],'@-')
+            Path(args[args.index('--output')+1]).write_bytes(raw)
+            return subprocess.CompletedProcess(args,0,b'200\n')
+        with patch.object(f.subprocess,'run',side_effect=read):
+            self.assertEqual(f.get_github('actions/jobs/123/logs','test'),raw)
+
+
 
     def test_standing_checkpoint_duplicate_and_next_day(self):
         import copy
