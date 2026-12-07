@@ -848,7 +848,8 @@ only eligible current-WY dates through that bound without filling missing days.
 No new observation or reference acceptance is implied by a cutoff.
 
 The November manual and seven November 13–19 slots used the expired
-`scan-c13r-finite-1` schema. Their original decisions and receipts are retained.
+`scan-c13r-finite-1` schema. Its acquisition entry points have been retired. The original decisions,
+receipts and historical calendar checks remain available for recovery.
 The renewable `scan-finite-2` schema uses the same two owner variables and
 requires explicit approval, the exact code/input hashes and the existing budgets.
 
@@ -901,7 +902,7 @@ roster still match. The existing SCAN preparation and shared publication
 queues retain their separate concurrency limits. Shared NRCS clearance is
 still required.
 
-The independently revocable scheduled alternative uses `scan-standing-1` in
+The independently revocable standing policy serves scheduled and manual refreshes. It uses `scan-standing-1` in
 `SCAN_DAILY_PILOT_JSON` and matching `SCAN_NRCS_CLEARANCE` with value
 `schedule/standing/<policy-sha256>`. The owner approves the merged source,
 all 22 pins, measured runtime signature, exact manual predecessor run, source
@@ -911,7 +912,9 @@ policy first and the matching clearance last. The manual variable may stay
 absent. Source review and merge alone confer no operating authority.
 
 The 14:30 and 19:43 UTC triggers share the non-cancelling NRCS preparation
-queue with SNOTEL SMS and SWE. Only standing mode admits the second trigger.
+queue with SNOTEL SMS and SWE. For an ordinary manual refresh on main, leave
+the cutoff empty and `acquire_only` false. All three opportunities share one
+daily allowance. Only standing mode admits the second scheduled trigger.
 Actual GitHub creation and admission must belong to the same Pacific day.
 The cutoff is the preceding completed Pacific date. Each operating day closes
 acquisition at 21:15 Pacific and releases by 22:00. Both usual headroom checks
@@ -928,8 +931,9 @@ digest, prior product commit and a digest of the five candidate file hashes.
 The publisher checks the predecessor under the shared publication lock.
 Unrelated publications can advance main. A pre-reservation failure requires
 the trusted skipped spending path and original control-artifact receipt.
-A spent opportunity without a verified publication, unknown history, or
-unavailable required evidence stops acquisition for owner reconciliation.
+A fully accounted failed acquisition remains charged to its original day.
+A later eligible day can proceed after the guard verifies the terminal accounting.
+Uncertain spending, incomplete history or missing required evidence holds acquisition.
 No automatic spending retry follows. Older generations remain in main history.
 
 Withdraw standing operation by disabling this SCAN workflow first. The guard
@@ -939,8 +943,12 @@ run, then retire the policy. Disabling cannot undo requests already started.
 Keep the workflow disabled while queued jobs still carry a withdrawn policy.
 A provider hold follows the same procedure for in-flight exclusion. Each feed
 keeps its own authority. An unrecognized peer workflow or unresolved active
-preparation holds SCAN. During staged adoption peers may also hold on a queued
-SCAN revision. Confirm native run accounting, the committed five-file set and
+preparation holds SCAN. At release, verify that each enrolled peer places its
+read-only provider job under the shared non-cancelling NRCS lock. At runtime
+the guard authenticates its identity and compares its workflow with the reviewed
+release. A change to a one-line step display name preserves enrollment. Changes
+to executable steps, jobs or locks require review. A matching queued peer may
+wait while the current job runs. Confirm native run accounting, the committed five-file set and
 independent Pages bytes on the first standing delivery.
 
 A separately approved manual restoration may name a failed manual predecessor

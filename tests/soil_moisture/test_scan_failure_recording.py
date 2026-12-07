@@ -178,13 +178,15 @@ class ProvisioningFailureTests(unittest.TestCase):
 class FailureTests(unittest.TestCase):
     def test_complete_standing_endpoint_504_account(self):
         with mock.patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
-            self.check_standing_endpoint_504_account()
+            for event in ('schedule', 'workflow_dispatch'):
+                with self.subTest(event=event):
+                    self.check_standing_endpoint_504_account(event)
 
-    def check_standing_endpoint_504_account(self):
+    def check_standing_endpoint_504_account(self, event):
         from scan_operational_guard import BUDGETS, request_plan
         source, cutoff = 'a'*40, '2026-12-04'
         raw = json.dumps({'runtime_signature':'f'*64})
-        env = dict(GITHUB_EVENT_NAME='schedule', GITHUB_SHA=source, GITHUB_RUN_ID='123',
+        env = dict(GITHUB_EVENT_NAME=event, GITHUB_SHA=source, GITHUB_RUN_ID='123',
                    GITHUB_RUN_ATTEMPT='1', SCAN_SOURCE_CUTOFF_DATE=cutoff, SCAN_DAILY_PILOT_JSON=raw)
         approval = dict(kind='standing', status='ADMITTED', provider_invoked_by_guard=False, budgets=BUDGETS, run_attempt='1', run_id='123',
                         source_sha=source, source_cutoff_date=cutoff, policy_sha256=hashlib.sha256(raw.encode()).hexdigest())

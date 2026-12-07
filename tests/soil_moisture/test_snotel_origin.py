@@ -83,35 +83,18 @@ class ProjectionTests(GrantTests):
                 p.write_text(json.dumps(dict(proof,**changes)))
                 with self.assertRaises(ValueError):f.require_source_proof(env,self.grant,self.clock)
 
-    def test_exact_private_grant_projection(self):
-        env=dict(self.env,R9_GRANT_EXACT_MATCH='true',GRANT_ACTIVATED_AT=self.grant['activated_at_utc'])
-        self.assertEqual(f.authorize(f.hosted_environment(env),'prepare',self.clock),self.grant)
-        for changes in ({'R9_GRANT_EXACT_MATCH':'false'}, {'SNOTEL_SMS_FIRST_RUN_JSON':'private-canary'}):
-            with self.assertRaises(ValueError):f.hosted_environment(dict(env,**changes))
-        old=dict(self.grant,approval_id='L11-SNOTEL-SMS-R8-FIRST-REAL-CURRENT-WY-20261112',run_number=1)
-        with self.assertRaises(ValueError):self.auth(old)
-
-    def test_complete_workflow_grant_serialization(self):
-        import re
-        raw=(SOURCE/f.WORKFLOW).read_text()
-        templates=re.findall(r"vars\.SNOTEL_SMS_FIRST_RUN_JSON == format\('([^']+)'",raw)
-        self.assertEqual(len(templates),2);self.assertEqual(templates[0],templates[1])
-        formed=templates[0].format(self.grant['activated_at_utc'],self.grant['catalog_sha256'],
-            self.grant['roster_sha256'],self.grant['source_sha'],self.grant['window_end'])
-        canonical=json.dumps(self.grant,sort_keys=True,separators=(',',':'));self.assertEqual(formed,canonical)
-        for bad in (dict(self.grant,run_number=1),dict(self.grant,extra=True),dict(self.grant,approval_id='old')):
-            self.assertNotEqual(formed,json.dumps(bad,sort_keys=True,separators=(',',':')))
-        self.assertNotIn('SNOTEL_SMS_FIRST_RUN_JSON: ${{',raw)
-        self.assertIn('python3 -B scripts/snotel_first_run.py check-source',raw)
-        self.assertLess(raw.index('snotel_first_run.py check-source'),raw.index('snotel_first_run.py prepare'))
-        self.assertIn('sudo unshare --net',raw)
+    def test_checkout_preflight_uses_actual_source_without_legacy_grant(self):
+        workflow = (SOURCE/f.WORKFLOW).read_text()
+        self.assertNotIn('SNOTEL_SMS_FIRST_RUN_JSON', workflow)
+        self.assertNotIn('test_snotel_origin.py', workflow)
+        self.assertLess(workflow.index('snotel_first_run.py check-source'),workflow.index('snotel_first_run.py prepare'))
+        self.assertIn('sudo unshare --net', workflow)
 
 
 if __name__=='__main__':
     suite=unittest.defaultTestLoader.loadTestsFromTestCase(RealReaderTests)
-    for name in ('test_valid_prepare_and_publish','test_environment_refusals','test_grant_schema_types_deadline_and_budgets',
-                 'test_actual_workflow_contract','test_safe_failure_output_fresh_cli','test_native_network_denial'):
+    for name in ('test_actual_workflow_contract','test_safe_failure_output_fresh_cli','test_native_network_denial'):
         suite.addTest(GrantTests(name))
-    for name in ('test_source_proof_refusals','test_exact_private_grant_projection','test_complete_workflow_grant_serialization'):
+    for name in ('test_source_proof_refusals','test_checkout_preflight_uses_actual_source_without_legacy_grant'):
         suite.addTest(ProjectionTests(name))
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

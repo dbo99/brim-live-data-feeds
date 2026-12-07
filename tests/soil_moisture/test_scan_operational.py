@@ -25,7 +25,7 @@ def write_account_fixture(control, cutoff):
 
 class FiniteTests(unittest.TestCase):
     def test_exact_history_endpoint_including_literal_date_range(self):
-        self.assertTrue(g.valid_history_endpoint('actions/workflows/287560809/runs?created=2026-11-11..2026-11-20&per_page=100'))
+        self.assertFalse(g.valid_history_endpoint('actions/workflows/287560809/runs?created=2026-11-11..2026-11-20&per_page=100'))
         self.assertTrue(g.valid_history_endpoint('actions/runs/1234'))
         for bad in ('actions/runs/1234/attempts/2','actions/../secrets','actions/runs/0','https://example.invalid','actions/workflows/1/runs?per_page=100'):
             self.assertFalse(g.valid_history_endpoint(bad))
@@ -43,35 +43,24 @@ class FiniteTests(unittest.TestCase):
         else:policy.update(source_sha=sha,run_number=147,not_before_utc='2026-11-11T14:30:00Z',not_after_utc='2026-11-11T18:00:00Z',release_not_after_utc='2026-11-11T18:30:00Z',source_cutoff_date='2026-11-10')
         return [policy,env,now,pins,current,history]
 
-    def test_manual_and_each_seven_dates(self):
-        self.assertEqual(g.admit(*self.fixture())['status'],'ADMITTED')
-        for d in range(13,20):self.assertEqual(g.admit(*self.fixture(True,d))['status'],'ADMITTED')
+    def test_retired_pilot_cannot_authorize_either_trigger(self):
+        for args in [self.fixture(), *(self.fixture(True, d) for d in range(13,20))]:
+            with self.assertRaisesRegex(g.Refused, 'NO_FINITE_POLICY'):
+                g.admit(*args)
 
     def test_fail_closed_boundaries(self):
-        mutations=[lambda a:a[0].update(approved=False),lambda a:a[0].update(budgets={}),lambda a:a[0].update(acquire_only='false'),lambda a:a[0].update(extra='private material'),lambda a:a[1].update(GITHUB_RUN_ATTEMPT='2'),lambda a:a[1].update(GITHUB_REF='refs/heads/other'),lambda a:a[1].update(GITHUB_ACTIONS='false'),lambda a:a[1].update(GITHUB_WORKFLOW_REF='wrong'),lambda a:a[1].update(SCAN_PROVIDER_HOLD=''),lambda a:a[4].update(head_sha='f'*40),lambda a:a[4].update(repository={'id':0}),lambda a:a[5].clear(),lambda a:a[5].append(dict(a[4]))]
-        for scheduled in (False,True):
-            for mutation in mutations:
-                a=self.fixture(scheduled);mutation(a)
-                with self.assertRaises(g.Refused):g.admit(*a)
-        for key,value in [('source_sha','e'*40),('run_number',148),('source_cutoff_date','2026-11-11'),('not_after_utc','2026-11-11T14:34:00Z')]:
-            a=self.fixture();a[0][key]=value
-            with self.assertRaises(g.Refused):g.admit(*a)
-        a=self.fixture();a[5].append(dict(a[4],id=901))
-        with self.assertRaises(g.Refused):g.admit(*a)
-
-    def test_pilot_failed_unknown_missing_duplicate_and_expired(self):
-        for state in ('failure','cancelled',None):
-            a=self.fixture(True,14);a[5][-1]['conclusion']=state
-            with self.assertRaises(g.Refused):g.admit(*a)
-        a=self.fixture(True,14);a[5].pop()
-        with self.assertRaises(g.Refused):g.admit(*a)
-        for day in (12,20):
-            a=self.fixture(True);a[2]=g.stamp(f'2026-11-{day}T14:35:00Z');a[4]['created_at']=f'2026-11-{day}T14:30:00Z'
-            with self.assertRaises(g.Refused):g.admit(*a)
-        a=self.fixture(True);a[5].append(dict(a[4],id=901))
-        with self.assertRaises(g.Refused):g.admit(*a)
-        a=self.fixture(True);a[0]['runtime_signature']=''
-        with self.assertRaises(g.Refused):g.admit(*a)
+        for scheduled in (False, True):
+            for field, updates in [
+                    ('policy', {'approved':False}), ('policy', {'budgets':{}}),
+                    ('policy', {'acquire_only':'false'}), ('policy', {'extra':'unreviewed'}),
+                    ('env', {'GITHUB_RUN_ATTEMPT':'2'}), ('env', {'GITHUB_REF':'refs/heads/other'}),
+                    ('env', {'GITHUB_ACTIONS':'false'}), ('env', {'GITHUB_WORKFLOW_REF':'wrong'}),
+                    ('env', {'SCAN_PROVIDER_HOLD':''}), ('current', {'head_sha':'f'*40}),
+                    ('current', {'repository':{'id':0}})]:
+                case=RenewableTests().case(scheduled)
+                case[field].update(updates)
+                with self.subTest(field=field, updates=updates), self.assertRaises(g.Refused):
+                    g.admit(**case)
 
     def test_actual_code_pins_ignore_only_data_changes(self):
         expected=g.code_pins(ROOT)
@@ -86,12 +75,15 @@ class FiniteTests(unittest.TestCase):
             for value in ('first data-only commit','second data-only commit'):
                 (root/'docs/data/current.json').write_text(value);self.assertEqual(g.code_pins(root),expected)
                 git('add','--','docs/data/current.json');git('commit','-qm',value)
-                a=self.fixture(True);a[1]['GITHUB_SHA']=a[4]['head_sha']=git('rev-parse','HEAD');a[0]['code_sha256']=expected;a[3]=g.code_pins(root)
-                self.assertEqual(g.admit(*a)['status'],'ADMITTED')
+                case=RenewableTests().case(True)
+                case['env']['GITHUB_SHA']=case['current']['head_sha']=git('rev-parse','HEAD')
+                case['policy']['code_sha256']=expected
+                case['pins']=g.code_pins(root)
+                self.assertEqual(g.admit(**case)['status'],'ADMITTED')
             (root/'scripts/run_scan_operational.R').write_text('changed')
             changed=g.code_pins(root);self.assertNotEqual(changed,expected)
-            a=self.fixture(True);a[0]['code_sha256']=expected;a[3]=changed
-            with self.assertRaises(g.Refused):g.admit(*a)
+            case['pins']=changed
+            with self.assertRaisesRegex(g.Refused,'CODE_CHANGED'):g.admit(**case)
             (root/'scripts/run_scan_operational.R').unlink()
             (root/'scripts/run_scan_operational.R').symlink_to(ROOT/'scripts/run_scan_operational.R')
             with self.assertRaises(g.Refused):g.code_pins(root)
@@ -750,6 +742,16 @@ class StandingTests(unittest.TestCase):
         return g.admit(self.policy, env, g.stamp(row["created_at"])+dt.timedelta(minutes=15),
                        self.policy["code_sha256"], row, self.history, root=self.root)
 
+    def test_manual_refresh_shares_standing_source_and_budget(self):
+        expected = self.admit()
+        with patch.dict(self.current,event="workflow_dispatch"):
+            mode = dict(GITHUB_EVENT_NAME="workflow_dispatch",SCAN_SCHEDULE="",SCAN_REQUESTED_CUTOFF="")
+            self.assertEqual(self.admit(**mode), expected)
+            for field in (dict(SCAN_REQUESTED_CUTOFF="2026-12-01"), dict(SCAN_ACQUIRE_ONLY="true"),
+                          dict(SCAN_NRCS_CLEARANCE=""), dict(SCAN_PROVIDER_HOLD="true")):
+                with self.assertRaises(g.Refused):
+                    self.admit(**dict(mode,**field))
+
     def test_delayed_backup_missed_days_revocation_and_source(self):
         receipt = self.admit()
         self.assertEqual((receipt["predecessor_commit"],receipt["source_cutoff_date"]),(self.base,"2026-12-04"))
@@ -781,7 +783,10 @@ class StandingTests(unittest.TestCase):
         commit=self.commit(f"{g.SUBJECT} (run {run['id']}/1) {self.digest} {self.base} {bundle}")
         self.current=self.run_row(3,"2026-12-05","schedule",commit,active=True)
         self.history=[run,self.current]  # the manual anchor has aged out
-        self.assertEqual(self.admit()["status"],"ALREADY_DELIVERED")
+        for earlier, later in (("workflow_dispatch","schedule"), ("schedule","workflow_dispatch")):
+            with patch.dict(run,event=earlier), patch.dict(self.current,event=later):
+                mode=dict(GITHUB_EVENT_NAME=later, SCAN_SCHEDULE=g.TRIGGERS[0] if later=="schedule" else "")
+                self.assertEqual(self.admit(**mode)["status"],"ALREADY_DELIVERED")
         self.current["created_at"]="2026-12-06T18:00:00Z"
         self.assertEqual(self.admit()["predecessor_commit"],commit)
         (self.root/self.paths[0]).write_text("altered")
@@ -829,6 +834,12 @@ class StandingTests(unittest.TestCase):
         self.current = self.run_row(3, "2026-12-05", "schedule", self.base, active=True)
         self.history = [self.anchor, failed, self.current]
         self.assertEqual(self.admit()["status"], "ADMITTED")
+        for earlier, later in (("schedule","workflow_dispatch"),("workflow_dispatch","schedule")):
+            with patch.dict(failed,event=earlier),patch.dict(self.current,event=later):
+                mode=dict(GITHUB_EVENT_NAME=later,SCAN_SCHEDULE=g.TRIGGERS[0] if later=="schedule" else "")
+                self.assertEqual(self.admit(**mode)["status"],"ADMITTED")
+                with patch.dict(self.current,created_at="2026-12-04T23:00:00Z"),self.assertRaisesRegex(g.Refused,"DAY_SPENT"):
+                    self.admit(**mode)
         with patch.dict(self.current, created_at="2026-12-04T23:00:00Z"), self.assertRaisesRegex(g.Refused, "DAY_SPENT"):
             self.admit()
         with patch.dict(jobs[0]["steps"][12], conclusion="failure"), self.assertRaisesRegex(g.Refused, "SPEND_OR_UNKNOWN"):
@@ -840,7 +851,9 @@ class StandingTests(unittest.TestCase):
 
     def test_shared_queue_requires_exact_peer_and_excludes_running_preparation(self):
         workflow=398301342
-        path,blob=g.PEERS[workflow]
+        path=g.PEERS[workflow]
+        blob="a"*40
+        reviewed="e"*40
         peer=self.run_row(7,"2026-12-05","schedule",self.base,active=True)
         peer.update(workflow_id=workflow,path=path)
         url=f"actions/workflows/{workflow}/runs?per_page=100&status=in_progress"
@@ -849,11 +862,17 @@ class StandingTests(unittest.TestCase):
         prep=self.jobs[peer["id"]][0]
         prep.update(status="in_progress",conclusion=None)
         with patch.object(g,"git_text",return_value=blob):
-            with self.assertRaisesRegex(g.Refused,"BUSY_OR_UNKNOWN"): g.shared_provider_available(self.root)
+            with self.assertRaisesRegex(g.Refused,"BUSY_OR_UNKNOWN"): g.shared_provider_available(self.root, reviewed)
             prep["status"]="queued"
-            g.shared_provider_available(self.root)
-        with patch.object(g,"git_text",return_value="b"*40):
-            with self.assertRaisesRegex(g.Refused,"UNKNOWN_PROVIDER_CONTENDER"): g.shared_provider_available(self.root)
+            g.shared_provider_available(self.root, reviewed)
+        original=(pathlib.Path(g.__file__).resolve().parents[1]/path).read_text()
+        renamed=original.replace('      - name: Record publisher job start','      - name: Record publication clock')
+        self.assertNotEqual(original,renamed)
+        with patch.object(g,"git_text",side_effect=lambda *args:original if args[-1].startswith(reviewed) else renamed):
+            g.shared_provider_available(self.root, reviewed)
+        changed_lock=original.replace('group: nrcs-provider-preparation','group: another-preparation')
+        with patch.object(g,"git_text",side_effect=lambda *args:original if args[-1].startswith(reviewed) else changed_lock):
+            with self.assertRaisesRegex(g.Refused,"UNKNOWN_PROVIDER_CONTENDER"): g.shared_provider_available(self.root, reviewed)
 
     def test_refuse_incomplete_recent_page(self):
         rows=[dict(id=i,run_number=i) for i in range(100)]

@@ -51,7 +51,7 @@ def accounted_endpoint_timeout(root, runtime):
     source = os.environ.get('GITHUB_SHA')
     policy = os.environ.get('SCAN_DAILY_PILOT_JSON', '')
     if (not run.isdecimal() or not source or not cutoff or not policy
-            or os.environ.get('GITHUB_EVENT_NAME') != 'schedule' or os.environ.get('GITHUB_RUN_ATTEMPT') != '1'):
+            or os.environ.get('GITHUB_EVENT_NAME') not in ('schedule', 'workflow_dispatch') or os.environ.get('GITHUB_RUN_ATTEMPT') != '1'):
         return False
     signature = approval.get('runtime_signature')
     if (not signature or signature != json.loads(policy).get('runtime_signature')
