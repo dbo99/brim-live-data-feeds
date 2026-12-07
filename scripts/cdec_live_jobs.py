@@ -404,6 +404,24 @@ def source_identity(api, source, paths):
     return result
 
 
+# Previously deployed standing release. This comparison authenticates terminal
+# evidence only. It grants no authority to start work under historical source.
+PR102_SOURCE = "d806267076c935a1e6510b3c764191ba5a8c374f"
+
+
+def reviewed_terminal_source(api, historical, current, paths):
+    if oid(historical) == oid(current):
+        return True
+    if source_identity(api, historical, paths) == source_identity(api, current, paths):
+        return True
+
+    # For a cross-release receipt, authenticate the entire old SWE closure
+    # as well as any additional producer-specific paths (e.g. Reservoirs).
+    from snow_pillow_daily_gate import SOURCE
+    complete = tuple(dict.fromkeys((*SOURCE, *paths)))
+    return source_identity(api, historical, complete) == source_identity(api, PR102_SOURCE, complete)
+
+
 def recorded_outcome(api, env, owner, ticket):
     base = f"actions/runs/{owner['run']}/attempts/1"
     run = api("GET",base)
@@ -427,8 +445,8 @@ def recorded_outcome(api, env, owner, ticket):
               "Historical feed mismatch")
         paths += (("scripts/build_snow_pillow_latest.R","scripts/snow_pillow_daily_http.R")
                   if kind == "swe" else ("scripts/build_cdec_reservoir_latest.R",))
-    if kind != "proof" and owner["source"] != env["GITHUB_SHA"]:
-        check(source_identity(api,owner["source"],paths) == source_identity(api,env["GITHUB_SHA"],paths),
+    if kind != "proof":
+        check(reviewed_terminal_source(api, owner["source"], env["GITHUB_SHA"], paths),
               "Historical CDEC execution closure changed")
     page = api("GET", base + "/jobs?per_page=100")
     rows = page["jobs"]
@@ -647,8 +665,8 @@ def verify_reviewed_child(store, rev, commit, state, parent, restriction):
           and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
           and run["status"] == "completed" and run["conclusion"] == "success", "Unverified manual controller")
     paths = SOURCE_PATHS + ("scripts/snow_pillow_daily_gate.py",)
-    check(source_identity(api, run["head_sha"], paths) ==
-          source_identity(api, os.environ["GITHUB_SHA"], paths), "Unknown recovery execution source")
+    check(reviewed_terminal_source(api, run["head_sha"], os.environ["GITHUB_SHA"], paths),
+          "Unknown recovery execution source")
     page = api("GET", base + "/jobs?per_page=100")
     check(page["total_count"] == len(page["jobs"]) == 1, "Ambiguous controller job")
     job, = page["jobs"]

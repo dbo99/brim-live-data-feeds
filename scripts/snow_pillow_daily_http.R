@@ -68,7 +68,21 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory, control = cdec_c
     control$account(list(op = "measurement", code = if (length(status) == 1L && !is.na(status)) as.integer(status) else 0L,
                          size = if (is.na(measured)) -1L else measured, kind = kind,
                          complete_headers = !is.null(fields), retry = I(unname(retry))))
-    if (provider == "CDEC") control$observe(info, if (inherits(resp, "error")) resp)
+    if (provider == "CDEC") {
+      if (is.null(fields)) {
+        # Retain a fixed diagnostic before observe() can stop the child. Do not
+        # emit error text, headers or URLs, or infer a disposition from the class.
+        known <- c("curl_error_got_nothing", "curl_error_recv_error", "curl_error_send_error",
+                   "curl_error_partial_file", "curl_error_ssl_connect_error",
+                   "curl_error_couldnt_connect", "curl_error_couldnt_resolve_host",
+                   "curl_error_operation_timedout", "curl_error_filesize_exceeded")
+        matched <- intersect(class(resp), known)
+        cause <- if (length(matched)) matched[[1L]] else if (inherits(resp, "error")) "other_error" else "returned_response"
+        message("SWE CDEC unverified headers: result=", cause,
+                " header_bytes=", length(info$headers), " status=", status)
+      }
+      control$observe(info, if (inherits(resp, "error")) resp)
+    }
     if (!is.na(measured) && measured > allowance) stop_run("Native SWE response exceeded its bound")
     if (inherits(resp, "curl_error_filesize_exceeded")) stop_run("SWE response or aggregate body cap")
     headers <- rawToChar(info$headers)
@@ -76,6 +90,7 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory, control = cdec_c
         grepl("(?im)^retry-after[[:blank:]]*:", headers, perl = TRUE))
       stop_run(paste(provider, "redirect, refusal or provider backoff"))
     if (inherits(resp, "error")) stop(resp)
+    if (provider == "NRCS") resp$verified_gateway <- status %in% c(502L, 503L) && !is.null(fields) && !length(retry)
     resp
   }
   list(get = get, check = check, finish_cdec = control$finish)
