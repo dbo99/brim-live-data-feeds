@@ -549,6 +549,12 @@ ownership.
   returned four-file generation, provider state and terminal run, and fence
   the transition. Recheck those bindings at installation. Begin on a later
   Pacific day. The owner approves the successor source and standing clearance.
+  Review the three NRCS preparation workflows together at a coordinated
+  release. Bind standing SWE to the integrated source that contains those
+  reviewed workflows. Queued first attempts may wait under the shared
+  preparation lock. Active acquisitions still exclude a competing preparation.
+  Authenticate prior CDEC terminal evidence against a complete reviewed
+  release, including the producer-specific transport and controller source.
   Preserve the release receipt and the original operational evidence.
 - **History and admission:** Successors check consecutive first attempts back
   to the last authenticated delivery or the explicit settlement. Successful

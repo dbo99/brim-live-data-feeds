@@ -112,21 +112,36 @@ class DailySlot(unittest.TestCase):
         self.assertIn("group: nrcs-provider-preparation", workflow)
 
     def test_only_enrolled_queued_peer_can_wait(self):
-        wf = 398301342
-        path, oid = gate.QUEUED_WORKFLOWS[wf]
-        row = dict(id=11, workflow_id=wf, head_sha="a"*40, run_attempt=1,
-                   head_branch="main", event="schedule", path=path, status="queued",
-                   repository=dict(id=1247282299), head_repository=dict(id=1247282299))
-        def get(endpoint):
-            if "/jobs?" in endpoint:
-                return dict(total_count=0,jobs=[])
-            rows = [row] if endpoint == f"actions/workflows/{wf}/runs?per_page=100&status=queued" else []
-            return dict(total_count=len(rows),workflow_runs=rows)
-        with patch.object(gate, "git", return_value=oid) as git:
-            gate.nonconflict(10, get)
-            git.assert_called_once_with("rev-parse", "--verify", row["head_sha"]+":"+path)
-        with patch.object(gate, "git", return_value="0"*40), self.assertRaises(ValueError):
-            gate.nonconflict(10, get)
+        reviewed, observed = "b"*40, "a"*40
+        for wf, path in gate.QUEUED_WORKFLOWS.items():
+            row = dict(id=11, workflow_id=wf, head_sha=observed, run_attempt=1,
+                       head_branch="main", event="schedule", path=path, status="queued",
+                       repository=dict(id=gate.REPO_ID), head_repository=dict(id=gate.REPO_ID))
+            current = (ROOT / path).read_text()
+            original = current.replace("group: nrcs-provider-preparation", "group: changed")
+            self.assertNotEqual(current, original)
+
+            def get(endpoint):
+                if "/jobs?" in endpoint:
+                    return dict(total_count=0, jobs=[])
+                rows = [row] if endpoint == f"actions/workflows/{wf}/runs?per_page=100&status=queued" else []
+                return dict(total_count=len(rows), workflow_runs=rows)
+
+            def source(command, spec):
+                self.assertEqual(command, "show")
+                self.assertTrue(spec.endswith(":" + path))
+                return old if spec.startswith(gate.PR104_SOURCE) else new if spec.startswith(reviewed) else current
+
+            with self.subTest(workflow=wf), patch.object(gate, "git", side_effect=source):
+                old, new = original, current
+                gate.nonconflict(10, get, reviewed)
+                old, new = current, original
+                gate.nonconflict(10, get, reviewed)
+                old = original
+                with self.assertRaises(ValueError):
+                    gate.nonconflict(10, get, reviewed)
+                with self.assertRaises(ValueError):
+                    gate.nonconflict(10, get)
 
     def test_reservoir_overlap_requires_reviewed_transport(self):
         row = dict(workflow_id=281942719, path=".github/workflows/build-cdec-reservoir-feed.yml",
@@ -708,10 +723,7 @@ class FailureAccounting(unittest.TestCase):
         return rc,store,raw
 
     def test_clearance_absent_scheduled_parent_and_queue_identity(self):
-        import hashlib
-        data = (ROOT / gate.WORKFLOW).read_bytes()
-        blob = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
-        self.assertEqual(gate.QUEUED_WORKFLOWS[gate.SWE_ID], (gate.WORKFLOW,blob))
+        self.assertEqual(gate.QUEUED_WORKFLOWS[gate.SWE_ID], gate.WORKFLOW)
         skipped = dict(conclusion="skipped",steps=[])
         for overall in ("skipped","success"):
             self.assertTrue(gate.skipped_acquisition(dict(conclusion=overall),skipped,skipped,standing=True))

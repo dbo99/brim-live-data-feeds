@@ -409,17 +409,23 @@ def source_identity(api, source, paths):
 PR102_SOURCE = "d806267076c935a1e6510b3c764191ba5a8c374f"
 
 
+# Full source closures authorized to attest historical terminal records. These
+# releases cannot authorize a new claim. Retire a witness once no supported
+# protected predecessor or custody replay needs its closure.
+PR104_SOURCE = "30fd13f60a5b29bc50997320c60ec0eed0a007df"
+TERMINAL_RELEASES = (PR104_SOURCE, PR102_SOURCE)
+
+
 def reviewed_terminal_source(api, historical, current, paths):
     if oid(historical) == oid(current):
-        return True
-    if source_identity(api, historical, paths) == source_identity(api, current, paths):
         return True
 
     # For a cross-release receipt, authenticate the entire old SWE closure
     # as well as any additional producer-specific paths (e.g. Reservoirs).
     from snow_pillow_daily_gate import SOURCE
     complete = tuple(dict.fromkeys((*SOURCE, *paths)))
-    return source_identity(api, historical, complete) == source_identity(api, PR102_SOURCE, complete)
+    observed = source_identity(api, historical, complete)
+    return any(observed == source_identity(api, release, complete) for release in (current, *TERMINAL_RELEASES))
 
 
 def recorded_outcome(api, env, owner, ticket):

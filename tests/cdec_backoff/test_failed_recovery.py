@@ -25,11 +25,11 @@ class FailureRecovery(unittest.TestCase):
         paths = jobs.SOURCE_PATHS + (jobs.PATHS["reservoir"], "scripts/build_cdec_reservoir_latest.R")
         current, historical = "1" * 40, "2" * 40
         changed = set()
+        release = jobs.PR104_SOURCE
 
         def identity(api, revision, subset):
-            return {path: "new" if revision == current else
-                    "altered" if revision == historical and path in changed else "old"
-                    for path in subset}
+            return {path: (jobs.PR102_SOURCE if path in changed else release)
+                    if revision == historical else revision for path in subset}
 
         with patch.object(jobs, "source_identity", side_effect=identity):
             self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
@@ -40,6 +40,12 @@ class FailureRecovery(unittest.TestCase):
                     changed.add(path)
                     self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
                     changed.clear()
+            release = jobs.PR102_SOURCE
+            self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
+            release = current
+            self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
+            changed.add(gate.WORKFLOW)
+            self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
 
     def test_accounting_child_cannot_grant_access(self):
         state = dict(CLEAR, state="unresolved", owner=self.owner, ticket=self.ticket, spent_sha256="b"*64)

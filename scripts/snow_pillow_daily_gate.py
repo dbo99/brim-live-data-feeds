@@ -14,7 +14,7 @@ from cdec_backoff import CLEAR, validate_owner
 from cdec_live import REPO_ID, can_claim
 from cdec_live_jobs import (SWE410_GRAPH, SWE410_OWNER, available_evidence, incident_graph,
                             incident_release, phase_receipt, recorded_outcome, spend_name, utc,
-                            PREVIOUS_SPEND_SOURCE, PR102_SOURCE, verify_reviewed_child)
+                            PREVIOUS_SPEND_SOURCE, PR102_SOURCE, PR104_SOURCE, verify_reviewed_child)
 from cdec_record import GitRecord, encode, oid
 from cdec_session import spend_totals
 
@@ -40,25 +40,31 @@ BUILD = "Build isolated Snow Pillow candidate"
 RECEIPT = "snow-pillow-generation-"
 
 
-# Only these reviewed workflow blobs put all provider work under the same
-# unconditional preparation lock. Older or independently modified peers block.
+# Bind queue enrollment to reviewed release trees and authenticated main events.
 QUEUED_WORKFLOWS = {
-    398301342: (".github/workflows/build-snotel-sms-current-wy.yml",
-                "a62b80a24ef61f2090d2f44ece0f6fcf774f0972"),
-    288862661: (".github/workflows/build-snow-pillow-latest.yml",
-                "8f6f4e6d16a14d885f52b2f90ddfb8916951e021"),
+    287560809: ".github/workflows/build-scan-soil-moisture-latest.yml",
+    398301342: ".github/workflows/build-snotel-sms-current-wy.yml",
+    SWE_ID: WORKFLOW,
 }
 
 
-def queued_under_lock(run, revision):
-    binding = QUEUED_WORKFLOWS.get(run["workflow_id"])
-    if (binding is None or run["event"] not in ("schedule", "workflow_dispatch")
+def peer_queue_source(text):
+    # A step display name cannot change its job's provider lock.
+    label = r"(?m)^      - name: (?:[A-Za-z][^\r\n]*|\$\{\{ [^\r\n]+ \}\})$"
+    return re.sub(label, "      - name:", text)
+
+
+def queued_under_lock(run, reviewed):
+    path = QUEUED_WORKFLOWS.get(run["workflow_id"])
+    if (not reviewed or path is None or run["event"] not in ("schedule", "workflow_dispatch")
             or run["head_branch"] != "main" or run["run_attempt"] != 1
-            or (run.get("repository") or {}).get("id") != 1247282299
-            or (run.get("head_repository") or {}).get("id") != 1247282299
-            or run["path"] != binding[0] or not re.fullmatch("[0-9a-f]{40}", run["head_sha"])):
+            or (run.get("repository") or {}).get("id") != REPO_ID
+            or (run.get("head_repository") or {}).get("id") != REPO_ID
+            or run["path"] != path or not re.fullmatch("[0-9a-f]{40}", run["head_sha"])):
         return False
-    return revision(run["head_sha"] + ":" + binding[0]) == binding[1]
+    observed = peer_queue_source(git("show", run["head_sha"] + ":" + path))
+    return any(observed == peer_queue_source(git("show", release + ":" + path))
+               for release in (reviewed, PR104_SOURCE))
 
 
 def require(condition, reason):
@@ -169,9 +175,6 @@ def controlled_reservoir(run, source):
 
 
 def nonconflict(run_id, get, source=None):
-    def revision(spec):
-        return git("rev-parse", "--verify", spec)
-
     seen = set()
     states = ("queued", "in_progress", "requested", "waiting", "pending")
     for workflow, status in product(sorted(SHARED), states):
@@ -182,14 +185,17 @@ def nonconflict(run_id, get, source=None):
             seen.add(run["id"])
             if run["id"] == run_id or controlled_reservoir(run, source):
                 continue
-            if status != "in_progress" and queued_under_lock(run, revision):
+            if status != "in_progress" and queued_under_lock(run, source):
                 continue
             # Unknown workflow versions need positive job-level release evidence.
             peer_jobs = jobs(run, get)
             prep = [j for j in peer_jobs if j["name"] == "prepare-candidate"]
             if (len(prep) == 1 and prep[0]["status"] in ("pending", "waiting", "queued")
-                    and all(j["name"] in ("prepare-candidate", "publish-to-main") for j in peer_jobs)
-                    and queued_under_lock(run, revision)):
+                    and all(j["name"] in ("prepare-candidate", "publish-to-main") or
+                            (workflow == 287560809 and j["name"] == "refuse-private-acquisition"
+                             and j["status"] == "completed" and j["conclusion"] == "skipped"
+                             and not j["steps"]) for j in peer_jobs)
+                    and queued_under_lock(run, source)):
                 continue
             require(len(prep) == 1 and prep[0]["status"] == "completed"
                     and prep[0]["conclusion"] in {"success", "skipped"}
@@ -198,9 +204,8 @@ def nonconflict(run_id, get, source=None):
                     "Competing or unknown provider preparation")
 
 
-def waiting_for_swe_lock(run, get):
-    if run["workflow_id"] != SWE_ID or not queued_under_lock(
-            run, lambda spec: git("rev-parse", "--verify", spec)):
+def waiting_for_swe_lock(run, get, source):
+    if run["workflow_id"] != SWE_ID or not queued_under_lock(run, source):
         return False
     pending = {"queued", "pending", "waiting", "requested"}
     if run["status"] in pending:
@@ -465,7 +470,7 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
     if rows[0]["id"] != current["id"] and phase != "publish":
         newer = [r for r in rows if r["run_number"] > current["run_number"]]
         require(settled and release_head is None and newer and all(
-            waiting_for_swe_lock(r, get) for r in newer), "Incomplete or superseded standing opportunity")
+            waiting_for_swe_lock(r, get, source) for r in newer), "Incomplete or superseded standing opportunity")
     rows = [row for row in rows if row["run_number"] <= current["run_number"]]
     require(rows and rows[0]["id"] == current["id"], "Missing current standing run")
     for key in ("run_number", "head_sha", "head_branch", "run_attempt", "status", "event", "workflow_id", "created_at"):
