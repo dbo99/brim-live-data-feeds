@@ -42,10 +42,10 @@ Work on a feature branch. Before editing, inspect the branch, repository root, a
 working tree. Existing modifications belong to the person who made them; do not
 reset, clean, overwrite, stage, or reformat unrelated files.
 
-Production writers push accepted outputs back to the selected reference. A manual
-run on a feature branch changes ordinary product paths on that branch and must not
-be described as official publication. Only the maintainer decides when to merge,
-publish, or roll back official state.
+A feature branch can supply candidate or dry-run evidence when its workflow permits.
+The shared publisher commits official products only on main. Source promotion,
+changes to production authority and rollback require maintainer approval.
+Routine operation uses the standing authority of the individual feed.
 
 ## Plan changes that cross boundaries
 
