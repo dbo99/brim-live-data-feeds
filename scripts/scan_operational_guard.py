@@ -5,6 +5,7 @@ import argparse
 import csv
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import stat
 import subprocess
 import urllib.error
 import urllib.request
+import zipfile
 from zoneinfo import ZoneInfo
 
 REPOSITORY = "dbo99/brim-live-data-feeds"
@@ -77,6 +79,34 @@ def runtime_signature(value):
     stable = {"R":value["R"], "selected":selected,
               "reused_platform_packages":value["reused_platform_packages"]}
     return hashlib.sha256(json.dumps(stable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+# These are the reviewed archives for the three pinned runtime packages. Other
+# dependencies are resolved by the bounded official-source provisioner each run.
+CORE_ARCHIVES = {
+    "soilDB": "7646b822965ed94472a4439c36968c9415b819b8e4aa58e034585ed4c1f1cf89",
+    "httr": "4adf8cea7a24012ec883da1723eaade26c69455e0a3200bdc12f2f9f8515982c",
+    "curl": "ab3907ac4f063d614c778b8540d7e2e7b108dc6ab82c42e471cff2a1ca21205b",
+}
+
+
+def qualified_runtime(policy, runtime, qualification):
+    signature = runtime_signature(runtime)  # Also checks R and core versions.
+    if policy["kind"] == "standing" and "runtime_signature" not in policy:
+        selected = runtime["selected"]
+        for name, item in selected.items():
+            archive = f"{name}_{item['version']}.tar.gz"
+            origin = "https://cran.r-project.org/src/contrib/"
+            require(item["archive"] == archive and item["url"] in (origin + archive, origin + f"Archive/{name}/{archive}")
+                    and re.fullmatch("[0-9a-f]{64}", item["sha256"]), "RUNTIME_LOCK_INCOMPLETE")
+        require(all(selected[name].get("sha256") == digest for name, digest in CORE_ARCHIVES.items()),
+                "RUNTIME_ARCHIVE_CHANGED")
+        expected = {"R": runtime["R"], "packages": {n: selected[n]["version"] for n in CORE_ARCHIVES}}
+        require(qualification.get("runtime") == expected and qualification.get("external_egress_denied") is True
+                and type(qualification.get("provider_requests")) is int and qualification["provider_requests"] == 0, "HOSTED_QUALIFICATION_MISSING")
+    elif policy["kind"] != "manual":
+        require(signature == policy["runtime_signature"], "RUNTIME_CHANGED")
+    return signature
+
 
 RENEWABLE = "scan-finite-2"
 PACIFIC = ZoneInfo("America/Los_Angeles")
@@ -564,7 +594,45 @@ def skipped_job(job):
     return job["conclusion"] == "skipped" and job["steps"] == []
 
 
-def verify_standing_history(root, run, reviewed, bootstrap_source, transition):
+def verify_runtime_refusal(run, digests):
+    # A failed reservation step alone is ambiguous. Authenticate the original
+    # archive and require the positive receipt written before durable reservation.
+    require(run["head_repository"]["id"] == REPOSITORY_ID, "UNKNOWN_REFUSAL_REPOSITORY")
+    artifact = original_control(run)
+    require(artifact["workflow_run"]["head_branch"] == "main" and type(artifact["id"]) is int
+            and artifact["id"] > 0 and 0 < artifact["size_in_bytes"] <= 1024**2, "INVALID_REFUSAL_ARCHIVE")
+    data = subprocess.check_output(["gh", "api", f"repos/{REPOSITORY}/actions/artifacts/{artifact['id']}/zip"],
+                                   stderr=subprocess.DEVNULL, timeout=20)
+    require(len(data) == artifact["size_in_bytes"] and "sha256:" + hashlib.sha256(data).hexdigest()
+            == artifact["digest"], "CHANGED_REFUSAL_ARCHIVE")
+    files = {"approval-initial.json", "approval-pre-acquisition.json", "failure-summary.json",
+             "hosted-qualification.json", "runtime-lock.json"}
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        entries = archive.infolist()
+        require(len(entries) == len(files) and {e.filename for e in entries} == files
+                and all(0 < e.file_size <= 1024**2 for e in entries), "AMBIGUOUS_RESERVATION")
+        initial, refused, summary, qualification, lock = [json.loads(archive.read(k)) for k in
+            ("approval-initial.json", "approval-pre-acquisition.json", "failure-summary.json",
+             "hosted-qualification.json", "runtime-lock.json")]
+    require(qualification["source_sha"] == run["head_sha"] and qualification["status"] == "PASS"
+            and qualification["platform"] == "linux" and qualification["external_egress_denied"] is True
+            and qualification["provider_requests"] == 0 and lock["R"] and lock["selected"],
+            "INCOMPLETE_RUNTIME_EVIDENCE")
+    require(initial["status"] == "ADMITTED" and initial["kind"] == "standing"
+            and initial["provider_invoked_by_guard"] is False and initial["policy_sha256"] in digests
+            and initial["run_id"] == str(run["id"]) and initial["run_attempt"] == "1"
+            and initial["source_sha"] == run["head_sha"] and initial["budgets"] == BUDGETS
+            and refused == dict(initial, status=refused["status"])
+            and refused["status"] in ("RUNTIME_CHANGED", "RUNTIME_PACKAGE_CHANGED", "RUNTIME_R_CHANGED",
+                                      "RUNTIME_ARCHIVE_CHANGED", "RUNTIME_LOCK_INCOMPLETE", "HOSTED_QUALIFICATION_MISSING")
+            and summary["schema"] == "scan-safe-failure-1" and summary["outcome"] == "NOT_RUN"
+            and summary["runtime_status"] == summary["account_refusal"] == "UNVERIFIED"
+            and summary["acquisition_supervision"] == "MISSING" and summary["build_step"] == "skipped"
+            and summary["validation_step"] == summary["metadata_step"] == "skipped", "UNPROVED_RUNTIME_REFUSAL")
+
+
+def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *, policy_digest=None,
+                            prior_admission=None):
     """Return the charged Pacific day only for an authenticated, fully accounted failure."""
     require(run["event"] in ("schedule","workflow_dispatch") and re.fullmatch("[0-9a-f]{40}", run["head_sha"]), "UNKNOWN_PRIOR_RUN")
     ancestor(root, run["head_sha"], "HEAD")
@@ -573,10 +641,23 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition):
     if transition and not current_code and closure_matches(root, run["head_sha"], transition["reviewed_source"]):
         ancestor(root, transition["reviewed_source"], run["head_sha"])
         prior_code = True
-    require(current_code or prior_code or closure_matches(root, run["head_sha"], bootstrap_source), "UNKNOWN_PRIOR_CODE")
     jobs = terminal_jobs(run)
     prepare, publish = jobs["prepare-candidate"], jobs["publish-to-main"]
     refusal = jobs["refuse-private-acquisition"]
+    if (skipped_job(refusal) and skipped_job(publish) and run["conclusion"] == prepare["conclusion"] == "failure"
+            and steps_for(prepare, PREP_STEPS) == ["success"]*8 + ["failure"] + ["skipped"]*3
+                + ["failure", "skipped"] + ["success"]*3):
+        digests = set()
+        if current_code and policy_digest and git_text(root, "merge-base", reviewed, run["head_sha"]) == reviewed:
+            digests.add(policy_digest)
+        if prior_admission and closure_matches(root, run["head_sha"], prior_admission["reviewed_source"]):
+            ancestor(root, prior_admission["reviewed_source"], run["head_sha"])
+            ancestor(root, prior_admission["reviewed_source"], reviewed)
+            digests.add(prior_admission["policy_sha256"])
+        require(digests, "UNKNOWN_RUNTIME_REFUSAL_SOURCE")
+        verify_runtime_refusal(run, digests)
+        return
+    require(current_code or prior_code or closure_matches(root, run["head_sha"], bootstrap_source), "UNKNOWN_PRIOR_CODE")
     if not skipped_job(refusal):
         require((current_code or prior_code) and run["event"] == "workflow_dispatch"
                 and run["conclusion"] == refusal["conclusion"] == "failure"
@@ -707,7 +788,17 @@ def recent_rows(page):
 
 def standing_slot(policy, env, now, current, history, root):
     fields = {"approved", "schema", "kind", "code_sha256", "budgets", "acquire_only", "first_day",
-              "reviewed_source", "predecessor_commit", "predecessor_source", "predecessor_run_id", "runtime_signature"}
+              "reviewed_source", "predecessor_commit", "predecessor_source", "predecessor_run_id"}
+    if "runtime_signature" in policy:
+        fields.add("runtime_signature")
+        require(isinstance(policy["runtime_signature"], str) and re.fullmatch("[0-9a-f]{64}", policy["runtime_signature"]),
+                "UNBOUND_STANDING_SOURCE")
+    prior_admission = policy.get("prior_admission")
+    if "prior_admission" in policy:
+        fields.add("prior_admission")
+        require(isinstance(prior_admission, dict) and set(prior_admission) == {"reviewed_source", "policy_sha256"}
+                and re.fullmatch("[0-9a-f]{40}", prior_admission["reviewed_source"])
+                and re.fullmatch("[0-9a-f]{64}", prior_admission["policy_sha256"]), "INVALID_PRIOR_ADMISSION")
     transition = policy.get("prior_standing")
     if "prior_standing" in policy:
         fields.add("prior_standing")
@@ -726,7 +817,6 @@ def standing_slot(policy, env, now, current, history, root):
             and current["path"] == WORKFLOW and current["status"] == "in_progress" and current["conclusion"] is None,
             "WRONG_STANDING_MODE")
     require(all(re.fullmatch("[0-9a-f]{40}", policy[k]) for k in ("reviewed_source", "predecessor_source", "predecessor_commit"))
-            and re.fullmatch("[0-9a-f]{64}", policy["runtime_signature"])
             and type(policy["predecessor_run_id"]) is int and policy["predecessor_run_id"] > 0, "UNBOUND_STANDING_SOURCE")
     day = operating_day(current)
     release = dt.datetime.combine(day, dt.time(22), PACIFIC)
@@ -761,7 +851,8 @@ def standing_slot(policy, env, now, current, history, root):
     prior_term = transition if transition and commit == transition["generation"] else None
     spent_days = set()
     for prior in following[:-1]:
-        spent = verify_standing_history(root, prior, policy["reviewed_source"], policy["predecessor_source"], prior_term)
+        spent = verify_standing_history(root, prior, policy["reviewed_source"], policy["predecessor_source"], prior_term,
+                                        policy_digest=digest, prior_admission=prior_admission)
         if spent is not None:
             require(delivered < supported_cutoff(spent) and spent < day and spent not in spent_days,
                     "BUDGET_DAY_SPENT")
@@ -1004,9 +1095,8 @@ def main():
             require(qualification.get("status") == "PASS" and qualification.get("platform") == "linux" and
                     qualification.get("source_sha") == head, "HOSTED_QUALIFICATION_MISSING")
             stage = "RUNTIME_LOCK"
-            runtime=json.loads((control/"runtime-lock.json").read_text());signature=runtime_signature(runtime)
-            require(policy["kind"] == "manual" or signature == policy["runtime_signature"], "RUNTIME_CHANGED")
-            receipt["runtime_signature"]=signature
+            runtime=json.loads((control/"runtime-lock.json").read_text())
+            receipt["runtime_signature"]=qualified_runtime(policy, runtime, qualification)
             if standing:
                 active_authority(os.environ, receipt["policy_sha256"])
                 now = dt.datetime.now(dt.timezone.utc)

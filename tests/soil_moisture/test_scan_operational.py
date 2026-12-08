@@ -742,6 +742,79 @@ class StandingTests(unittest.TestCase):
         return g.admit(self.policy, env, g.stamp(row["created_at"])+dt.timedelta(minutes=15),
                        self.policy["code_sha256"], row, self.history, root=self.root)
 
+    def test_standing_uses_current_qualified_runtime(self):
+        versions = {"soilDB": "2.9.2", "httr": "1.4.9", "curl": "8.1.0"}
+        def package(name, version, digest):
+            archive = f"{name}_{version}.tar.gz"
+            return dict(version=version, archive=archive, sha256=digest, url="https://cran.r-project.org/src/contrib/"+archive)
+        runtime = dict(R="4.6.1", selected={n: package(n, v, g.CORE_ARCHIVES[n]) for n,v in versions.items()},
+                       reused_platform_packages={})
+        q = dict(runtime={"R": "4.6.1", "packages": versions}, external_egress_denied=True, provider_requests=0)
+        policy = {"kind": "standing"}
+        runtime["selected"]["openssl"] = package("openssl", "2.6.0", "a"*64)
+        old = g.qualified_runtime(policy, runtime, q)
+        runtime["selected"]["openssl"] = package("openssl", "3.0.0", "b"*64)
+        self.assertNotEqual(old, g.qualified_runtime(policy, runtime, q))
+        for target, change, reason in (
+                (policy, {"runtime_signature":old}, "RUNTIME_CHANGED"),
+                (runtime, {"R":"4.6.0"}, "RUNTIME_R_CHANGED"),
+                (runtime["selected"]["curl"], {"version":"8.0.0"}, "RUNTIME_PACKAGE_CHANGED"),
+                (runtime["selected"]["httr"], {"sha256":"c"*64}, "RUNTIME_ARCHIVE_CHANGED"),
+                (runtime["selected"]["openssl"], {"url":"unexpected"}, "RUNTIME_LOCK_INCOMPLETE"),
+                (q, {"external_egress_denied":False}, "HOSTED_QUALIFICATION_MISSING"),
+                (q, {"runtime":{}}, "HOSTED_QUALIFICATION_MISSING")):
+            with self.subTest(change=change), patch.dict(target, change), self.assertRaisesRegex(g.Refused,reason):
+                g.qualified_runtime(policy, runtime, q)
+
+    def test_classified_runtime_refusal_requires_original_archive(self):
+        import io, zipfile
+        failed = self.run_row(2, "2026-12-04", "workflow_dispatch", self.base)
+        failed["conclusion"] = "failure"
+        jobs = self.make_jobs(failed)
+        prep, _, pub = jobs
+        prep["conclusion"] = "failure"
+        outcomes = ["success"]*8 + ["failure"] + ["skipped"]*3 + ["failure","skipped"] + ["success"]*3
+        for step, result in zip(prep["steps"], outcomes):
+            step["conclusion"] = result
+        pub.update(steps=[],conclusion="skipped")
+        self.jobs[failed["id"]] = jobs
+        initial = dict(status="ADMITTED",kind="standing",provider_invoked_by_guard=False,policy_sha256=self.digest,
+                       run_id=str(failed["id"]), run_attempt="1", source_sha=self.base, budgets=g.BUDGETS)
+        receipts = {"approval-initial.json":initial, "approval-pre-acquisition.json":dict(initial,status="RUNTIME_CHANGED"),
+                    "hosted-qualification.json":dict(source_sha=self.base,status="PASS",platform="linux",
+                                                    external_egress_denied=True,provider_requests=0),
+                    "runtime-lock.json":{"R":"4.6.1","selected":{"curl":{"version":"8.1.0"}}},
+                    "failure-summary.json":dict(schema="scan-safe-failure-1",outcome="NOT_RUN", acquisition_supervision="MISSING",
+                        runtime_status="UNVERIFIED", account_refusal="UNVERIFIED", build_step="skipped",
+                        validation_step="skipped",metadata_step="skipped")}
+        def build():
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf,"w") as z:
+                for k,v in receipts.items():z.writestr(k,json.dumps(v))
+            return buf.getvalue()
+        def check(corrupt=False):
+            data=build()
+            self.control=dict(id=777, name=f"scan-control-{failed['id']}-1",expired=False,size_in_bytes=len(data),
+                digest="sha256:"+hashlib.sha256(data).hexdigest(),workflow_run=dict(id=failed["id"],head_sha=self.base,
+                head_branch="main",repository_id=g.REPOSITORY_ID,head_repository_id=g.REPOSITORY_ID))
+            actual=subprocess.check_output
+            def read(argv, **opts):
+                if argv[:2]==["gh","api"]:return b"wrong" if corrupt else data
+                return actual(argv,**opts)
+            with patch.object(subprocess,"check_output",side_effect=read):
+                return g.verify_standing_history(self.root,failed,self.base,self.source,None,policy_digest=self.digest)
+        self.assertIsNone(check())
+        for obj, change in [(receipts, {"campaign-reservation.json":{}}), (receipts, {"runtime-account.json":{}}),
+                            (receipts["approval-pre-acquisition.json"], {"status":"RUNNER_OUTPUTS_IO_ERROR"}),
+                            (initial, {"source_sha":"1"*40}), (initial, {"policy_sha256":"e"*64}),
+                            (receipts["failure-summary.json"], {"outcome":"UNKNOWN"})]:
+            with self.subTest(change=change), patch.dict(obj,change), self.assertRaises(g.Refused):
+                check()
+        with self.assertRaisesRegex(g.Refused,"CHANGED_REFUSAL_ARCHIVE"):
+            check(True)
+        with patch.dict(prep["steps"][9],conclusion="success"), self.assertRaises(g.Refused):
+            check()
+
     def test_manual_refresh_shares_standing_source_and_budget(self):
         expected = self.admit()
         with patch.dict(self.current,event="workflow_dispatch"):

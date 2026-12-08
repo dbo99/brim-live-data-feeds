@@ -830,8 +830,8 @@ Preparation uses Ubuntu 24.04, the existing R 4.6.1 action and the bounded
 provisioning mode of the existing SMS qualification runner. Its lock selects
 soilDB 2.9.2, httr 1.4.9 and curl 8.1.0; the exact runtime check remains mandatory.
 Dependency body hashes and selected transitive versions are recorded per setup.
-The manual cycle records its resolved runtime signature; scheduled cycles must
-match that signature, including reused platform versions. Missing or changed
+The finite commissioning policy binds its scheduled cycles to the manual
+runtime signature, including reused platform versions. Missing or changed
 dependencies refuse before acquisition. The actual Linux process must pass
 contained SCAN formatter/transport/timeout tests with non-loopback egress denied
 before production admission. Preliminary Mac tests do not establish that pass.
@@ -905,11 +905,26 @@ still required.
 The independently revocable standing policy serves scheduled and manual refreshes. It uses `scan-standing-1` in
 `SCAN_DAILY_PILOT_JSON` and matching `SCAN_NRCS_CLEARANCE` with value
 `schedule/standing/<policy-sha256>`. The owner approves the merged source,
-all 22 pins, measured runtime signature, exact manual predecessor run, source
+all 22 pins, exact manual predecessor run, source
 and five-file publication, first Pacific operating date and unchanged budgets.
 Activation requires separate standing shared-NRCS coordination. Install the
 policy first and the matching clearance last. The manual variable may stay
 absent. Source review and merge alone confer no operating authority.
+
+Standing admission records the complete resolved-runtime fingerprint for each
+reservation. A new standing policy may omit `runtime_signature` and use the
+source-pinned R and core package versions, reviewed core archive hashes, official
+dependency lock and that run's Linux qualification. Existing policies that
+specify a fingerprint continue to require an exact match.
+
+A runtime refusal inside the reservation step can precede spending. The guard
+authenticates the terminal job graph and the original control archive, including
+the initial admission, classified pre-reservation refusal, skipped acquisition
+and absence of reservation/account files. During a source transition, optional
+`prior_admission` binds the prior reviewed source and policy digest for this
+check. Keep `prior_standing` bound to the published generation. Missing or
+inconsistent evidence holds admission. Remove the prior admission binding
+once a verified successor places the event behind the rolling product anchor.
 
 The 14:30 and 19:43 UTC triggers share the non-cancelling NRCS preparation
 queue with SNOTEL SMS and SWE. For an ordinary manual refresh on main, leave
