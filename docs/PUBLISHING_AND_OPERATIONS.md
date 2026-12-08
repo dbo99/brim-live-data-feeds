@@ -800,6 +800,24 @@ Rollback/recovery:
 Remaining uncertainty:
 ```
 
+### Provider restrictions and incomplete responses
+
+Enforce a known provider directive for its authenticated scope and duration.
+Missing response headers leave the directive unknown. Preserve that uncertainty
+and the charged attempts and bytes. Never infer an expiry or unused allowance.
+Where a feed supports an owner disposition, authenticate the exact terminal
+evidence and enforce current restrictions before admitting a later eligible day.
+An unreconciled charge holds acquisition. A fully reconciled failure still
+consumes its original day. Scientific rejection retains the last-good product.
+
+SWE releases settle the outgoing standing authority against the last terminal
+run, the four-file Git generation and the protected CDEC outcome. Use the
+incumbent release verifier before switching source and recheck the boundary at
+cutover. The successor starts on a later Pacific day and uses the settled
+standing format in [the product contract](PRODUCTS.md#11-snow-pillow-swe).
+Keep original receipts in custody. Exact-ticket recovery and the shared
+publisher remain part of ordinary operation.
+
 ### SCAN manual commissioning and scheduled operation
 
 The manual boolean `acquire_only` defaults false to preserve existing writer
