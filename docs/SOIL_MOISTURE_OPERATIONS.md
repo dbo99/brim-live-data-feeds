@@ -49,6 +49,24 @@ disabling this feed and removing its clearance, then reconcile any in-flight
 spending before replacement. Install a separately approved replacement policy
 first and its matching clearance last.
 
+### Retiring a temporary soil history binding
+
+For SNOTEL SMS, authenticate the successor run, terminal accounting, parent
+generation and both published files, or verify a separately authorized
+settlement. Check main and Pages. Reconcile intervening runs and prepare the
+ordinary standing policy without the historical disposition. Under separate
+release authority, fence SNOTEL, verify the replacement policy and install
+matching clearance last. After verified replacement, revoke the temporary
+reader credential, remove its environment secret, and retire the proof workflow
+and exceptional reader calls. Check SCAN and SWE peer recognition when
+changing the SNOTEL workflow. Credential expiry with unresolved history
+requires escalation.
+
+For SCAN SMS, verify a new rolling product anchor against the terminal run and
+all five files on main and Pages. Once the pre-reservation refusal lies behind
+that anchor, replace the policy without its prior-admission binding. Retain the
+original control artifact and spending history. Each feed settles independently.
+
 ## Finite successor operation
 
 The successor uses the committed two-file product as its predecessor. A separately authorized finite manual dispatch requires the matching

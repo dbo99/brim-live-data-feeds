@@ -561,9 +561,11 @@ ownership.
   publisher job metadata binds the read-back Git generation and authority digest.
   A validated no-op also consumes the day. New failure ledgers and their provider
   dispositions still require independent authentication. Generation artifacts
-  remain available for 35 days. A standing policy ending in a numeric bootstrap
-  ID retains its scheduled-only contract and generation-artifact checks. Finite
-  scheduled terms cover up to 28 dates, and finite manual terms cover one date.
+  remain available for 35 days as evidence. Admission reads the authenticated
+  publisher step and Git product history for a delivery. It no longer reads the
+  SWE406 artifact or accepts finite terms, numeric bootstrap grants, or historical
+  generation-receipt overrides. Exact failed-transfer receipts and provider
+  dispositions remain necessary for unsettled spending after the checkpoint.
 - **Timing:** For standing operation the actual event creation fixes the
   Pacific budget day. Before the nominal 22:20 UTC opportunity the query ends
   on the preceding Pacific date. Later arrivals use the budget date, subject

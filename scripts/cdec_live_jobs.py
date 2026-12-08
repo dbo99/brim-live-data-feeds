@@ -413,7 +413,8 @@ PR102_SOURCE = "d806267076c935a1e6510b3c764191ba5a8c374f"
 # releases cannot authorize a new claim. Retire a witness once no supported
 # protected predecessor or custody replay needs its closure.
 PR104_SOURCE = "30fd13f60a5b29bc50997320c60ec0eed0a007df"
-TERMINAL_RELEASES = (PR104_SOURCE, PR102_SOURCE)
+PR107_SOURCE = "5ec9917f29e89133fcdadb7d467e2d866020f9b8"
+TERMINAL_RELEASES = (PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
 
 
 def reviewed_terminal_source(api, historical, current, paths):

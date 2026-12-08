@@ -25,7 +25,7 @@ class FailureRecovery(unittest.TestCase):
         paths = jobs.SOURCE_PATHS + (jobs.PATHS["reservoir"], "scripts/build_cdec_reservoir_latest.R")
         current, historical = "1" * 40, "2" * 40
         changed = set()
-        release = jobs.PR104_SOURCE
+        release = jobs.PR107_SOURCE
 
         def identity(api, revision, subset):
             return {path: (jobs.PR102_SOURCE if path in changed else release)
@@ -40,6 +40,8 @@ class FailureRecovery(unittest.TestCase):
                     changed.add(path)
                     self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
                     changed.clear()
+            release = jobs.PR104_SOURCE
+            self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
             release = jobs.PR102_SOURCE
             self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
             release = current
