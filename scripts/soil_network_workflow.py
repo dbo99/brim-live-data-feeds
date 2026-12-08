@@ -295,6 +295,63 @@ def _snotel_lane(root, group, request, **kw):
         max_elapsed_seconds=SNOTEL_LIMITS['station_seconds'], **kw)
 
 
+# Only local predicates produced by the native validator may allow the next
+# station. Provider errors, unrecognized payloads and accounting faults stop.
+LOCAL_REJECTIONS = {
+    'response sensor mismatch/duplicate': 'sensor_identity',
+    'incomplete response sensor blocks': 'sensor_coverage',
+    'out-of-scope/duplicate date': 'observation_date',
+    'nonfinite/nonnumeric native value': 'native_value',
+    'unclassified absent value': 'absent_value',
+    'flag must be string or null': 'flag_type',
+    'Flag syntax/byte bound': 'flag_bounds',
+    'Native numeric representation bound': 'numeric_bounds',
+}
+
+
+class StationRejection(ValueError):
+    pass
+
+
+def terminal_transfer(a):
+    """Return only bounded numbers and closed classification codes for disclosure."""
+    code, size = a['status'], a['total_consumed_bytes']
+    directive = a['retry_after']
+    until = None
+    if code in (401, 403) or isinstance(code, int) and 300 <= code < 400:
+        kind = 'provider_hold'
+    elif directive is not None:
+        kind = 'unknown_directive'
+        try:
+            from email.utils import parsedate_to_datetime
+            end = ops.time(a['retrieved_at_utc']).timestamp()
+            if directive.isascii() and directive.isdecimal():
+                until = int(end) + 1 + int(directive)
+            else:
+                instant = parsedate_to_datetime(directive)
+                if instant.utcoffset() is None:
+                    raise ValueError('timezone')
+                until = int(instant.timestamp())
+            if not 0 <= until <= 253402300799:
+                raise ValueError('expiry')
+            kind = 'retry_after'
+        except (AttributeError, ValueError, OverflowError, TypeError, OSError):
+            until = None
+    elif code == 429:
+        kind = 'provider_hold'
+    elif a['state'] != 'COMPLETE' or type(size) is not int or size != a['captured_prefix_bytes']:
+        kind = 'reserved' if a['state'] == 'RESERVED' else 'incomplete'
+        if code is None and a['state'] == 'HELD':
+            kind = 'transport_failure'
+    elif code == 200:
+        kind = 'unvalidated'
+    elif code in (500, 502, 503, 504) and size > 0:
+        kind = 'http_failure'
+    else:
+        kind = 'unknown_directive'
+    return [code, size, a['state'] == 'COMPLETE', kind, until]
+
+
 def _snotel_capture(group, request, client, captures):
     ops.require(len(captures) == 1 and len(client.ledger['attempts']) == 1,
                 'Exactly one physical attempt and retained capture required')
@@ -307,13 +364,26 @@ def _snotel_capture(group, request, client, captures):
                 and r.get('total_consumed_body_bytes') == r.get('captured_prefix_bytes') == len(body)
                 and 0 < len(body) <= SNOTEL_LIMITS['station_bytes'], 'Failed/incomplete/body-accounting hold')
     history = ss.h.validate_history(ss.h.build_history(group['metadata_body'], group['metadata_sha256'], captures))
-    ops.require(all(q['successful_coverage'] for q in history['query_ledger']), 'Required station source validation hold')
+    for query in history['query_ledger']:
+        if not query['successful_coverage']:
+            reason = query['failure_reason'].removeprefix('INVALID_RESPONSE:ValueError:')
+            if reason in LOCAL_REJECTIONS:
+                raise StationRejection(LOCAL_REJECTIONS[reason])
+            if reason in {'station error', 'element error'}:
+                raise ValueError('provider_payload_error')
+            raise ValueError('invalid_payload')
     # Reuse snapshot field/flag disclosure checks before permitting the next station.
     for row in history['observations']:
-        record = ss._native(row, 0, 0)
-        ops.require(all(v is None or len(ss.h.canonical(v).strip()) <= ss.MAX_NUMBER_BYTES
-                        for v in record[:2]), 'Native numeric representation bound')
-    return c
+        try:
+            record = ss._native(row, 0, 0)
+        except ValueError as exc:
+            if str(exc) in LOCAL_REJECTIONS:
+                raise StationRejection(LOCAL_REJECTIONS[str(exc)]) from exc
+            raise
+        if not all(v is None or len(ss.h.canonical(v).strip()) <= ss.MAX_NUMBER_BYTES
+                        for v in record[:2]):
+            raise StationRejection('numeric_bounds')
+    return c, 'valid' if history['observations'] else 'valid_empty'
 
 
 def _snotel_finish(root, destination, groups, plan, captures, prior, trust, source_sha, built_at, *, phase=None):
@@ -356,7 +426,7 @@ def snotel_prepare(reader, root, *, source_sha, prior_commit, catalog_sha256, ro
     started = clock(); synthetic = opener is not None
     report = dict(version=SNOTEL_RUN_VERSION, status='DISABLED', candidate_ready=False,
                   synthetic=synthetic, attempts=0, consumed_body_bytes=0, completed_stations=0,
-                  station_call_seconds=0.0, source_commit=source_sha, source_check=None,
+                  terminal_transfers=[], observed_prefix_bytes=0, station_call_seconds=0.0, source_commit=source_sha, source_check=None,
                   latest_measurement=None, candidate_generation=None, publication_acknowledgment=None)
     error = None; plan = None; captures = []; prior = trust = None
     stage = 'admission'
@@ -417,12 +487,30 @@ def snotel_prepare(reader, root, *, source_sha, prior_commit, catalog_sha256, ro
                 report['station_call_seconds'] += max(0, monotonic()-t0)
                 if client.ledger is not None:
                     report['attempts'] += len(client.ledger['attempts'])
+                    report['observed_prefix_bytes'] += sum(a['captured_prefix_bytes'] for a in client.ledger['attempts'])
+                    report['terminal_transfers'].extend(terminal_transfer(a) for a in client.ledger['attempts'])
                     amounts = [a.get('total_consumed_bytes') for a in client.ledger['attempts']]
                     if report['consumed_body_bytes'] is None or any(type(n) is not int for n in amounts):
                         report['consumed_body_bytes'] = None
                     else: report['consumed_body_bytes'] += sum(amounts)
             phase('station_capture_validation')
-            capture = _snotel_capture(g, request, client, saved)
+            transfer = report['terminal_transfers'][-1]
+            ops.require(transfer[3] == 'unvalidated', 'Provider or transport hold')
+            try:
+                capture, transfer[3] = _snotel_capture(g, request, client, saved)
+            except StationRejection as exc:
+                # A later element's provider error may have been masked by an
+                # earlier scientific rejection. Never continue on that response.
+                station, = ss.h._json(saved[0]['body'])
+                ops.require(all(isinstance(block, dict) and not any(block.get(k)
+                                for k in ('error', 'errors', 'errorMessage'))
+                                for block in station['data']), 'Unresolved provider response')
+                transfer[3] = exc.args[0]
+                continue
+            except ValueError as exc:
+                transfer[3] = 'provider_payload_error' if exc.args == ('provider_payload_error',) else 'invalid_payload'
+                raise
+
             phase('acquisition_accounting')
             ops.require(report['station_call_seconds'] <= budget['total_seconds']
                         and report['consumed_body_bytes'] is not None
@@ -432,6 +520,7 @@ def snotel_prepare(reader, root, *, source_sha, prior_commit, catalog_sha256, ro
                 receipt_sha256=capture['receipt_sha256'], request_sha256=ss.h.sha256(ss.h.canonical(request)),
                 cumulative_attempts=report['attempts'], cumulative_bytes=report['consumed_body_bytes'],
                 cumulative_station_call_seconds=report['station_call_seconds'])))
+        ops.require(report['completed_stations'] == len(groups), 'Rejected station prevents complete candidate')
         phase('capture_manifest')
         ops.require(monotonic()-acquisition_started <= budget['total_seconds'], 'Acquisition wall deadline')
         snotel_write(root/'acquisition-completed.json', ss.h.canonical(dict(completed_monotonic=monotonic())))
@@ -501,7 +590,7 @@ def snotel_rebuild(reader, root, destination, *, run_sha256, capture_manifest_sh
         done = snotel_plain(root/f'completed-{i+1:02d}.json')
         ops.require((lane/'ledger.json').is_file() and done.is_file(), 'Missing/ambiguous completed lane; no new attempt')
         client = _snotel_lane(lane, g, req)
-        cap = _snotel_capture(g, req, client, client.saved_captures())
+        cap, _ = _snotel_capture(g, req, client, client.saved_captures())
         ops.require(done.stat().st_size <= 4096, 'Completion receipt size limit')
         done_bytes = done.read_bytes()
         ops.require(ss.h.sha256(done_bytes) == manifest['completion_sha256s'][i]

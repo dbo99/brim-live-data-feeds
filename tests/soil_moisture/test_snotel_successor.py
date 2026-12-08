@@ -287,6 +287,135 @@ class SuccessorTests(unittest.TestCase):
         self.runs.append(dict(self.runs[-1],id=900006,run_number=6))
         with self.assertRaisesRegex(ValueError,'Superseded'):self.admit()
 
+    def test_public_receipt_uses_only_reviewed_fields(self):
+        result=dict(candidate_ready=True,attempts=2,consumed_body_bytes=7,observed_prefix_bytes=7,
+                    station='private identity',raw_headers='private headers',
+                    terminal_transfers=[[200,5,True,'valid',None],[200,2,True,'valid_empty',None]])
+        grant=dict(source_sha='a'*40,policy_sha256='b'*64,cutoff='2026-12-06')
+        receipt=f.terminal_record(result,grant,99)
+        self.assertEqual((receipt['outcome'],receipt['bytes'],receipt['observed']),('ready',7,7))
+        self.assertNotIn('private',json.dumps(receipt))
+        result['terminal_transfers'].reverse()
+        self.assertEqual(f.terminal_record(result,grant,99),receipt)
+        result.update(candidate_ready=False,consumed_body_bytes=None,
+                      terminal_transfers=[[200,2,True,'valid_empty',None],[None,None,False,'incomplete',None]])
+        unknown=f.terminal_record(result,grant,99)
+        self.assertEqual((unknown['outcome'],unknown['bytes'],unknown['observed']),('held',None,7))
+        result['terminal_transfers'].reverse()
+        with self.assertRaisesRegex(ValueError,'stopping outcome'):f.terminal_record(result,grant,99)
+        result['terminal_transfers'].reverse()
+        result['terminal_transfers'][1][3]='secret text'
+        with self.assertRaises(ValueError):f.terminal_record(result,grant,99)
+
+    def test_historical_charge_preserves_original_spending_and_prefers_native_evidence(self):
+        self.standing_fixture()
+        run=dict(self.runs[-2],event='workflow_dispatch',conclusion='failure')
+        prep,pub=self.proofs[run['id']]['jobs']
+        prep.update(conclusion='failure',steps=[dict(s) for s in self.refusal_steps])
+        prep['steps'][4]['conclusion']='success'
+        prep['steps'][5]['conclusion']='failure'
+        reported=dict(status='HELD',failure_phase='station_capture_validation',supervision_reason=None,
+                      child_exit=2,candidate_ready=False,synthetic=False,attempts=2,
+                      consumed_body_bytes=123,completed_stations=1)
+        log=b'2026-10-05T01:32:00Z '+json.dumps(reported).encode()+b'\n'
+        sha=lambda data: hashlib.sha256(data).hexdigest()
+        original=dict(run,repository={'full_name':f.REPO},path=f.WORKFLOW)
+        incident=dict(policy_sha256=self.digest,original_log_sha256=sha(log),
+                      disposition='SPENT_UNRESOLVED_PROVIDER_DIRECTIVE',reported=reported,budget_day='2026-10-04')
+        witnesses={name:json.dumps(obj) for name,obj in [
+            ('run.json',original),('jobs.json',self.proofs[run['id']]),
+            ('artifacts.json',dict(total_count=0,artifacts=[])),('INCIDENT.json',incident)]}
+        hashes={name:sha(raw.encode()) for name,raw in witnesses.items()}
+        hashes['job.log']=sha(log)
+        record=dict(scope='offline_single_incident',residual_uncertainty='accepted_for_proposal_only',
+                    directive='UNKNOWN',directive_expiry=None,spent_day='2026-10-04',source=run['head_sha'],
+                    job=prep['id'],run=run['id'],number=run['run_number'],attempt=1,repository=f.REPO,
+                    workflow=f.WORKFLOW,workflow_id=run['workflow_id'],incumbent_policy_sha256=self.digest,
+                    charged_attempts=2,measured_bytes=123,validated_stations=1,witnesses=hashes)
+        def charge(now,body=log):
+            return f.historical_charge(dict(witnesses=witnesses),record,run,prep,pub,body,f.utc(now))
+        self.assertEqual(str(charge('2026-10-05T19:00:00Z')),'2026-10-04')
+        with self.assertRaisesRegex(ValueError,'budget day spent'):charge('2026-10-05T01:55:00Z')
+        with patch.dict(record,measured_bytes=0),self.assertRaises(ValueError):charge('2026-10-05T19:00:00Z')
+        with patch.dict(record,directive_expiry=1),self.assertRaises(ValueError):charge('2026-10-05T19:00:00Z')
+        terminal=log+b'2026-10-05T01:32:00Z '+f.TERMINAL.encode()+b'{}'
+        incident['original_log_sha256']=hashes['job.log']=sha(terminal)
+        witnesses['INCIDENT.json']=json.dumps(incident)
+        hashes['INCIDENT.json']=sha(witnesses['INCIDENT.json'].encode())
+        with self.assertRaisesRegex(ValueError,'Native terminal evidence'):
+            charge('2026-10-05T19:00:00Z',terminal)
+
+    def test_disposition_needs_live_provider_hold_and_digest_bound_clearance(self):
+        digest='a'*64
+        values={'SCAN_PROVIDER_HOLD':'false','SNOTEL_SMS_NRCS_CLEARANCE':'schedule/standing/'+digest}
+        def get(path):
+            name=path.removeprefix('actions/variables/')
+            return {'name':name,'value':values.get(name)}
+        f.check_current_disposition_controls(get,digest)
+        for name,value in [('SCAN_PROVIDER_HOLD','true'),('SCAN_PROVIDER_HOLD',None),
+                           ('SNOTEL_SMS_NRCS_CLEARANCE','schedule/standing/'+'b'*64),
+                           ('SNOTEL_SMS_NRCS_CLEARANCE',None)]:
+            with patch.dict(values,{name:value}), self.assertRaises(ValueError):
+                f.check_current_disposition_controls(get,digest)
+        def denied(path):
+            raise f.GitHubReadError(path,'http',1,1,403)
+        with self.assertRaises(f.GitHubReadError):f.check_current_disposition_controls(denied,digest)
+
+    def test_disposition_grant_cannot_refresh_age_at_consumption(self):
+        self.standing_fixture()
+        grant=self.admit()
+        text='{}'
+        bundle=dict(record=text,digest=hashlib.sha256(text.encode()).hexdigest(),witnesses={})
+        raw=json.dumps(dict(self.policy,historical_disposition=bundle),separators=(',',':'))
+        digest=hashlib.sha256(raw.encode()).hexdigest()
+        self.env['NRCS_CLEARANCE']='schedule/standing/'+digest
+        path=self.repo/'private-receipt.json'
+        for seconds,valid in [(0,True),(60,True),(61,False),(-1,False)]:
+            adjusted=dict(grant,policy_sha256=digest,checks_started_at=self.clock.timestamp()-seconds)
+            path.write_text(json.dumps(dict(grant=adjusted,run=self.env['GITHUB_RUN_ID'],
+                                            admitted_at=self.clock.timestamp())))
+            if valid:
+                self.assertEqual(f.consume_term_admission(self.env,raw,path,self.clock),adjusted)
+            else:
+                with self.assertRaisesRegex(ValueError,'Expired or missing disposition checks'):
+                    f.consume_term_admission(self.env,raw,path,self.clock)
+
+    def test_terminal_failure_spends_original_day_for_both_triggers(self):
+        self.standing_fixture()
+        prior=self.runs[-2]
+        prior['conclusion']='failure'
+        prep=self.proofs[prior['id']]['jobs'][0]
+        prep.update(conclusion='failure',steps=[dict(s) for s in self.refusal_steps])
+        prep['steps'][4]['conclusion']='success'
+        prep['steps'][5]['conclusion']='failure'
+        record=dict(run=prior['id'],attempt=1,source=self.source,policy=self.digest,
+                    cutoff='2026-10-03',outcome='held',bytes=13,observed=13,
+                    rows=[[200,8,True,'numeric_bounds',None],[503,5,True,'http_failure',None]])
+        get=self.get
+        def native(path):
+            if path == f"actions/jobs/{prep['id']}/logs":
+                return b'2026-10-05T01:30:00Z '+f.TERMINAL.encode()+json.dumps(record).encode()
+            if path == f"actions/runs/{prior['id']}/artifacts?per_page=100":
+                return dict(artifacts=[],total_count=0)
+            return get(path)
+        self.get=native
+        for event,cron in [('schedule',f.BACKUP_CRON),('workflow_dispatch','')]:
+            with patch.dict(self.env,GITHUB_EVENT_NAME=event,SCHEDULE=cron,WINDOW_END=''), patch.dict(self.runs[-1],event=event):
+                for historical_event in ('schedule','workflow_dispatch'):
+                    with patch.dict(prior,event=historical_event):
+                        self.assertEqual(self.admit()['cutoff'],'2026-10-04')
+        with patch.dict(prior,created_at='2026-10-05T17:30:00Z'),self.assertRaisesRegex(ValueError,'budget day spent'):
+            self.admit()
+        for changes in (dict(bytes=14),dict(policy='0'*64),dict(source='0'*40),dict(attempt=True),
+                        dict(rows=[[503,None,False,'incomplete',None]],bytes=None),
+                        dict(rows=[[429,13,True,'provider_hold',None]]),
+                        dict(rows=[[503,13,True,'unknown_directive',None]]),
+                        dict(rows=[[503,13,True,'retry_after',int(self.clock.timestamp())+100]]),
+                        dict(rows=[[200,13,True,'private response or station identifier',None]])):
+            with patch.dict(record,changes), self.assertRaises(ValueError):self.admit()
+        with patch.dict(record,rows=[[429,13,True,'retry_after',1]]):
+            self.assertEqual(self.admit()['cutoff'],'2026-10-04')
+
     def test_standing_reviewed_zero_spend_after_source_rebind(self):
         self.standing_fixture()
         old = self.source

@@ -1332,7 +1332,28 @@ synthetic QA workflow exercises saved inputs.
 
 The transport allows at most 32 serial station requests, each with one attempt, zero retries/redirects, 1 MiB body-read allowance and 60 seconds
 acquisition; aggregate ceilings are 32 MiB and 1,920 seconds. A station failure or
-Retry-After holds the whole candidate. Only the two validated product files and
+Retry-After holds the whole candidate. A fully measured HTTP 200 with a recognized
+station-local validation failure permits the remaining authorized stations to be
+read. Publication still requires the complete product. An ambiguous response,
+transport failure or provider restriction stops further transfers.
+
+After a normal acquisition-child exit, the preparation log records bounded
+terminal classifications and measured or unknown bytes. The receipt binds the
+source, run, attempt, policy digest and cutoff. It omits station identifiers,
+roster order, headers and payloads. A later eligible day can proceed after a
+fully accounted failed acquisition under the same standing source and policy.
+An active restriction, incomplete accounting, missing evidence or conflicting
+receipt holds admission. Both triggers consume the same daily allowance.
+
+A separately approved, digest-bound standing policy may reconcile one historical
+spent failure using its original private evidence and authenticated native job
+history. The original charge remains on its budget day. An unknown historical
+directive has no inferred expiry. Admission still requires the current shared
+provider hold and matching standing clearance to be readable and clear, along
+with the normal source, predecessor, history, coordination and resource checks.
+The private disposition and original evidence stay outside the published product.
+
+Only the two validated product files and
 shared integrity metadata can become an artifact. The separate main-only writer
 uses the existing publisher queue and owns no other feed paths.
 
