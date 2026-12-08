@@ -1,4 +1,4 @@
-"""Inactive SNOTEL callbacks for the unchanged shared publisher. No Git calls."""
+"""SNOTEL current-WY validation and reconciliation for the shared publisher. No Git calls."""
 import json
 import os
 from pathlib import Path

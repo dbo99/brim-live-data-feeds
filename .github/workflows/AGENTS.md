@@ -68,6 +68,10 @@ state. Both collectors have read-only repository access and their provider
 subprocesses receive no GitHub credentials. An
 interrupted owner requires reconciliation before further covered transfers.
 
+Soil and SWE manual and scheduled triggers share the same per-feed daily allowance.
+Verify enrolled peer preparation locks after workflow changes. Keep historical
+control verification separate from authority to write a new control record.
+
 All product writers publish to the shared `main` branch through the bounded publisher.
 Changing the publication concurrency group is a cross-product safety change. A
 manual feature-branch run may prepare an ordinary-shaped candidate in isolated

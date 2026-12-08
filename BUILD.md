@@ -32,7 +32,8 @@ maintainer.
 
 ## Toolchains
 
-All builders require R. The exact packages and system dependencies are declared by
+SNOTEL SMS uses Python. SCAN and snow-pillow SWE use R for acquisition and
+scientific processing. The exact packages and system dependencies are declared by
 the corresponding workflow and script and should be treated as executable
 requirements rather than duplicated here.
 
@@ -51,35 +52,11 @@ package or operating system is equivalent to the hosted runner.
 
 ## Builder entry points
 
-| Product family | R entry script |
-|---|---|
-| CDEC reservoir | `scripts/build_cdec_reservoir_latest.R` |
-| CoCoRaHS precipitation | `scripts/build_cocorahs_daily_precip_latest.R` |
-| Delta operations | `scripts/build_delta_ops_daily_summary.R` |
-| GFS wind | `scripts/build_gfs_wind_latest.R` |
-| HRRR wind | `scripts/build_hrrr_wind_latest.R` |
-| NBM wind guidance | `scripts/build_nbm_wind_guidance_latest.R` |
-| NBM QPF | `scripts/build_nbm_qpf_candidate.R` |
-| ASOS/AWOS observed wind | `scripts/build_asos_awos_wind_latest.R` |
-| SCAN soil moisture | `scripts/build_scan_soil_moisture_latest.R` |
-| Snow-pillow SWE | `scripts/build_snow_pillow_latest.R` |
-| USGS groundwater | `scripts/build_usgs_groundwater_latest_ca.R` |
-| USGS streamflow | `scripts/build_usgs_streamflow_latest_ca.R` |
-| CNRFC major water-supply basin forecasts | `scripts/build_major_water_supply_basin_forecasts.R` |
-| CBRFC Colorado River water-supply forecasts | `scripts/build_cbrfc_major_water_supply_forecasts.R` |
-| Winter Storm Levels | `scripts/build_winter_storm_levels.R` |
-
-Run exactly one intended builder. Do not paste or execute the complete
-entry-point inventory as a batch.
-
-Use this single-builder template from the repository root:
-
-```sh
-cd "$HOME/Documents/brim-live-data-feeds_source_repo"
-
-# Replace the example with exactly one reviewed builder entry point.
-Rscript scripts/build_cdec_reservoir_latest.R
-```
+Use the [workflow inventory](docs/WORKFLOW_AND_PRODUCT_STANDARDS.md#workflow-inventory)
+to locate the reviewed entry point. For soil and SWE development, use saved or
+synthetic inputs and the tests for the changed path. Live acquisition requires
+the feed's source, spending and provider controls. A local builder invocation
+cannot substitute for the operating workflow.
 
 Non-production investigation entry points are:
 

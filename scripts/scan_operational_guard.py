@@ -677,17 +677,9 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *
         require(run["conclusion"] == prepare["conclusion"] == "failure" and
                 results == ["success"]*9 + ["failure","skipped","skipped",results[12],"skipped"] + ["success"]*3,
                 "PRIOR_SPEND_OR_UNKNOWN")
-        artifact = original_control(run)
-        day = operating_day(run)
-        if prior_code and results[12] == "failure":
-            # The old recorder failed even for a fully accounted response. Only
-            # the exact original archive reviewed for this rebind can attest it.
-            require(results[12] == "failure" and transition.get("accounted_504") == {
-                "run_id":run["id"], "job_id":prepare["id"], "source":run["head_sha"], "day":day.isoformat(),
-                "artifact_id":artifact["id"], "artifact_digest":artifact["digest"]}, "UNBOUND_SPENT_RECEIPT")
-        else:
-            require((current_code or prior_code) and results[12] == "success", "PRIOR_SPEND_OR_UNKNOWN")
-        return day
+        original_control(run)
+        require((current_code or prior_code) and results[12] == "success", "PRIOR_SPEND_OR_UNKNOWN")
+        return operating_day(run)
     require(results[8:12] == ["skipped"] * 4 and results[13] == "skipped"
             and results[14:] == ["success"] * 3, "PRIOR_SPEND_OR_UNKNOWN")
     if run["conclusion"] == "success":
@@ -740,8 +732,9 @@ def generation_anchor(root, revision, policy, digest, history):
     require(len(parents) == 1, "UNKNOWN_PRODUCT_PARENT")
     changed = git_text(root, "diff", "--name-only", parents[0], commit).splitlines()
     require(bool(changed) and set(changed) <= {str(p) for p in ALLOWLIST}, "UNEXPECTED_PRODUCT_CHANGE")
+    bootstrap = commit == baseline and commit != transition.get("generation")
     subject = git_text(root, "show", "-s", "--format=%s", commit)
-    if commit == baseline:
+    if bootstrap:
         run_id = policy["predecessor_run_id"]
         require(subject == SUBJECT, "UNKNOWN_BOOTSTRAP_PUBLICATION")
     else:
@@ -756,6 +749,9 @@ def generation_anchor(root, revision, policy, digest, history):
     require(len(matches) == 1, "PUBLICATION_OUTSIDE_AUTHENTICATED_HISTORY")
     run = matches[0]
     if commit == baseline:
+        require(run_id == policy["predecessor_run_id"] and run["head_sha"] == policy["predecessor_source"],
+                "WRONG_SETTLED_PREDECESSOR")
+    if bootstrap:
         require(run["event"] == "workflow_dispatch" and run["head_sha"] == policy["predecessor_source"],
                 "WRONG_BOOTSTRAP_RUN")
     else:
@@ -802,13 +798,10 @@ def standing_slot(policy, env, now, current, history, root):
     transition = policy.get("prior_standing")
     if "prior_standing" in policy:
         fields.add("prior_standing")
-        require(isinstance(transition, dict) and set(transition) in ({"generation", "reviewed_source", "policy_sha256"},
-            {"generation", "reviewed_source", "policy_sha256", "accounted_504"})
+        require(isinstance(transition, dict) and set(transition) == {"generation", "reviewed_source", "policy_sha256"}
             and all(isinstance(transition[k], str) and re.fullmatch("[0-9a-f]{40}", transition[k])
                     for k in ("generation", "reviewed_source"))
-            and isinstance(transition["policy_sha256"], str) and re.fullmatch("[0-9a-f]{64}", transition["policy_sha256"])
-            and ("accounted_504" not in transition or isinstance(transition["accounted_504"], dict) and set(transition["accounted_504"]) == {
-                "run_id", "job_id", "source", "day", "artifact_id", "artifact_digest"}), "INVALID_STANDING_TRANSITION")
+            and isinstance(transition["policy_sha256"], str) and re.fullmatch("[0-9a-f]{64}", transition["policy_sha256"]), "INVALID_STANDING_TRANSITION")
     require(set(policy) == fields and policy["kind"] == "standing" and policy["acquire_only"] is False
             and env.get("SCAN_ACQUIRE_ONLY") == "false"
             and ((env["GITHUB_EVENT_NAME"] == "schedule" and env.get("SCAN_SCHEDULE") in TRIGGERS)

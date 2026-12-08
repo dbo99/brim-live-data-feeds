@@ -49,25 +49,26 @@ disabling this feed and removing its clearance, then reconcile any in-flight
 spending before replacement. Install a separately approved replacement policy
 first and its matching clearance last.
 
-### Retiring a temporary soil history binding
+### Settling a standing product
 
-For SNOTEL SMS, authenticate the successor run, terminal accounting, parent
-generation and both published files, or verify a separately authorized
-settlement. Check main and Pages. Reconcile intervening runs and prepare the
-ordinary standing policy without the historical disposition. Under separate
-release authority, fence SNOTEL, verify the replacement policy and install
-matching clearance last. After verified replacement, revoke the temporary
-reader credential, remove its environment secret, and retire the proof workflow
-and exceptional reader calls. Check SCAN and SWE peer recognition when
-changing the SNOTEL workflow. Credential expiry with unresolved history
-requires escalation.
+Authenticate the manual or scheduled run, terminal jobs and spending, exact event
+source, predecessor and publication commit. Read back all five SCAN files or
+both SNOTEL files from main and Pages. Preserve charges on the original day
+and keep the original receipts and unresolved response evidence in private custody.
+Carry forward every intervening event from the settled delivery.
 
-For SCAN SMS, verify a new rolling product anchor against the terminal run and
-all five files on main and Pages. Once the pre-reservation refusal lies behind
-that anchor, replace the policy without its prior-admission binding. Retain the
-original control artifact and spending history. Each feed settles independently.
+For SNOTEL, bind the previous standing policy digest and exact event source along
+with its product generation. The separate Variables reader and provider-free
+proof workflow have been retired from source. After independently verifying
+replacement policy and clearance, remove the temporary environment secret and
+revoke the owner-held token under explicit release authority. Check that both
+other NRCS feeds recognize the changed workflow. For SCAN, bind the standing
+publication's source, original policy digest and five-file bundle. Drop the
+earlier pre-reservation binding once the verified delivery supersedes it.
 
 ## Finite successor operation
+
+This section documents separately approved restoration procedures. Routine operation uses the standing policy above.
 
 The successor uses the committed two-file product as its predecessor. A separately authorized finite manual dispatch requires the matching
 UTC deadline and publishes the validated pair. Both jobs verify the main event, reviewed source, catalog, roster,

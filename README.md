@@ -11,7 +11,7 @@ reviewed, and rolled back without coupling them to the interface code.
 
 ## Production products
 
-The current production system contains fifteen product families:
+The current production system includes these product families:
 
 1. CDEC reservoir storage
 2. CoCoRaHS daily precipitation
@@ -28,6 +28,7 @@ The current production system contains fifteen product families:
 13. CBRFC Colorado River water-supply forecasts
 14. Winter Storm Levels NBM snow-level contours
 15. NBM six-hour QPF image and numeric grids
+16. SNOTEL current-water-year soil moisture
 
 The authoritative paths, workflows, scripts, formats, schedules, time/unit
 semantics, QA gates, and known gaps are in
@@ -38,29 +39,12 @@ operations but are not separate production products.
 
 ## How publication works
 
-Each production writer, subject to documented product-specific branch controls:
-
-- Checks out the selected Git reference.
-- Runs one product-specific builder.
-- Allows only its declared output paths.
-- Commits accepted artifacts with a product-specific generated-data message.
-- Pushes normally, without force, back to its authorized selected reference.
-- Shares a reference-scoped, non-cancelling concurrency group with other writers.
-
-The CNRFC, CBRFC, Winter Storm Levels, and NBM QPF forecast writers are the
-current stricter exceptions: manual work is runner-temporary dry-run output or
-artifact-only preparation, feature branches cannot publish, and publication is
-restricted to `main`. Winter Storm Levels also uses guarded primary and fallback
-scheduled attempts for each
-00/06/12/18 UTC NBM cycle; only a strictly newer complete cycle can reach its
-existing publication transaction.
-
-The official Pages source is `main/docs`. Except for the nonpublishing
-feature-branch behavior of CNRFC, CBRFC, Winter Storm Levels, and NBM QPF, a
-manual writer run on a feature branch changes that branch's ordinary product paths; it does not
-publish the official feed. When a
-builder rejects a response before commit, the previous committed
-files remain the last-known-good publication.
+Each admitted feed prepares and validates its own candidate. A separate main-only
+publisher checks the current predecessor and owned paths under the non-cancelling
+`brim-live-main-publish` queue. A newer valid candidate can advance the product
+through an ordinary non-force push. Old, unchanged or rejected candidates leave
+the prior generation available. GitHub Pages deploys `main/docs` separately.
+Consult the product contract for any provider-specific partial-refresh behavior.
 
 See [docs/PUBLISHING_AND_OPERATIONS.md](docs/PUBLISHING_AND_OPERATIONS.md) for
 dispatch, incident, rollback, backup, and recovery procedures.
@@ -74,6 +58,9 @@ freshness, and preserve usable prior state where the contract defines a fallback
 
 Read [docs/BRIM_CONSUMER_CONTRACT.md](docs/BRIM_CONSUMER_CONTRACT.md) for the
 producer-to-consumer path crosswalk, compatibility policy, and change sequence.
+
+For SCAN SMS, SNOTEL SMS and snow-pillow SWE, manual and scheduled requests
+share each feed’s standing daily allowance. Start with [standing soil operations](docs/SOIL_MOISTURE_OPERATIONS.md#standing-operation) and the [SWE contract](docs/PRODUCTS.md#11-snow-pillow-swe).
 
 ## Develop safely
 

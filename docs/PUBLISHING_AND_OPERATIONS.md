@@ -818,107 +818,11 @@ standing format in [the product contract](PRODUCTS.md#11-snow-pillow-swe).
 Keep original receipts in custody. Exact-ticket recovery and the shared
 publisher remain part of ordinary operation.
 
+<a id="scan-finite-hosted-commissioning-and-inactive-private-mode"></a>
+
 ### SCAN manual commissioning and scheduled operation
 
-The manual boolean `acquire_only` defaults false to preserve existing writer
-semantics. True is currently **held before preparation** because no approved,
-durable private candidate/receipt delivery route is configured. A separate
-minimal job fails with a fixed non-sensitive message; it has no checkout, grant
-environment, collector or upload. The preparation job is excluded at job level,
-so its environment, collector output and failure diagnostics cannot become
-public logs in acquire-only mode. Both candidate and `always()` control-receipt
-uploads also explicitly exclude that mode. The publisher remains excluded.
-
-Normal manual false and scheduled publication retain the five-file candidate
-artifact and separate write-capable publisher. Preparation has contents/read
-and actions/read, the latter only for authenticated run-history checks. These
-are publicly readable Actions surfaces, not private custody. The historical
-`scan-c13r-finite-1` pilot required explicit false `acquire_only` and refused
-missing, string-valued or mismatched modes. Old grants do not authorize this
-route. A valid grant cannot release the private-mode custody hold.
-
-No public summary, candidate hash, ephemeral runner directory or skipped
-publisher proves recoverable private evidence. A future private commissioning
-route needs separately approved durable custody and authenticated recovery;
-otherwise an explicitly reviewed public-disclosure scope or attended local
-private route is a separate decision. This safeguard neither installs such a
-route nor authorizes acquisition, workflow activation or disclosure.
-
-Preparation uses Ubuntu 24.04, the existing R 4.6.1 action and the bounded
-provisioning mode of the existing SMS qualification runner. Its lock selects
-soilDB 2.9.2, httr 1.4.9 and curl 8.1.0; the exact runtime check remains mandatory.
-Dependency body hashes and selected transitive versions are recorded per setup.
-The finite commissioning policy binds its scheduled cycles to the manual
-runtime signature, including reused platform versions. Missing or changed
-dependencies refuse before acquisition. The actual Linux process must pass
-contained SCAN formatter/transport/timeout tests with non-loopback egress denied
-before production admission. Preliminary Mac tests do not establish that pass.
-
-The manual `SCAN_LIVE_APPROVAL_JSON` binds the exact merged source SHA, future
-run number, first attempt, current UTC acquisition/release windows and complete
-code hashes/budgets. `SCAN_PROVIDER_HOLD` must explicitly be `false`; it is a
-local operational hold switch, not worldwide provider clearance. Obtain fresh
-shared-NRCS coordination and report unknown incident/backoff coverage honestly.
-The first metered endpoint/canary checks remain part of the same campaign.
-`Retry-After`, refusal, malformed/unknown transport or exhausted budgets stop it.
-The cutoff must be the preceding Pacific calendar date; the builder retains
-only eligible current-WY dates through that bound without filling missing days.
-No new observation or reference acceptance is implied by a cutoff.
-
-The November manual and seven November 13–19 slots used the expired
-`scan-c13r-finite-1` schema. Its acquisition entry points have been retired. The original decisions,
-receipts and historical calendar checks remain available for recovery.
-The renewable `scan-finite-2` schema uses the same two owner variables and
-requires explicit approval, the exact code/input hashes and the existing budgets.
-
-For manual publication, bind one future run number, the last reviewed run from
-an earlier Pacific date, the preceding-day cutoff and a window of at most four
-hours on one Pacific date. Bind the exact main event SHA directly, or bind the
-public PR number and reviewed head SHA before merge. The latter requires the
-actual main event to equal GitHub's recorded merge SHA and the reviewed head to
-be the second parent of that merge. The guard checks the public PR over GitHub
-HTTPS, without a PR permission on the job token. A later main commit requires
-a fresh manual decision. Initial admission must still leave more than 125
-minutes for the complete run.
-
-Provider-denied hosted QA5 exercised the direct `source_sha` path with historical
-run evidence. The earlier PR lookup returned HTTP 403 in the reconstructed QA
-case. Neither result establishes the original exception in run 164. Retain both
-receipts and verify the actual source and run history for live admission.
-
-For a finite daily campaign, approve one to seven consecutive Pacific operating dates
-in `SCAN_DAILY_PILOT_JSON`. The existing 14:30 UTC cron opens each slot.
-The policy specifies a window of 150–840 minutes plus 15 minutes for release
-and expires at the final release boundary. A late arrival after UTC midnight
-still belongs to the original Pacific date. The initial and pre-acquisition
-fit checks govern the effective latest launch. October 1 refuses because the
-preceding day belongs to the prior WY under the existing builder contract.
-January 1 can retain data through December 31. From January 2 through
-September 30 the current-WY query needs two calendar years per station,
-with 57 physical requests. The reservation binds one endpoint GET followed by
-28 or 56 station-year POSTs. The newest-year canary runs first and is removed
-from the remaining grid. The meter checks each request against the plan before
-dispatch. The wrapper and candidate audit require a complete matching account
-within the existing campaign limits.
-
-The first finite daily slot follows a successful manual run on the previous Pacific
-date. Renewal follows the successful final scheduled slot of the previous
-period and retains the successful manual source and resolved runtime signature.
-The guard checks the complete bounded history (up to 100 rows), consecutive
-run numbers and one successful predecessor per approved date. Missing or
-duplicate slots, failed attempts and unresolved spending stop continuation.
-A new manual grant can reconcile one earlier out-of-campaign cron on the same
-day when the complete authenticated job record proves either checkout failed
-before admission, or checkout succeeded and initial admission failed. Both cases
-require skipped reservation, acquisition, validation, candidate upload and
-publication. Only the expected finalizer, receipt retention and runner cleanup
-may follow the early failure. This evidence can
-also explain an unused cron on the manual anchor date before daily service
-starts. It cannot excuse a failed approved daily slot. Public data-only
-commits may advance during daily service while the commissioned code and
-roster still match. The existing SCAN preparation and shared publication
-queues retain their separate concurrency limits. Shared NRCS clearance is
-still required.
+#### Routine SCAN operation
 
 The independently revocable standing policy serves scheduled and manual refreshes. It uses `scan-standing-1` in
 `SCAN_DAILY_PILOT_JSON` and matching `SCAN_NRCS_CLEARANCE` with value
@@ -989,6 +893,110 @@ release. A change to a one-line step display name preserves enrollment. Changes
 to executable steps, jobs or locks require review. A matching queued peer may
 wait while the current job runs. Confirm native run accounting, the committed five-file set and
 independent Pages bytes on the first standing delivery.
+
+#### Separate restoration controls and acquisition limits
+
+The manual boolean `acquire_only` defaults false to preserve existing writer
+semantics. True is currently **held before preparation** because no approved,
+durable private candidate/receipt delivery route is configured. A separate
+minimal job fails with a fixed non-sensitive message; it has no checkout, grant
+environment, collector or upload. The preparation job is excluded at job level,
+so its environment, collector output and failure diagnostics cannot become
+public logs in acquire-only mode. Both candidate and `always()` control-receipt
+uploads also explicitly exclude that mode. The publisher remains excluded.
+
+Normal manual false and scheduled publication retain the five-file candidate
+artifact and separate write-capable publisher. Preparation has contents/read
+and actions/read, the latter only for authenticated run-history checks. These
+are publicly readable Actions surfaces, not private custody. The historical
+`scan-c13r-finite-1` pilot required explicit false `acquire_only` and refused
+missing, string-valued or mismatched modes. Old grants do not authorize this
+route. A valid grant cannot release the private-mode custody hold.
+
+No public summary, candidate hash, ephemeral runner directory or skipped
+publisher proves recoverable private evidence. A future private commissioning
+route needs separately approved durable custody and authenticated recovery;
+otherwise an explicitly reviewed public-disclosure scope or attended local
+private route is a separate decision. This safeguard neither installs such a
+route nor authorizes acquisition, workflow activation or disclosure.
+
+Preparation uses Ubuntu 24.04, the existing R 4.6.1 action and the bounded
+provisioning mode of the existing SMS qualification runner. Its lock selects
+soilDB 2.9.2, httr 1.4.9 and curl 8.1.0; the exact runtime check remains mandatory.
+Dependency body hashes and selected transitive versions are recorded per setup.
+The finite commissioning policy binds its scheduled cycles to the manual
+runtime signature, including reused platform versions. Missing or changed
+dependencies refuse before acquisition. The actual Linux process must pass
+contained SCAN formatter/transport/timeout tests with non-loopback egress denied
+before production admission. Preliminary Mac tests do not establish that pass.
+
+**Separate finite restoration procedure.** The manual `SCAN_LIVE_APPROVAL_JSON` binds the exact merged source SHA, future
+run number, first attempt, current UTC acquisition/release windows and complete
+code hashes/budgets. `SCAN_PROVIDER_HOLD` must explicitly be `false`; it is a
+local operational hold switch, not worldwide provider clearance. Obtain fresh
+shared-NRCS coordination and report unknown incident/backoff coverage honestly.
+The first metered endpoint/canary checks remain part of the same campaign.
+`Retry-After`, refusal, malformed/unknown transport or exhausted budgets stop it.
+The cutoff must be the preceding Pacific calendar date; the builder retains
+only eligible current-WY dates through that bound without filling missing days.
+No new observation or reference acceptance is implied by a cutoff.
+
+The November manual and seven November 13–19 slots used the expired
+`scan-c13r-finite-1` schema. Its acquisition entry points have been retired. The original decisions,
+receipts and historical calendar checks remain available for recovery.
+The renewable `scan-finite-2` schema uses the same two owner variables and
+requires explicit approval, the exact code/input hashes and the existing budgets.
+
+For manual publication, bind one future run number, the last reviewed run from
+an earlier Pacific date, the preceding-day cutoff and a window of at most four
+hours on one Pacific date. Bind the exact main event SHA directly, or bind the
+public PR number and reviewed head SHA before merge. The latter requires the
+actual main event to equal GitHub's recorded merge SHA and the reviewed head to
+be the second parent of that merge. The guard checks the public PR over GitHub
+HTTPS, without a PR permission on the job token. A later main commit requires
+a fresh manual decision. Initial admission must still leave more than 125
+minutes for the complete run.
+
+Provider-denied hosted QA5 exercised the direct `source_sha` path with historical
+run evidence. The earlier PR lookup returned HTTP 403 in the reconstructed QA
+case. Neither result establishes the original exception in run 164. Retain both
+receipts and verify the actual source and run history for live admission.
+
+For a finite daily campaign, approve one to seven consecutive Pacific operating dates
+in `SCAN_DAILY_PILOT_JSON`. The existing 14:30 UTC cron opens each slot.
+The policy specifies a window of 150–840 minutes plus 15 minutes for release
+and expires at the final release boundary. A late arrival after UTC midnight
+still belongs to the original Pacific date. The initial and pre-acquisition
+fit checks govern the effective latest launch. October 1 refuses because the
+preceding day belongs to the prior WY under the existing builder contract.
+January 1 can retain data through December 31. From January 2 through
+September 30 the current-WY query needs two calendar years per station,
+with 57 physical requests. The reservation binds one endpoint GET followed by
+28 or 56 station-year POSTs. The newest-year canary runs first and is removed
+from the remaining grid. The meter checks each request against the plan before
+dispatch. The wrapper and candidate audit require a complete matching account
+within the existing campaign limits.
+
+The first finite daily slot follows a successful manual run on the previous Pacific
+date. Renewal follows the successful final scheduled slot of the previous
+period and retains the successful manual source and resolved runtime signature.
+The guard checks the complete bounded history (up to 100 rows), consecutive
+run numbers and one successful predecessor per approved date. Missing or
+duplicate slots, failed attempts and unresolved spending stop continuation.
+A new manual grant can reconcile one earlier out-of-campaign cron on the same
+day when the complete authenticated job record proves either checkout failed
+before admission, or checkout succeeded and initial admission failed. Both cases
+require skipped reservation, acquisition, validation, candidate upload and
+publication. Only the expected finalizer, receipt retention and runner cleanup
+may follow the early failure. This evidence can
+also explain an unused cron on the manual anchor date before daily service
+starts. It cannot excuse a failed approved daily slot. Public data-only
+commits may advance during daily service while the commissioned code and
+roster still match. The existing SCAN preparation and shared publication
+queues retain their separate concurrency limits. Shared NRCS clearance is
+still required.
+
+#### Exceptional finite restoration and historical evidence
 
 A separately approved manual restoration may name a failed manual predecessor
 in the existing finite policy. The existing `predecessor_run_id` identifies
@@ -1070,8 +1078,8 @@ downloads retain their shared 4 GiB body bound; platform-managed setup is
 separately covered by step/job limits and headroom, not those body counters.
 
 The C13 pilot expired on November 20, 2026 at 08:00 UTC. Retain its policy and
-receipts for replay. Current manual and daily admission use their separately
-approved finite policies and the verified history described above. An enabled
+receipts for replay. Ordinary manual and scheduled admission share standing authority. A separately
+approved finite restoration uses its own policy and history checks. An enabled
 registration or passing QA job grants no spending authority.
 
 ## Historical retained releases
@@ -1082,61 +1090,15 @@ own supported route and authority.
 
 ### Finite retained SNOTEL R11 publication
 
-The retained pair was published at `e406569d61c1`. The manual-only
-`publish-snotel-retained-r11.yml` admitted exactly run 1,
-attempt 1, on the reviewed main event SHA, before November 18, 2026 00:00 UTC.
-Admission reserves 10 minutes for preparation plus the complete 15-minute
-publisher timeout. It cannot acquire provider observations or enable a schedule.
-
-The provider-free `scripts/snotel_retained_candidate.py` binds one immutable
-root data-only commit, the exact two original product hashes, accepted catalog,
-roster, original generation, null parent, coverage cutoff and native clocks.
-Staging objects are never checked out or executed. Complete prior-subtree absence
-is required during preparation. Unexpected prior content holds the bridge.
-
-The public staging ref contains only `docs/data/snotel-sms/index.json` and
-`docs/data/snotel-sms/current-wy.json`. The short-lived Actions artifact adds only
-new standard candidate metadata, bound to the genuine Actions event SHA. That
-preparation clock does not replace the original acquisition, source-check or
-build clocks. Original private custody records are never uploaded.
-
-The unchanged shared publisher and SNOTEL callbacks receive the exact ordered
-allowlist: index first, current-WY second. Only the write job enters
-`brim-live-main-publish`, with cancellation false and queue max. No direct product
-push, provider retry, second dispatch or recurring authority is conferred.
-Official main and Pages delivery require separate verification; publication does
-not establish hosted acquisition or application acceptance. The dated retained
-snapshot must not be portrayed as continuing freshness.
+The R11 bridge delivered its single two-file snapshot at `e406569d61c1`. The
+original product, staging identities and reviewed replay source remain in history.
+The standing workflow owns subsequent acquisitions.
 
 ### Finite retained SCAN snapshot publication
 
-`publish-scan-retained-c11.yml` delivered the retained SCAN snapshot at
-`521b1c0cbf56`. Its first run failed before publication on an
-ordered-allowlist mismatch and remains spent. The corrected bridge admitted only
-this workflow's second run and first attempt, a main event whose SHA equals the
-operator's reviewed SHA,
-and the immutable five-file data-only commit pinned in
-`scripts/scan_retained_candidate.py`. Its deadline was November 12, 2026,
-07:59:59 UTC, with the full publisher-job timeout reserved before admission.
-Redispatch, rerun, wrong source/ref, changed data, extra files and symlinks refuse.
-
-Preparation executes only trusted event-source code; staging Git objects are
-read as data and never checked out or executed. Exact hashes, existing SCAN
-validation and compatibility against fresh main precede the public artifact.
-Only five approved product files and standard candidate metadata are uploaded.
-Preparation, artifact verification and the actual publisher CLI use the same
-canonical ordered allowlist; set equality alone does not satisfy the metadata contract.
-The metadata source SHA identifies the real Actions event, not original
-acquisition source. Private acquisition/custody provenance stays outside GitHub.
-The original acquisition's build time, dates, zeros, gaps and dated freshness
-classifications are not rewritten; historical reference joins remain unverified.
-
-The write-capable job enters the unchanged `brim-live-main-publish` queue,
-rechecks finite admission and data hashes, and invokes the existing shared
-publisher and SCAN callbacks. Fresh-main validation, stale/same handling,
-ordinary non-force push and the shared bounded non-fast-forward reconciliation
-remain intact. This one-shot release had no recurring authority. Subsequent
-native SCAN acquisition uses the separate finite operating workflow.
+The C11 bridge published the five-file snapshot at `521b1c0cbf56`. Its first
+run remains spent. Original inputs, release source and published bytes remain
+in history. The standing SCAN workflow owns subsequent acquisitions.
 
 ### Finite retained CDFW dated-point release
 

@@ -80,35 +80,18 @@ Do not silently choose whichever description makes the task easier.
 
 ## Product map
 
-Production writer workflow and builder pairs:
-
-| Product | Workflow | Builder |
-|---|---|---|
-| CDEC reservoirs | `.github/workflows/build-cdec-reservoir-feed.yml` | `scripts/build_cdec_reservoir_latest.R` |
-| CoCoRaHS precipitation | `.github/workflows/build-cocorahs-daily-precip-feed.yml` | `scripts/build_cocorahs_daily_precip_latest.R` |
-| Delta operations | `.github/workflows/build-delta-ops-daily-summary.yml` | `scripts/build_delta_ops_daily_summary.R` |
-| GFS wind | `.github/workflows/build-gfs-wind-latest.yml` | `scripts/build_gfs_wind_latest.R` |
-| HRRR wind | `.github/workflows/build-hrrr-wind-latest.yml` | `scripts/build_hrrr_wind_latest.R` |
-| NBM guidance | `.github/workflows/build-nbm-wind-guidance-latest.yml` | `scripts/build_nbm_wind_guidance_latest.R` |
-| ASOS/AWOS wind | `.github/workflows/build-asos-awos-wind-latest.yml` | `scripts/build_asos_awos_wind_latest.R` |
-| SCAN soil moisture | `.github/workflows/build-scan-soil-moisture-latest.yml` | `scripts/build_scan_soil_moisture_latest.R` |
-| Snow pillow SWE | `.github/workflows/build-snow-pillow-latest.yml` | `scripts/build_snow_pillow_latest.R` |
-| USGS groundwater | `.github/workflows/build-usgs-groundwater-latest-ca.yml` | `scripts/build_usgs_groundwater_latest_ca.R` |
-| USGS streamflow | `.github/workflows/build-usgs-streamflow-latest-ca.yml` | `scripts/build_usgs_streamflow_latest_ca.R` |
-| Winter Storm Levels | `.github/workflows/build-winter-storm-levels.yml` | `scripts/build_winter_storm_levels.R` |
-
-Supporting workflows are the HRRR sandbox, wind watchdog, and groundwater
-candidate preview. The watchdog reads wind manifests/state and can dispatch
-ASOS/AWOS, GFS, HRRR, and NBM writers on the selected ref, but does not itself
-commit or publish repository data. Support workflows have different permission
-and publication behavior; do not generalize from them to production writers.
+Use the [product catalog](docs/PRODUCTS.md#inventory-at-a-glance) for each live
+feed and the [workflow inventory](docs/WORKFLOW_AND_PRODUCT_STANDARDS.md#workflow-inventory)
+for its entry point and support workflows. The [standing soil runbook](docs/SOIL_MOISTURE_OPERATIONS.md#standing-operation)
+defines predecessor, spending and source checks. Review a manual delivery under
+the same daily allowance as the corresponding scheduled trigger.
 
 ## High-risk invariants
 
 - Official public state comes from `main/docs`.
-- Writers push to the selected reference, use the shared reference-scoped
-  concurrency group, wait instead of cancelling another writer, and never
-  force-push.
+- Independent preparations pass validated artifacts to main-only publishers.
+  Publishers share the non-cancelling `brim-live-main-publish` queue, reconcile
+  against fresh main and use bounded ordinary non-force pushes.
 - The changed path set must equal the product's declared output set.
 - A builder exit code alone does not prove a usable feed.
 - Validate non-null live measurements, not only features joined from a static

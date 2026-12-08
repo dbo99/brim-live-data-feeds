@@ -27,11 +27,17 @@ the required mechanism rather than showing a credential-shaped example.
 
 ## Observed workflow permissions
 
-All fifteen production writers use the per-job GitHub Actions `GITHUB_TOKEN`:
+Production product writers use the per-job GitHub Actions `GITHUB_TOKEN`:
 `prepare-candidate` has `contents: read`, and only `publish-to-main` has
 `contents: write`. The publisher validates candidate integrity, product semantics
 and exact owned paths before an ordinary non-force push to `main`. Path limits
 are enforced by repository code; `contents: write` itself is not path-scoped.
+
+The trusted CDEC controller has a separate write job for the protected control
+ref. It authenticates the source, ticket and ownership before an append. The
+provider-facing child receives no repository credential. Soil standing operation
+uses its own digest-bound clearance. The settled SNOTEL workflow has no Variables
+reader token or environment-secret dependency.
 
 The wind watchdog has `contents: read` and `actions: write` to dispatch
 ASOS/AWOS, GFS, HRRR and NBM wind writers on the selected ref. It does not commit

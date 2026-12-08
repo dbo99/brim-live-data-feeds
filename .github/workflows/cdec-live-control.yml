@@ -17,8 +17,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.CDEC_LIVE_CONTROL != '' &&
       ((github.event_name == 'workflow_run' && github.event.workflow_run.run_attempt == 1) ||
        (github.event_name == 'workflow_dispatch' && inputs.swe410_decision != '' &&
-        (inputs.swe410_decision == fromJSON(vars.CDEC_LIVE_CONTROL).swe410_apply ||
-         inputs.swe410_decision == fromJSON(vars.CDEC_LIVE_CONTROL).swe_recovery)))
+        inputs.swe410_decision == fromJSON(vars.CDEC_LIVE_CONTROL).swe_recovery))
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 5 || 60 }}
     permissions:
