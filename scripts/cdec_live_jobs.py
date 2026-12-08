@@ -414,7 +414,8 @@ PR102_SOURCE = "d806267076c935a1e6510b3c764191ba5a8c374f"
 # protected predecessor or custody replay needs its closure.
 PR104_SOURCE = "30fd13f60a5b29bc50997320c60ec0eed0a007df"
 PR107_SOURCE = "5ec9917f29e89133fcdadb7d467e2d866020f9b8"
-TERMINAL_RELEASES = (PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
+PR110_SOURCE = "01222ee49ba53821bc964a7aeaf01c4dce001ed7"
+TERMINAL_RELEASES = (PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
 
 
 def reviewed_terminal_source(api, historical, current, paths):
@@ -513,64 +514,6 @@ def incident_release(store, child):
     check(state == CLEAR and [p["sha"] for p in commit["parents"]] == [SWE410_TICKET],
           "Wrong SWE410 disposition child")
     incident_ticket(store)
-
-
-def reconcile_swe410(env, event):
-    workflow = ".github/workflows/cdec-live-control.yml"
-    check(env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["CDEC_MODE"] == "production"
-          and env["GITHUB_JOB"] == "control" and env["GITHUB_ACTIONS"] == "true"
-          and env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REPOSITORY_ID"] == str(REPO_ID)
-          and env["GITHUB_REF_TYPE"] == "branch" and env["GITHUB_REF"] == "refs/heads/main"
-          and env["GITHUB_WORKFLOW_REF"] == REPO + "/" + workflow + "@refs/heads/main"
-          and env["GITHUB_RUN_ATTEMPT"] == "1" and event["repository"]["id"] == REPO_ID,
-          "Unexpected controller event")
-    decision = env.get("SWE410_APPLY", "")
-    check(decision and event["inputs"] == {"swe410_decision": decision}
-          and env.get("SWE410_CLEARANCE_ABSENT") == "true" and not env.get("SWE410_RELEASE")
-          and env.get("SHARED_PROVIDER_HOLD") == "false", "Unbound or expired SWE410 decision")
-    parts = decision.split("/")
-    check(len(parts) == 5, "Unbound or expired SWE410 decision")
-    action, source, actor, expiry, ticket = parts
-    check(action == "manual-release-unknown" and oid(source) == env["GITHUB_WORKFLOW_SHA"] == env["GITHUB_SHA"]
-          and actor.isascii() and actor.isdecimal() and actor == env["GITHUB_ACTOR_ID"] == str(event["sender"]["id"])
-          and ticket == SWE410_TICKET and 1 <= len(expiry) <= 10 and expiry.isascii() and expiry.isdecimal(),
-          "Unbound or expired SWE410 decision")
-    expires = int(expiry)
-
-    def require_paused(api):
-        # The operator keeps the clearance absent throughout the transaction.
-        # Check the live workflow interlock again immediately before the ref PATCH.
-        swe = api("GET", "actions/workflows/288862661")
-        check(swe["id"] == WORKFLOW_IDS["swe"] and swe["path"] == PATHS["swe"]
-              and swe["state"] == "disabled_manually" and time.time() < expires,
-              "Unbound or expired SWE410 decision")
-
-    api, store = writer_store(env, before_ref_update=require_paused)
-    run = api("GET", "actions/runs/" + env["GITHUB_RUN_ID"] + "/attempts/1")
-    created = utc(run["created_at"])
-    check(run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
-          and run["workflow_id"] == 437830969 and run["path"] == workflow
-          and run["event"] == "workflow_dispatch" and run["head_branch"] == "main"
-          and run["head_sha"] == source and str(run["id"]) == env["GITHUB_RUN_ID"]
-          and str(run["actor"]["id"]) == str(run["triggering_actor"]["id"]) == actor
-          and run["run_attempt"] == 1 and run["status"] == "in_progress"
-          and created <= time.time() < expires <= created + 3600, "Unauthenticated or closed run")
-    require_paused(api)
-    old = api("GET","actions/runs/47474611402/attempts/1")
-    check(old["repository"]["id"] == old["head_repository"]["id"] == REPO_ID
-          and old["event"] == "schedule" and old["head_branch"] == "main" and old["path"] == PATHS["swe"]
-          and old["run_number"] == 410 and old["head_sha"] == SWE410_OWNER["source"] and old["id"] == SWE410_OWNER["run"]
-          and old["workflow_id"] == WORKFLOW_IDS["swe"] and old["run_attempt"] == 1
-          and old["status"] == "completed" and old["conclusion"] == "failure", "Wrong SWE410 run")
-    page = api("GET","actions/runs/47474611402/attempts/1/jobs?per_page=100")
-    check(page["total_count"] == len(page["jobs"]) == 2 and incident_graph(page["jobs"]) == SWE410_GRAPH
-          and all(j["run_id"] == old["id"] and j["run_attempt"] == 1 and j["head_sha"] == old["head_sha"]
-                  and j["status"] == "completed" for j in page["jobs"]), "Wrong SWE410 jobs")
-    incident_ticket(store)
-    check(store.tip() == ticket and time.time() < expires, "Stale SWE410 decision")
-    child = store.replace(ticket,CLEAR)
-    incident_release(store,child)
-    print("SWE410 retrospective release " + child,flush=True)
 
 
 # A historical recorder is usable only after comparing its full execution closure.
@@ -779,10 +722,8 @@ def authenticator(api, env):
 def control(env):
     event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())
     if env["GITHUB_EVENT_NAME"] == "workflow_dispatch":
-        if env.get("SWE_RECOVERY"):
-            recover_failed(env, event)
-        else:
-            reconcile_swe410(env, event)
+        check(bool(env.get("SWE_RECOVERY")), "Missing exact-ticket recovery authority")
+        recover_failed(env, event)
         return
     parent = producer_context(env, event)
     kind, _, _ = event_context(parent)

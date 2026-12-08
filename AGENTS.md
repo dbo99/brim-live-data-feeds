@@ -73,6 +73,13 @@ For public contract changes:
 Do not infer a common schema or manifest envelope. Rolling forecast consumers
 must resolve targets through the product manifest.
 
+## Standing product settlement
+
+Authenticate terminal provider accounting, actual product bytes and publication
+lineage before replacing a standing anchor. Preserve original charges and
+unknown responses. Enforce known provider restrictions independently. Retire
+spent executable grants and temporary credentials through their approved release.
+
 ## Data integrity
 
 A successful process exit, valid JSON, or nonzero feature count is insufficient.

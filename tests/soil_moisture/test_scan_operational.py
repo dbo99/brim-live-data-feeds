@@ -843,9 +843,7 @@ class StandingTests(unittest.TestCase):
     def test_rolling_published_bytes_duplicate_and_next_day(self):
         # Once a new-digest generation exists, its history is sufficient even
         # when the original control artifact and manual anchor have aged out.
-        self.policy["prior_standing"] = dict(generation=self.base, reviewed_source=self.source, policy_sha256="c"*64,
-            accounted_504=dict(run_id=80, job_id=90, source=self.source, day="2026-12-01",
-                               artifact_id=100, artifact_digest="sha256:"+"d"*64))
+        self.policy["prior_standing"] = dict(generation=self.base, reviewed_source=self.source, policy_sha256="c"*64)
         self.raw = json.dumps(self.policy)
         self.digest = hashlib.sha256(self.raw.encode()).hexdigest()
         run=self.current
@@ -865,6 +863,25 @@ class StandingTests(unittest.TestCase):
         (self.root/self.paths[0]).write_text("altered")
         self.commit(f"{g.SUBJECT} (run {run['id']}/1) {self.digest} {commit} {bundle}")
         with self.assertRaisesRegex(g.Refused,"PUBLISHED_BYTES"): self.admit()
+
+    def test_settled_manual_anchor_authenticates_published_bundle_and_run(self):
+        run = self.current
+        run.update(event="workflow_dispatch", status="completed", conclusion="success")
+        self.jobs[run["id"]] = self.make_jobs(run)
+        self.commit_day = "2026-12-05"
+        bundle = self.products("2026-12-04")
+        commit = self.commit(f"{g.SUBJECT} (run {run['id']}/1) {self.digest} {self.base} {bundle}")
+        prior = dict(generation=commit, reviewed_source=self.base, policy_sha256=self.digest)
+        p = dict(self.policy, predecessor_run_id=run["id"], predecessor_source=run["head_sha"],
+                 predecessor_commit=commit, prior_standing=prior)
+        def prove():
+            return g.generation_anchor(self.root, commit, p, "d"*64, [run])
+        self.assertEqual(prove()[0], commit)
+        for field, value in (("predecessor_run_id", 1), ("predecessor_source", "e"*40)):
+            with patch.dict(p, {field: value}), self.assertRaisesRegex(g.Refused, "SETTLED_PREDECESSOR"):
+                prove()
+        with patch.dict(prior, policy_sha256="f"*64), self.assertRaisesRegex(g.Refused, "UNBOUND_PRODUCT"):
+            prove()
 
     def test_unspent_prefix_artifact_and_uncertain_reservation(self):
         failed=self.run_row(2,"2026-12-03","schedule",self.base)

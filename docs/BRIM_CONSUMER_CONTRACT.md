@@ -148,11 +148,9 @@ additive fields. JSON types are shown explicitly; `number|null` and `string|null
 mean the property is present in the audited product but may be JSON null. CSV
 types are logical interpretations because CSV does not encode types.
 
-Paths are repository-relative; Pages removes the leading `docs/`. Observed record
-counts and payload sizes are in the
-[PRODUCTS.md observed payload snapshot](PRODUCTS.md#observed-payload-snapshot).
-They are operational expectations, not hard limits unless a product later
-defines a formal limit.
+Pages removes the leading `docs/` from repository-relative paths. Use the
+published summary for current counts and coverage. Product-specific limits
+and file ownership are documented in [the product catalog](PRODUCTS.md).
 
 ### Point and operational products
 
@@ -658,6 +656,10 @@ are public. The retained first generation and a native successor have been
 published. A November 25 compatibility check found that the tested reader
 accepted the first index and rejected the successor. Verify the intended reader
 against the actual generation. Keep any retained last-good generation dated.
+
+Provider settlement changes admission history only. Consumers still verify
+the dated index target and both delivered files. A current daily trace does
+not refresh separately preprocessed monthly observations or historical references.
 
 Index generation, ending-year WY, predecessor and the single target's byte count
 and SHA-256 must agree. Product generation is its canonical content digest before

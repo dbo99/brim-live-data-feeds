@@ -4,7 +4,7 @@ PR #52 qualified the SCAN request-accounting and sensor-count repair with the
 selected SNOTEL snapshot source from PR #49. This is a record of that synthetic
 qualification and its replay boundary. Current deployed controls are in
 [SCAN operations](PUBLISHING_AND_OPERATIONS.md#scan-finite-hosted-commissioning-and-inactive-private-mode)
-and [SNOTEL finite successor operation](SOIL_MOISTURE_OPERATIONS.md#finite-successor-operation).
+and [SNOTEL standing operation](SOIL_MOISTURE_OPERATIONS.md#standing-operation).
 
 At qualification, the three SCAN runtime files and SNOTEL science, reducer,
 native transport, publisher and year-end bodies retained their accepted bytes.

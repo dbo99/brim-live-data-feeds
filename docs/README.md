@@ -15,6 +15,7 @@ Baseline audited: 2026-07-24 at
 | Understand the repository | [../README.md](../README.md) |
 | Find a product path, workflow, script, schedule, unit, or QA rule | [PRODUCTS.md](PRODUCTS.md) |
 | Understand what BRIM consumes and what counts as compatible | [BRIM_CONSUMER_CONTRACT.md](BRIM_CONSUMER_CONTRACT.md) |
+| Verify standing soil or SWE operation and interpret an old commissioning record | [Soil standing operation](SOIL_MOISTURE_OPERATIONS.md#standing-operation) and [SWE operations](PRODUCTS.md#11-snow-pillow-swe) |
 | Dispatch, monitor, diagnose, roll back, back up, or recover | [PUBLISHING_AND_OPERATIONS.md](PUBLISHING_AND_OPERATIONS.md) |
 | Review or design a builder/workflow | [WORKFLOW_AND_PRODUCT_STANDARDS.md](WORKFLOW_AND_PRODUCT_STANDARDS.md) |
 | Understand boundaries and data flow | [ARCHITECTURE.md](ARCHITECTURE.md) |

@@ -25,7 +25,6 @@ env:
 jobs:
   prepare-candidate:
     if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && (inputs.window_end != '' || startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE,'schedule/standing/'))) || (github.event_name == 'schedule' && startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE, 'schedule/') && (github.event.schedule == '11 18 * * *' || startsWith(vars.SNOTEL_SMS_NRCS_CLEARANCE,'schedule/standing/')))) }}
-    environment: snotel-sms-control-read
     runs-on: ubuntu-24.04
     concurrency:
       group: nrcs-provider-preparation
@@ -78,16 +77,13 @@ jobs:
           SUCCESSOR_POLICY: ${{ secrets.SNOTEL_SMS_SUCCESSOR_POLICY_JSON }}
           NRCS_CLEARANCE: ${{ vars.SNOTEL_SMS_NRCS_CLEARANCE }}
           PROVIDER_HOLD: ${{ vars.SCAN_PROVIDER_HOLD }}
-          SNOTEL_SMS_CONTROL_READ_TOKEN: ${{ secrets.SNOTEL_SMS_CONTROL_READ_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           CATALOG_PIN: ${{ vars.SNOTEL_SMS_PUBLIC_CATALOG_SHA256 }}
           ROSTER_PIN: ${{ vars.SNOTEL_SMS_PUBLIC_ROSTER_SHA256 }}
           RELEASE_APPROVED: ${{ vars.SNOTEL_SMS_PUBLIC_RELEASE_APPROVED }}
         run: |
-          set +x
-          export -n SNOTEL_SMS_CONTROL_READ_TOKEN
           git fetch --no-tags origin refs/heads/main
-          SNOTEL_SMS_CONTROL_READ_TOKEN="$SNOTEL_SMS_CONTROL_READ_TOKEN" exec python3 -B scripts/snotel_first_run.py admit-term
+          exec python3 -B scripts/snotel_first_run.py admit-term
 
       - name: Prepare complete bounded current-WY candidate
         id: prepare
@@ -97,20 +93,17 @@ jobs:
           SUCCESSOR_POLICY: ${{ secrets.SNOTEL_SMS_SUCCESSOR_POLICY_JSON }}
           NRCS_CLEARANCE: ${{ vars.SNOTEL_SMS_NRCS_CLEARANCE }}
           PROVIDER_HOLD: ${{ vars.SCAN_PROVIDER_HOLD }}
-          SNOTEL_SMS_CONTROL_READ_TOKEN: ${{ secrets.SNOTEL_SMS_CONTROL_READ_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           CATALOG_PIN: ${{ vars.SNOTEL_SMS_PUBLIC_CATALOG_SHA256 }}
           ROSTER_PIN: ${{ vars.SNOTEL_SMS_PUBLIC_ROSTER_SHA256 }}
           RELEASE_APPROVED: ${{ vars.SNOTEL_SMS_PUBLIC_RELEASE_APPROVED }}
         run: |
-          set +x
-          export -n SNOTEL_SMS_CONTROL_READ_TOKEN
           set -euo pipefail
           source_sha="$(git --no-optional-locks rev-parse HEAD)"
           test "$source_sha" = "$GITHUB_SHA"
           test "$RELEASE_APPROVED" = true
           git fetch --no-tags origin refs/heads/main
-          SNOTEL_SMS_CONTROL_READ_TOKEN="$SNOTEL_SMS_CONTROL_READ_TOKEN" exec python3 -B scripts/snotel_first_run.py prepare
+          exec python3 -B scripts/snotel_first_run.py prepare
 
       - name: Upload only the validated public candidate
         if: ${{ steps.prepare.outputs.candidate_ready == 'true' }}
@@ -127,7 +120,6 @@ jobs:
   publish-to-main:
     needs: prepare-candidate
     if: ${{ github.ref == 'refs/heads/main' && needs.prepare-candidate.outputs.candidate_ready == 'true' }}
-    environment: snotel-sms-control-read
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -158,21 +150,18 @@ jobs:
           SUCCESSOR_POLICY: ${{ secrets.SNOTEL_SMS_SUCCESSOR_POLICY_JSON }}
           NRCS_CLEARANCE: ${{ vars.SNOTEL_SMS_NRCS_CLEARANCE }}
           PROVIDER_HOLD: ${{ vars.SCAN_PROVIDER_HOLD }}
-          SNOTEL_SMS_CONTROL_READ_TOKEN: ${{ secrets.SNOTEL_SMS_CONTROL_READ_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.prepare-candidate.outputs.source_sha }}
           CATALOG_PIN: ${{ vars.SNOTEL_SMS_PUBLIC_CATALOG_SHA256 }}
           ROSTER_PIN: ${{ vars.SNOTEL_SMS_PUBLIC_ROSTER_SHA256 }}
           RELEASE_APPROVED: ${{ vars.SNOTEL_SMS_PUBLIC_RELEASE_APPROVED }}
         run: |
-          set +x
-          export -n SNOTEL_SMS_CONTROL_READ_TOKEN
           set -euo pipefail
           test "$(git --no-optional-locks rev-parse HEAD)" = "$SOURCE_SHA"
           test "$SOURCE_SHA" = "$GITHUB_SHA"
           test "$RELEASE_APPROVED" = true
           git fetch --no-tags origin refs/heads/main
-          SNOTEL_SMS_CONTROL_READ_TOKEN="$SNOTEL_SMS_CONTROL_READ_TOKEN" exec python3 -B scripts/snotel_first_run.py publish
+          exec python3 -B scripts/snotel_first_run.py publish
 
       - name: Publish through the unchanged shared owner
         env:

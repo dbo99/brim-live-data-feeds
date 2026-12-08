@@ -89,15 +89,7 @@ def strict_object(raw, cap):
 
 
 def read_policy(raw):
-    # The private witness bundle is bounded separately from ordinary policies.
-    policy = strict_object(raw, 32768)
-    if isinstance(policy, dict) and 'historical_disposition' in policy:
-        ordinary = {k:v for k,v in policy.items() if k != 'historical_disposition'}
-        require(policy.get('version') == STANDING and len(json.dumps(ordinary).encode()) <= 4096,
-                'Historical disposition requires bounded standing authority')
-    else:
-        require(len(raw.encode()) <= 4096, 'Oversized ordinary policy')
-    return policy
+    return strict_object(raw, 4096)
 
 
 def slot(policy, env, clock):
@@ -117,20 +109,11 @@ def slot(policy, env, clock):
                 pins = policy[field] if field == 'prior_gate_source' and isinstance(policy[field], list) else [policy[field]]
                 require(pins and all(isinstance(pin, str) and re.fullmatch('[0-9a-f]{40}', pin) for pin in pins)
                         and len(set(pins)) == len(pins), 'Prior scheduled source')
-        if 'historical_disposition' in policy:
-            fields.add('historical_disposition')
-            bundle = policy['historical_disposition']
-            require(isinstance(bundle,dict) and set(bundle) == {'digest','record','witnesses'}
-                    and isinstance(bundle['record'],str) and isinstance(bundle['digest'],str)
-                    and hashlib.sha256(bundle['record'].encode()).hexdigest() == bundle['digest'],
-                    'Unbound historical disposition')
-        if 'reviewed_zero_spend' in policy:
-            fields.add('reviewed_zero_spend')
-            receipt = policy['reviewed_zero_spend']
-            require(isinstance(receipt, dict) and set(receipt) == {'run_id', 'job_id', 'source_sha', 'log_sha256'}
-                    and all(type(receipt[k]) is int and receipt[k] > 0 for k in ('run_id', 'job_id'))
-                    and re.fullmatch('[0-9a-f]{40}', receipt['source_sha'])
-                    and re.fullmatch('[0-9a-f]{64}', receipt['log_sha256']), 'Reviewed zero-spend receipt')
+        if 'predecessor_source' in policy or 'predecessor_policy_sha256' in policy:
+            fields.update(('predecessor_source', 'predecessor_policy_sha256'))
+            require(re.fullmatch('[0-9a-f]{40}', policy.get('predecessor_source', ''))
+                    and re.fullmatch('[0-9a-f]{64}', policy.get('predecessor_policy_sha256', '')),
+                    'Incomplete settled predecessor binding')
     require(set(policy) == fields and (term or policy['version'] == 'snotel-successor-1'), 'Successor policy')
     event = policy['event']
     require(env.get('GITHUB_ACTIONS') == 'true' and env.get('GITHUB_REPOSITORY') == REPO
@@ -201,8 +184,7 @@ def slot(policy, env, clock):
 # The operation exposed in a refusal comes only from the repository routes below.
 _GH_ROUTE = re.compile(
     r'(?:git/ref/heads/main|actions/runs|actions/runs/[1-9][0-9]*(?:/(?:artifacts|jobs))?'
-    r'|actions/workflows/[1-9][0-9]*(?:/runs)?|actions/jobs/[1-9][0-9]*/logs'
-    r'|actions/variables/(?:SCAN_PROVIDER_HOLD|SNOTEL_SMS_NRCS_CLEARANCE))')
+    r'|actions/workflows/[1-9][0-9]*(?:/runs)?|actions/jobs/[1-9][0-9]*/logs)')
 _GH_BYTES = 8 * 1024**2
 _GH_PAGE = 50
 
@@ -394,29 +376,6 @@ def require_delivered(run, get):
                 for step in publishers[0]['steps']), 'Previous run lacked committed acknowledgment')
 
 
-def confirm_reviewed_zero_spend(receipt, run, prep, first_start, get):
-    # One owner-reviewed original job. Read its authenticated log only while
-    # bridging the initial predecessor. Normal rolling deliveries need no logs.
-    require((run['id'], run['head_sha'], prep['id']) ==
-            (receipt['run_id'], receipt['source_sha'], receipt['job_id'])
-            and (utc(run['created_at'])-timedelta(hours=8)).date() <
-                (utc(first_start)-timedelta(hours=8)).date(), 'Out-of-scope historical refusal')
-    log = get(f"actions/jobs/{prep['id']}/logs")
-    require(isinstance(log, bytes) and hashlib.sha256(log).hexdigest() == receipt['log_sha256'],
-            'Original prepare log mismatch')
-    summaries = [strict_object(line.split(b' ', 1)[1].decode(), 2048) for line in log.splitlines()
-                 if re.match(rb'^\d{4}-\d\d-\d\dT[0-9:.]+Z \{', line) and b'"failure_phase"' in line]
-    require(len(summaries) == 1, 'Missing or conflicting child accounting')
-    row = summaries[0]
-    require(row['status'] == 'HELD' and row['candidate_ready'] is False and row['synthetic'] is False
-            and row['failure_phase'] == 'station_acquisition' and row['error_type'] == 'ValueError'
-            and row['child_exit'] == 2 and row['supervision_reason'] is None
-            and all(type(row[k]) is int and row[k] == 0 for k in
-                    ('attempts', 'consumed_body_bytes', 'completed_stations')), 'Unresolved historical spending')
-    require(not complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), 'artifacts'),
-            'Unexpected historical artifacts')
-
-
 TERMINAL = 'SNOTEL_TERMINAL_V1 '
 
 
@@ -494,86 +453,6 @@ def accounted_failure(log, run, policy_digest, start):
     return day
 
 
-def take_control_reader():
-    # Remove the environment secret before Git, history checks or the acquisition child.
-    token = os.environ.pop('SNOTEL_SMS_CONTROL_READ_TOKEN', '')
-    allowed = ('actions/variables/SCAN_PROVIDER_HOLD',
-               'actions/variables/SNOTEL_SMS_NRCS_CLEARANCE')
-
-    def read(path):
-        require(path in allowed and token, 'Current control reader unavailable')
-        return get_github(path, token)
-
-    return read
-
-
-def check_current_disposition_controls(get, digest):
-    # Read at the gate and immediately before consuming its short-lived grant.
-    # A missing, unreadable or contradictory control cannot supply clearance.
-    for name, expected in (('SCAN_PROVIDER_HOLD','false'),
-                           ('SNOTEL_SMS_NRCS_CLEARANCE','schedule/standing/'+digest)):
-        control = get('actions/variables/'+name)
-        require(control.get('name') == name and control.get('value') == expected,
-                'Current restriction or standing clearance unavailable')
-
-
-def historical_charge(bundle, record, run, prep, pub, log, start):
-    # A separate owner-approved private standing policy selects one exact record.
-    # Authenticate original witness bytes and compare the native execution identities.
-    names = {'run.json','jobs.json','artifacts.json','INCIDENT.json'}
-    saved = bundle['witnesses']
-    require(set(saved) == names and set(record['witnesses']) == names | {'job.log'}
-            and isinstance(log,bytes) and hashlib.sha256(log).hexdigest() == record['witnesses']['job.log'],
-            'Missing or changed disposition witnesses')
-    originals = {}
-    for name in names:
-        raw = saved[name]
-        require(isinstance(raw,str) and hashlib.sha256(raw.encode()).hexdigest() == record['witnesses'][name],
-                'Changed historical evidence')
-        originals[name] = strict_object(raw, 32768)
-    original = originals['run.json']
-    require(all(original[k] == v for k,v in run.items())
-            and original['repository']['full_name'] == record['repository'] == REPO
-            and original['path'] == record['workflow'] == WORKFLOW
-            and (run['id'],run['run_number'],run['run_attempt'],run['head_sha'],run['workflow_id']) ==
-                (record['run'],record['number'],record['attempt'],record['source'],record['workflow_id'])
-            and run['event'] == 'workflow_dispatch' and run['run_attempt'] == 1,
-            'Wrong historical disposition execution')
-    original_jobs = complete(originals['jobs.json'],'jobs')
-    require(len(original_jobs) == 2 and len({j['name'] for j in original_jobs}) == 2
-            and originals['artifacts.json'] == {'total_count':0,'artifacts':[]}, 'Historical terminal inventory')
-    for job in (prep,pub):
-        matches = [j for j in original_jobs if j['name'] == job['name']]
-        require(len(matches) == 1 and all(matches[0][k] == job[k] for k in
-                ('id','run_id','head_sha','head_branch','run_attempt','status','conclusion','steps')),
-                'Historical job or step mismatch')
-    incident = originals['INCIDENT.json']
-    require(record['scope'] == 'offline_single_incident' and record['residual_uncertainty'] == 'accepted_for_proposal_only'
-            and record['directive'] == 'UNKNOWN' and record['directive_expiry'] is None
-            and incident['policy_sha256'] == record['incumbent_policy_sha256']
-            and incident['original_log_sha256'] == record['witnesses']['job.log']
-            and incident['disposition'] == 'SPENT_UNRESOLVED_PROVIDER_DIRECTIVE'
-            and prep['id'] == record['job'], 'Unbound original incident')
-    require(not any(line.partition(b' ')[2].startswith(TERMINAL.encode()) for line in log.splitlines()),
-            'Native terminal evidence must follow ordinary restriction accounting')
-    summaries = [strict_object(line.split(b' ',1)[1].decode(),2048) for line in log.splitlines()
-                 if re.match(rb'^\d{4}-\d\d-\d\dT[0-9:.]+Z \{',line) and b'"failure_phase"' in line]
-    require(len(summaries) == 1 and summaries[0] == incident['reported'], 'Ambiguous original summary')
-    row = summaries[0]
-    require(row['status'] == 'HELD' and row['failure_phase'] == 'station_capture_validation'
-            and row['child_exit'] == 2 and row['supervision_reason'] is None and row['candidate_ready'] is False
-            and row['synthetic'] is False and all(type(row[k]) is int for k in
-                ('attempts','completed_stations','consumed_body_bytes'))
-            and (row['attempts'], row['consumed_body_bytes'], row['completed_stations']) ==
-                (record['charged_attempts'],record['measured_bytes'],record['validated_stations'])
-            and 0 < row['attempts'] <= LIMITS['attempts'] and 0 <= row['consumed_body_bytes'] <= LIMITS['total_bytes'],
-            'Historical spending mismatch')
-    day = (utc(run['created_at']) - timedelta(hours=8)).date()
-    require(day.isoformat() == record['spent_day'] == incident['budget_day']
-            and day < (start - timedelta(hours=8)).date(), 'SNOTEL budget day spent')
-    return day
-
-
 def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolling=False, policy_digest=None):
     """Account for every actual run since the owner-selected successful delivery."""
     current_number = int(env['GITHUB_RUN_NUMBER'])
@@ -611,9 +490,6 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
         for pin in old_pins:
             reader.git(['merge-base', '--is-ancestor', pin, policy['reviewed_head']])
             prior_workflows.add(reader.git(['rev-parse', pin+':'+WORKFLOW]).decode().strip())
-    bundle = policy.get('historical_disposition')
-    record = strict_object(bundle['record'], 4096) if bundle else None
-    reconciled = False
     charged_days = set()
     term_days = set()
     for run in ordered:
@@ -632,7 +508,13 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
         workflow = reader.git(['rev-parse',source+':'+WORKFLOW]).decode().strip()
         pre_queue = workflow == PRE_QUEUE_WORKFLOW and utc(run['created_at']) < utc(policy['first_start_utc'])
         incumbent = workflow == active_workflow
-        reviewed_workflow = incumbent or workflow in prior_workflows
+        settled = not rolling and run['id'] == anchor['id'] and 'predecessor_source' in policy
+        if settled:
+            subject = reader.git(['show','-s','--format=%s',policy['predecessor_commit']]).decode().strip()
+            require(source == policy['predecessor_source'] and
+                    subject == f"Update SNOTEL current-WY SMS product (run {run['id']}) {policy['predecessor_policy_sha256']}",
+                    'Wrong settled predecessor source or publication')
+        reviewed_workflow = incumbent or workflow in prior_workflows or settled
         paths = operating_paths() if incumbent else historical_operating_paths()
         require(reviewed_workflow or workflow == COMMISSIONING_WORKFLOW or pre_queue, 'Unknown prior workflow')
         jobs = complete(get(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100"), 'jobs')
@@ -644,23 +526,16 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
         prep, pub = named['prepare-candidate'], named['publish-to-main']
         if run['id'] != anchor['id'] and pub['conclusion'] == 'skipped' and pub['steps'] == []:
             if (policy['version'] == STANDING and reviewed_workflow and prep['conclusion'] == run['conclusion'] == 'failure'
-                    and graph(prep, prep_names, ['success']*5 + ['failure','skipped','success','success'])
-                    and (policy.get('reviewed_zero_spend') or {}).get('run_id') != run['id']):
+                    and graph(prep, prep_names, ['success']*5 + ['failure','skipped','success','success'])):
                 require(not complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), 'artifacts'),
                         'Unexpected failed acquisition artifact')
-                if record and run['id'] == record['run']:
-                    # Exact historical source and live jobs are authenticated below.
-                    log = get(f"actions/jobs/{prep['id']}/logs")
-                    charged = historical_charge(bundle, record, run, prep, pub, log, start)
-                    reconciled = True
-                else:
-                    trusted = policy['reviewed_head']
-                    try:
-                        reader.git(['merge-base','--is-ancestor',trusted,source])
-                        reader.git(['diff','--quiet',trusted,source,'--',*operating_paths()])
-                    except (ValueError, subprocess.CalledProcessError) as exc:
-                        raise ValueError('Failed acquisition lacks authenticated terminal source') from exc
-                    charged = accounted_failure(get(f"actions/jobs/{prep['id']}/logs"), run, policy_digest, start)
+                trusted = policy['reviewed_head']
+                try:
+                    reader.git(['merge-base','--is-ancestor',trusted,source])
+                    reader.git(['diff','--quiet',trusted,source,'--',*operating_paths()])
+                except (ValueError, subprocess.CalledProcessError) as exc:
+                    raise ValueError('Failed acquisition lacks authenticated terminal source') from exc
+                charged = accounted_failure(get(f"actions/jobs/{prep['id']}/logs"), run, policy_digest, start)
                 require(charged not in charged_days, 'Duplicate historical spending')
                 charged_days.add(charged)
                 continue
@@ -669,13 +544,6 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
                 continue
             # Only the reviewed term workflow has this separate, provider-free gate.
             reviewed = PRE_QUEUE_SOURCE if pre_queue else policy['reviewed_head']
-            receipt = policy.get('reviewed_zero_spend') if policy['version'] == STANDING and not rolling else None
-            if (receipt and not pre_queue and source != reviewed
-                    and utc(run['created_at']) < utc(policy['first_start_utc'])
-                    and reader.git(['merge-base', source, reviewed]).decode().strip() == source):
-                # A refusal on the previous source must validate against that
-                # explicitly approved closure, even after the repair is merged.
-                reviewed = receipt['source_sha']
             # A source rebind can preserve an earlier, fully authenticated gate refusal.
             # Only the exact provider-free failure graph may use the former closure.
             previous = None
@@ -703,12 +571,6 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
                 require(not complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), 'artifacts'),
                         'Unexpected prior gate artifacts')
             reader.git(['diff','--quiet',reviewed,source,'--',*paths])
-            if receipt and run['id'] == receipt['run_id']:
-                require(reviewed_workflow and prep['conclusion'] == run['conclusion'] == 'failure'
-                        and graph(prep, prep_names, ['success']*5 + ['failure','skipped','success','success']),
-                        'Unexpected reviewed prepare graph')
-                confirm_reviewed_zero_spend(receipt, run, prep, policy['first_start_utc'], get)
-                continue
             if policy['version'] == STANDING and reviewed_workflow and prep['conclusion'] == run['conclusion'] == 'failure':
                 # A reviewed provider-free step failed before the only builder.
                 # GitHub may omit checkout cleanup if checkout never ran.
@@ -732,7 +594,7 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
         require(run['conclusion'] == prep['conclusion'] == pub['conclusion'] == 'success',
                 'Ambiguous predecessor spending')
         expected = [name for name in prep_names if name != TERM_STEP or reviewed_workflow or pre_queue]
-        standing_delivery = policy['version'] == STANDING and incumbent and (rolling or run['id'] != anchor['id'])
+        standing_delivery = policy['version'] == STANDING and (settled or (incumbent and (rolling or run['id'] != anchor['id'])))
         skip_gate = run['event'] == 'workflow_dispatch' and not standing_delivery
         outcomes = ['skipped' if name == TERM_STEP and skip_gate else 'success' for name in expected]
         require(graph(prep, expected, outcomes) and graph(pub, pub_names, ['success']*len(pub_names)),
@@ -748,8 +610,6 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
         require(day + timedelta(days=1) not in charged_days, 'Duplicate historical delivery spending')
         charged_days.add(day + timedelta(days=1))
         deliveries.append((day, source, utc(published['started_at']), utc(published['completed_at'])))
-    require(record is None or reconciled or (rolling and record['number'] < anchor['run_number']),
-            'Historical disposition lacks an authenticated spent event')
     return deliveries
 
 
@@ -875,13 +735,16 @@ def standing_history(policy, reader, source, current_number, digest, get, phase)
         require(w.sp.classify(child,parent)['decision'] == 'publish', 'Invalid rolling product parent')
         policy = dict(policy,predecessor_commit=commit,predecessor_generation=binding['generation'],
                       predecessor_run_id=run_id)
+    elif 'predecessor_source' in policy:
+        parent, _ = reader.product(reader.git(['rev-parse', commit+'^']).decode().strip())
+        child, _ = reader.product(commit)
+        require(w.sp.classify(child, parent)['decision'] == 'publish', 'Invalid settled product parent')
     return policy,anchor,[r for r in rows if anchor['run_number'] <= r['run_number'] <= current_number]
 
 
-def admit_successor(env, phase, raw, reader, get, clock, *, get_control=None):
+def admit_successor(env, phase, raw, reader, get, clock):
     policy = read_policy(raw)
-    checks_started = clock()
-    index, start, end, cutoff = slot(policy, env, checks_started)
+    index, start, end, cutoff = slot(policy, env, clock())
     require(env.get('PROVIDER_HOLD') == 'false', 'Shared-provider status or GitHub access unknown')
     image = platform.freedesktop_os_release()
     require(image.get('ID') == 'ubuntu' and image.get('VERSION_ID') == '24.04'
@@ -944,12 +807,7 @@ def admit_successor(env, phase, raw, reader, get, clock, *, get_control=None):
     reader.commit(fresh)
     reader.git(['merge-base','--is-ancestor',source,fresh])
     reader.git(['diff','--quiet',source,fresh,'--', *operating_paths(), 'docs/data/snotel-sms'])
-    if 'historical_disposition' in policy:
-        require(get_control is not None, 'Current control reader unavailable')
-        check_current_disposition_controls(get_control, digest)
     now = clock()
-    if 'historical_disposition' in policy:
-        require(0 <= (now-checks_started).total_seconds() <= 60, 'Stale disposition admission checks')
     require((end-now).total_seconds() >= (5400 if phase == 'prepare' else 1500), 'Remaining slot headroom')
     elapsed = now.timestamp() - int(env['SNOTEL_JOB_STARTED'])
     # Leave the owned child its full preflight/acquisition/finalization, plus upload.
@@ -961,8 +819,6 @@ def admit_successor(env, phase, raw, reader, get, clock, *, get_control=None):
         return dict(already_delivered=True)
     grant = dict(source_sha=source, catalog_sha256=policy['catalog_sha256'], roster_sha256=policy['roster_sha256'],
                  prior=current, cutoff=str(cutoff), policy_sha256=digest, window_end=end.strftime('%Y-%m-%dT%H:%M:%SZ'))
-    if 'historical_disposition' in policy:
-        grant['checks_started_at'] = checks_started.timestamp()
     return grant
 
 
@@ -973,10 +829,6 @@ def consume_term_admission(env, raw, path, now):
     require(policy['version'] in (TERM_VERSION,STANDING) and not path.is_symlink(), 'Term admission required')
     record = json.loads(path.read_bytes())
     grant = record['grant']
-    if 'historical_disposition' in policy:
-        timestamp = grant.get('checks_started_at')
-        require(type(timestamp) in (int,float) and 0 <= now.timestamp()-timestamp <= 60,
-                'Expired or missing disposition checks')
     digest = hashlib.sha256(raw.encode()).hexdigest()
     require(env.get('NRCS_CLEARANCE') == ('schedule/standing/' if policy['version'] == STANDING else 'schedule/term/')+digest and env.get('PROVIDER_HOLD') == 'false'
             and grant['policy_sha256'] == digest and grant['source_sha'] == env['GITHUB_SHA']
@@ -1080,7 +932,6 @@ def scheduled_refusal(exc):
 
 
 def main():
-    get_control = take_control_reader()
     parser = argparse.ArgumentParser()
     parser.add_argument('phase', choices=('prepare', 'publish', 'check-source', 'admit-term'))
     args = parser.parse_args()
@@ -1102,14 +953,10 @@ def main():
             reader.commit(fresh)
             reader.git(['merge-base','--is-ancestor',grant['source_sha'],fresh])
             reader.git(['diff','--quiet',grant['source_sha'],fresh,'--',*operating_paths(),'docs/data/snotel-sms'])
-            if 'historical_disposition' in read_policy(raw):
-                check_current_disposition_controls(get_control, grant['policy_sha256'])
-                grant = consume_term_admission(os.environ, raw, term_file, datetime.now(timezone.utc))
         else:
             phase = 'prepare' if args.phase == 'admit-term' else args.phase
             grant = admit_successor(os.environ, phase, raw, reader,
-                                    lambda path: get_github(path, token), lambda: datetime.now(timezone.utc),
-                                    get_control=get_control)
+                                    lambda path: get_github(path, token), lambda: datetime.now(timezone.utc))
             if args.phase == 'admit-term':
                 require(read_policy(raw)['version'] in (TERM_VERSION,STANDING), 'Scheduled term only')
                 if grant.get('already_delivered'):

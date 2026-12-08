@@ -54,45 +54,12 @@ supports `workflow_dispatch` unless noted otherwise.
 | USGS groundwater | Not declared | USGS Water Data API | Daily at 13:41 | GeoJSON and summary | No |
 | SNOTEL SMS | `snotel-sms-current-wy` | USDA NRCS | 13:37 and 18:11 UTC, plus manual refresh under the same standing allowance | `docs/data/snotel-sms/index.json` | Two-file index |
 | SCAN soil moisture | Not declared | USDA NRCS AWDB | 14:30 and 19:43 UTC, plus manual refresh under the same standing allowance | GeoJSON plus current-WY and historical context | No |
-| Snow-pillow SWE | Not declared | USDA NRCS AWDB and CDEC | 22:20 UTC target (finite term) | GeoJSON plus current-WY and historical context | No |
+| Snow-pillow SWE | Not declared | USDA NRCS AWDB and CDEC | 22:20 and 23:47 UTC, plus manual refresh under the same standing allowance | GeoJSON plus current-WY and historical context | No |
 | Winter Storm Levels | `winter_storm_levels` | NOAA/NWS/NCEP NBM | Guarded primary 02:08/08:08/14:08/20:08 and fallback 02:54/08:54/14:54/20:54; manual dry run or explicit `main` publication | `docs/data/winter-storm-levels/winter_storm_levels_manifest.json` | Yes |
 
 The absence of a declared product ID or manifest is a current contract gap,
 not permission to assign an identifier casually. A later versioned manifest
 migration may establish IDs after producer and consumer review.
-
-### Operating evidence as of November 25, 2026
-
-| Feed | Effective operating route | Last verified delivery at that date |
-|---|---|---|
-| SCAN SMS | Standing manual and scheduled admission, with a separate finite restoration route | Manual run 149 published the five-file full-WY product through November 10. |
-| SNOTEL SMS | Standing manual and scheduled successors share one daily allowance | Manual run 3 published the 32-station, 98-sensor pair through November 24. |
-| Snow-pillow SWE | Workflow disabled after attended restoration | Manual run 404 published the first four-file WY2027 generation from both providers. |
-| Dendra CDFW | One completed retained release, no recurring refresh | The pointer and manifest identify 30 dated observations from November 16–17. |
-
-## Observed payload snapshot
-
-The following values are operational observations from reviewed tracked states,
-not acceptance limits. Most legacy rows describe output near baseline commit
-`d39a128`; newer forecast rows reflect their stated accepted retained state.
-
-| Product | Observed records | Approximate primary payload |
-|---|---:|---:|
-| CDEC reservoir | 126 features | 0.5 MB |
-| CoCoRaHS California | 262 features | 0.26 MB |
-| CoCoRaHS CONUS | 13,811 features | 13.7 MB |
-| Delta operations | 13 operational features and 178 X2 reference points | 18 KB and 86 KB |
-| ASOS/AWOS | 200 stations | 0.19 MB |
-| USGS streamflow | 2,387 station features | 8.9 MB |
-| USGS groundwater | 2,263 well features | 11.9 MB |
-| SCAN | 28 station features | 0.29 MB, plus context CSVs |
-| Snow-pillow | 304 station features | 0.70 MB, plus context CSVs |
-| Winter Storm Levels | Legacy retained state has 22 targets; the next accepted cycle migrates to one complete 41-target f240 cycle, then steady state retains 82 targets | Payload varies materially with contour complexity |
-| NBM QPF | Legacy retained state has ten WebP targets; the next accepted cycle migrates to one complete 40-target paired f240 cycle, then steady state retains 80 WebPs and 80 numeric grids | Payload varies with image and gzip compression |
-
-GFS, HRRR, NBM wind, NBM QPF, and Winter Storm Levels are rolling multi-file products. Their total size changes
-with retained model cycles and forecast entries. Do not infer a payload budget
-from one checkout.
 
 ## Writer ownership and public path classification
 
@@ -1347,13 +1314,10 @@ fully accounted failed acquisition under the same standing source and policy.
 An active restriction, incomplete accounting, missing evidence or conflicting
 receipt holds admission. Both triggers consume the same daily allowance.
 
-A separately approved, digest-bound standing policy may reconcile one historical
-spent failure using its original private evidence and authenticated native job
-history. The original charge remains on its budget day. An unknown historical
-directive has no inferred expiry. Admission still requires the current shared
-provider hold and matching standing clearance to be readable and clear, along
-with the normal source, predecessor, history, coordination and resource checks.
-The private disposition and original evidence stay outside the published product.
+A settled standing predecessor binds the successful run, exact event source,
+publication commit, product generation and former policy digest. Both preparation
+and publication authenticate the terminal jobs and product lineage. Spending and
+unknown historical directives remain recorded on their original dates.
 
 Only the two validated product files and
 shared integrity metadata can become an artifact. The separate main-only writer
@@ -1388,11 +1352,8 @@ in [Soil SMS hosted qualification](SOIL_SMS_HOSTED_QUALIFICATION.md). This does 
 activate acquisition/publication, release real SNOTEL catalog data, or resolve
 the held history joins. Production and consumer readiness remain separate.
 
-The manual-only `publish-snotel-retained-r11.yml` bridge completed its one
-provider-free publication of the original pinned two-file snapshot. The finite
-run, source and staging checks, artifact limits and retained clocks are in
-[operations](PUBLISHING_AND_OPERATIONS.md#finite-retained-snotel-r11-publication).
-
+The original R11 snapshot and publication are preserved in Git history.
+[Historical delivery](PUBLISHING_AND_OPERATIONS.md#finite-retained-snotel-r11-publication).
 
 ## Lean range source-integration candidate (local, unactivated)
 

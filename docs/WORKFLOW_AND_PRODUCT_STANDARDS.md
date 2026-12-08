@@ -49,8 +49,8 @@ dispatch route requires its own approval.
 | `.github/workflows/build-hrrr-wind-latest.yml` | Build HRRR wind latest | Manual; hourly :33 | `scripts/build_hrrr_wind_latest.R` | Rolling set/manifest/compatibility |
 | `.github/workflows/build-nbm-wind-guidance-latest.yml` | Build NBM wind guidance latest | Manual; four times daily | `scripts/build_nbm_wind_guidance_latest.R` | Rolling set/manifest/summary |
 | `.github/workflows/build-nbm-qpf.yml` | Build NBM QPF live feed | Manual; +138m primary and +190m fallback for 00/06/12/18Z | `scripts/build_nbm_qpf_candidate.R` | Seeded complete-cycle paired image/numeric artifact; separate bounded `main` publisher |
-| `.github/workflows/build-scan-soil-moisture-latest.yml` | Build SCAN soil moisture latest feed | Manual; daily 14:30 | `scripts/build_scan_soil_moisture_latest.R` | Latest/trace/style |
-| `.github/workflows/build-snow-pillow-latest.yml` | Build snow pillow SWE latest feed | Finite manual or autonomous daily term, 22:20 UTC target | `scripts/build_snow_pillow_latest.R` | Latest/trace |
+| `.github/workflows/build-scan-soil-moisture-latest.yml` | Build SCAN soil moisture latest feed | Standing manual and scheduled, 14:30 and 19:43 UTC | `scripts/build_scan_soil_moisture_latest.R` | Latest/trace/style |
+| `.github/workflows/build-snow-pillow-latest.yml` | Build snow pillow SWE latest feed | Standing manual and scheduled, 22:20 and 23:47 UTC | `scripts/build_snow_pillow_latest.R` | Latest/trace |
 | `.github/workflows/build-usgs-groundwater-latest-ca.yml` | Build USGS CA groundwater latest GeoJSON | Manual; daily 13:41 | `scripts/build_usgs_groundwater_latest_ca.R` | GeoJSON/summary |
 | `.github/workflows/build-usgs-streamflow-latest-ca.yml` | Build USGS CA streamflow latest GeoJSON | Manual; :23 every 4h | `scripts/build_usgs_streamflow_latest_ca.R` | GeoJSON/summary |
 | `.github/workflows/build-winter-storm-levels.yml` | Build Winter Storm Levels | Manual dry run by default; guarded primary +128m and fallback +174m for 00/06/12/18Z | `scripts/build_winter_storm_levels.R` | Complete manifest/contour artifact; scheduled or explicit `main` publication only after a newer complete-cycle preflight |
@@ -58,7 +58,7 @@ dispatch route requires its own approval.
 | `.github/workflows/check-wind-feeds.yml` | Check BRIM wind feeds | Manual; every 15m | Inline Python | May dispatch wind writers |
 | `.github/workflows/preview-usgs-groundwater-candidates.yml` | Preview USGS groundwater candidate discovery | Manual input; Mondays 13:37 | `scripts/preview_usgs_groundwater_candidate_discovery.R` | Artifact only |
 | `.github/workflows/qa-snotel-sms-saved-replay.yml` | Build SNOTEL SMS synthetic replay (QA) | Manual only | `scripts/soil_moisture/snotel_saved_replay.py` | Synthetic summary/manifest artifact only; no provider call |
-| `.github/workflows/build-snotel-sms-current-wy.yml` | Build SNOTEL soil moisture current-WY feed | Manual default off, scheduled 18:11 subject to finite clearance | `scripts/soil_network_workflow.py snotel-prepare` | Admitted successor pair via the main-only publisher |
+| `.github/workflows/build-snotel-sms-current-wy.yml` | Build SNOTEL soil moisture current-WY feed | Standing manual and scheduled, 13:37 and 18:11 UTC | `scripts/snotel_first_run.py prepare` | Admitted successor pair via the main-only publisher |
 
 The table describes producer and support routes. The three spent retained
 publication bridges are recorded in [operations](PUBLISHING_AND_OPERATIONS.md#historical-retained-releases).
@@ -683,29 +683,21 @@ need source, link and authority checks. They can be reviewed without a live run.
 
 ### SNOTEL current-WY successor operation
 
-`build-snotel-sms-current-wy.yml` supports a manual successor and an 18:11 UTC
-scheduled opportunity. The default manual mode reports `DISABLED` and skips the
-checkout and Python steps. An admitted acquisition checks the event source,
-finite policy, catalog, actual run history, acknowledged predecessor and current
-provider/resource clearance. Both jobs check out the event SHA and repeat the
-applicable admission checks. The synthetic replay workflow remains separate.
-
-The 60-minute preparation job can upload only the validated index, current-WY
-payload and candidate metadata. The 15-minute main-only publisher reconciles the
-pair on fresh main under `brim-live-main-publish`. An authenticated publication
-acknowledgment and independent delivery check complete the successor. See
-[finite successor operation](SOIL_MOISTURE_OPERATIONS.md#finite-successor-operation)
-for the deployed windows, spending and stop rules.
+Ordinary manual and scheduled requests share one daily acquisition allowance.
+Preparation checks source, roster, runtime, provider holds, authenticated history
+and the two-file predecessor. The main-only publisher repeats admission under
+`brim-live-main-publish` and independently authenticates committed delivery.
+See [standing operation](SOIL_MOISTURE_OPERATIONS.md#standing-operation).
 
 ### SCAN/SNOTEL synthetic hosted qualification
 
 The ordinary SCAN writer additionally runs its SCAN-only native compatibility
 and 20-second timeout tests inside a non-root Linux loopback namespace before
-provider admission. Its distinct manual/scheduled finite policies and explicit
+provider admission. Its standing policy, separately scoped restoration procedures and explicit
 public artifact selection are documented in
 [Publishing and operations](PUBLISHING_AND_OPERATIONS.md#scan-finite-hosted-commissioning-and-inactive-private-mode).
-Preparation uses actions/read for authenticated campaign-history checks and a
-SCAN-specific serial concurrency group; the contents/write publisher retains
+Preparation uses actions/read for authenticated campaign-history checks and the
+shared non-cancelling NRCS preparation group; the contents/write publisher retains
 the unchanged shared `brim-live-main-publish` queue. No policy or workflow
 declaration alone establishes hosted or scheduled success.
 
@@ -714,10 +706,4 @@ in [Soil SMS hosted qualification](SOIL_SMS_HOSTED_QUALIFICATION.md). This does 
 activate acquisition/publication, release real SNOTEL catalog data, or resolve
 the held history joins. Production and consumer readiness remain separate.
 
-The R11 bridge completed its single admitted manual run. Its workflow declares a
-10-minute contents-read preparation job and a 15-minute
-contents-write job in the unchanged shared publication queue. Its artifact is
-exactly the approved two-file product plus new standard metadata. Source and
-staging identities are distinct; staging content is never executable. No provider
-opener, schedule or acquisition route is present. See
-[finite retained publication](PUBLISHING_AND_OPERATIONS.md#finite-retained-snotel-r11-publication).
+The completed R11 release is preserved in [operations history](PUBLISHING_AND_OPERATIONS.md#finite-retained-snotel-r11-publication).

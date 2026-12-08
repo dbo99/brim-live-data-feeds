@@ -2,8 +2,8 @@
 
 This repository is the public producer and publication boundary for BRIM live-data
 feeds. Scheduled GitHub Actions retrieve upstream observations or forecasts, run
-product-specific R builders, validate the result, commit accepted artifacts to the
-selected branch, and expose the `docs/` tree through GitHub Pages. The BRIM
+product-specific builders and validate the results. The shared publisher commits
+accepted products to `main`, and GitHub Pages serves its `docs/` tree. The BRIM
 application is a separate consumer.
 
 The authoritative product inventory is [PRODUCTS.md](PRODUCTS.md). Consumer-facing
@@ -22,13 +22,13 @@ public upstream services
 scheduled/manual GitHub Actions
         |
         v
-product-specific R builder ----> temporary downloads and transformations
+product-specific builder ------> temporary downloads and transformations
         |
         v
 validation and publication gate
         |
         v
-docs/data on the selected Git branch
+owned docs/data paths on main
         |
         v
 GitHub Pages from main/docs ----> BRIM and other public consumers
@@ -87,17 +87,11 @@ details remain authoritative in [PRODUCTS.md](PRODUCTS.md).
 
 ## Publication topology
 
-Production writer workflows use a concurrency group derived from the selected Git
-reference, wait rather than cancel an in-progress writer, check out that reference,
-and push a normal non-force commit back to it. Most manual writers on a feature
-branch therefore write ordinary product paths on that branch; CNRFC, CBRFC, and
-Winter Storm Levels forecast dispatches instead default to temporary dry runs
-and cannot publish from a feature branch. Neither behavior updates the official
-Pages feed.
-
-The official public site is served from `main/docs`. A successful branch build is
-only branch-level evidence until reviewed and merged. Pages deployment is a
-separate platform action after `main` changes.
+Each feed prepares a run-local candidate against the event source. Its separate
+main-only publisher enters `brim-live-main-publish` with cancellation disabled,
+checks fresh main, validates its owned paths and classifies the candidate.
+Only a valid newer candidate can advance its product. A normal non-force push
+has bounded race recovery. Pages separately deploys `main/docs`.
 
 Non-publishing workflows are intentionally different:
 
@@ -107,6 +101,11 @@ Non-publishing workflows are intentionally different:
 - The wind watchdog reads wind manifests/state and can dispatch ASOS/AWOS, GFS,
   HRRR, and NBM writers on the selected ref when checks call for a rebuild. It
   does not itself commit or publish repository data.
+
+The soil and SWE workflows authenticate a rolling published predecessor and
+charge preparation to the provider budget day. Their shared NRCS preparation
+lock covers provider contention. The independent reservoir uses protected CDEC
+ownership and backoff. Only the shared publisher commits accepted products.
 
 ## State, identity, and time
 
