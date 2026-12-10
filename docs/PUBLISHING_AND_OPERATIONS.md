@@ -852,11 +852,13 @@ The 14:30 and 19:43 UTC triggers share the non-cancelling NRCS preparation
 queue with SNOTEL SMS and SWE. For an ordinary manual refresh on main, leave
 the cutoff empty and `acquire_only` false. All three opportunities share one
 daily allowance. Only standing mode admits the second scheduled trigger.
-Actual GitHub creation and admission must belong to the same Pacific day.
-The cutoff is the preceding completed Pacific date. Each operating day closes
-acquisition at 21:15 Pacific and releases by 22:00. Both usual headroom checks
-still apply. An already delivered cutoff skips setup, reservation, acquisition
-and publication. Missed triggers create no spend. A subsequent successful
+GitHub creation determines the Pacific budget day and its preceding completed
+source date. Initial admission authenticates standing authority, source, the
+published generation and intervening history. If that cutoff is already
+delivered, the event skips setup, reservation, acquisition and publication,
+even before the first acquisition day or after the acquisition window closes.
+New acquisition requires admission on the event’s own eligible Pacific day,
+before 21:15 with both headroom checks satisfied and release by 22:00. Missed triggers create no spend. A subsequent successful
 full-WY acquisition may supply genuine observations for earlier gaps.
 
 A manual private-custody refusal leaves the daily allowance available only
