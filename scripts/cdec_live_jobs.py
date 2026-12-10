@@ -654,34 +654,76 @@ def recovery_step(stage, operation, *args, **kwargs):
         raise
 
 
+def _download_target(location):
+    from urllib.parse import urlsplit
+
+    check(isinstance(location, str) and 0 < len(location) <= 16384
+          and all(32 < ord(ch) < 127 for ch in location)
+          and "\\" not in location and "#" not in location, "Invalid download redirect")
+    url = urlsplit(location)
+    host = url.hostname or ""
+    # Accept only a destination supplied by the authenticated fixed GitHub API,
+    # on an Actions service or a standard Azure Blob Storage HTTPS endpoint.
+    trusted = (re.fullmatch(r"[a-z0-9]{3,24}\.blob\.core\.windows\.net", host)
+               or re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+actions\.githubusercontent\.com", host))
+    check(url.scheme == "https" and trusted and url.netloc.lower() in (host, host + ":443")
+          and url.path.startswith("/") and not url.path.startswith("//"), "Invalid download redirect")
+    return host, url.path + ("?" + url.query if url.query else "")
+
+
 def recovery_bytes(path, maximum):
-    """Only fixed repository job-log and artifact endpoints call this bounded reader."""
-    import resource
-    limit = maximum + 1
+    """One authenticated HTTPS read plus at most one credential-free storage read."""
+    from http.client import HTTPSConnection
+    import signal
+    import ssl
 
-    def cap_log():
-        _, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
-        bound = limit if hard == resource.RLIM_INFINITY else min(hard, limit)
-        resource.setrlimit(resource.RLIMIT_FSIZE, (bound, bound))
-
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as errors:
-        try:
-            subprocess.run(["gh", "api", f"repos/{REPO}/{path}"], stdout=out,
-                           stderr=errors, check=True, timeout=20, preexec_fn=cap_log)
-        except subprocess.CalledProcessError as exc:
-            if out.tell() > maximum:
-                raise Hold("Invalid recovery download size") from None
-            # Never forward stderr. Extract only gh's numeric HTTP error suffix.
-            errors.seek(max(0, errors.tell() - 512))
-            tail = errors.read(512).rstrip()
-            status = re.search(rb"\(HTTP ([45][0-9]{2})\)\Z", tail) or re.fullmatch(
-                rb"gh: HTTP ([45][0-9]{2})", tail)
-            if status:
-                exc._cdec_cli_status = int(status[1])
-            raise
-        check(0 < out.tell() <= maximum, "Invalid recovery download size")
-        out.seek(0)
-        return out.read()
+    job_log = re.fullmatch(r"actions/jobs/([1-9][0-9]*)/logs", path)
+    artifact = re.fullmatch(r"actions/artifacts/([1-9][0-9]*)/zip", path)
+    check((job_log or artifact) and type(maximum) is int
+          and 0 < maximum <= (1024 * 1024 - 1 if job_log else 65536), "Invalid download binding")
+    item = ("log-" + job_log[1]) if job_log else ("artifact-" + artifact[1])
+    host, target = "api.github.com", f"/repos/{REPO}/{path}"
+    token = os.environ.get("GH_TOKEN")
+    check(bool(token), "Missing job read identity")
+    headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+               "User-Agent": "brim-cdec-control"}
+    def expired(signum, frame):
+        raise TimeoutError("Download deadline")
+    prior = signal.signal(signal.SIGALRM, expired)
+    hop = "api"
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 20)
+        for hop in ("api", "download"):
+            conn = HTTPSConnection(host, timeout=20)
+            try:
+                conn.request("GET", target, headers=headers)
+                with conn.getresponse() as response:
+                    print(f"item={item} hop={hop} http={response.status}", flush=True)
+                    if hop == "api" and response.status in (301, 302, 303, 307, 308):
+                        locations = response.headers.get_all("Location") or []
+                        check(len(locations) == 1, "Invalid download redirect")
+                        host, target = _download_target(locations[0])
+                        headers = {"User-Agent": "brim-cdec-control"}
+                        continue
+                    check(response.status == 200, "Unsupported download response")
+                    sizes = response.headers.get_all("Content-Length") or []
+                    check(not sizes or (len(sizes) == 1 and re.fullmatch(r"[0-9]{1,12}", sizes[0])
+                          and 0 < int(sizes[0]) <= maximum), "Invalid recovery download size")
+                    data = response.read(maximum + 1)
+                    check(0 < len(data) <= maximum and (not sizes or len(data) == int(sizes[0])),
+                          "Invalid recovery download size")
+                    return data
+            finally:
+                conn.close()
+    except Exception as exc:
+        category = ("timeout" if isinstance(exc, TimeoutError) else
+                    "tls" if isinstance(exc, ssl.SSLError) else
+                    "refused" if isinstance(exc, Hold) else "transport")
+        print(f"item={item} hop={hop} category={category}", flush=True)
+        raise
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, prior)
 
 
 def recovery_job_log(job_id):

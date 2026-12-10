@@ -76,7 +76,7 @@ def diagnostic():
           "Diagnostic checkout")
     api = step("repository", LiveAPI, env["GH_TOKEN"], recovery_reader=True)
     step("ruleset", jobs.verify_rules, api, 28537211, "2026-12-01T19:49:23.218-08:00")
-    step("dispatch-run", verify_run, api, int(env["GITHUB_RUN_ID"]), 7, 437830971,
+    step("dispatch-run", verify_run, api, int(env["GITHUB_RUN_ID"]), 8, 437830971,
          WORKFLOW, BRANCH, source, "in_progress")
     step("workflow-fence", fence, api)
     store = GitRecord(api)
