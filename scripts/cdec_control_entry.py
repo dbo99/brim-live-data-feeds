@@ -20,7 +20,11 @@ SAFE_REFUSALS = frozenset({
     "Duplicate preparation job", "Another same-run job could impersonate the collector",
     "Collector ended before ownership", "Expired or unbound demand", "Unbound immutable signal",
     "Qualification must descend from the authorized seed", "Controller deadline reached",
-    "Interrupted owner; durable reconciliation required",
+    "Interrupted owner; durable reconciliation required", "Control update unconfirmed",
+    "Missing recovery child", "Recovery output unavailable", "Changed original recovery log",
+    "Missing original recovery intent", "Original resolution decision mismatch",
+    "Unverified interrupted controller", "Wrong interrupted job", "Unknown interrupted controller source",
+    "Wrong interrupted child", "Wrong completion accounting", "Completion tip changed",
 })
 
 

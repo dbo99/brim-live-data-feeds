@@ -37,6 +37,7 @@ jobs:
           CDEC_RULESET_ID: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).ruleset_id }}
           CDEC_RULESET_VERSION: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).ruleset_updated_at }}
           SWE410_RELEASE: ${{ fromJSON(vars.CDEC_LIVE_CONTROL || '{}').swe410_release }}
+          CDEC_COMPLETIONS: ${{ toJSON(fromJSON(vars.CDEC_LIVE_CONTROL || '{}').completions || fromJSON('{}')) }}
           SWE410_CLEARANCE_ABSENT: >-
             ${{ !contains(toJSON(vars), '"SWE_PROVIDER_CLEARANCE"') }}
           SHARED_PROVIDER_HOLD: ${{ vars.SCAN_PROVIDER_HOLD }}
