@@ -169,6 +169,79 @@ class FailureRecovery(unittest.TestCase):
 
 
 class InterruptedControl(unittest.TestCase):
+    def test_recovery_https_hops_and_refusals(self):
+        from contextlib import redirect_stdout
+        from email.message import Message
+        import io
+
+        storage = "https://actionsabc.blob.core.windows.net/log?sig=private"
+        def response(code, location=None, body=b""):
+            reply = io.BytesIO(body)
+            reply.status = code
+            reply.headers = Message()
+            if location:
+                reply.headers["Location"] = location
+            return reply
+
+        cases = [
+            ([response(200, body=b"data")], True),
+            ([response(302, storage), response(200, body=b"data")], True),
+            ([response(403)], False),
+            ([response(302, "http://actionsabc.blob.core.windows.net/private")], False),
+            ([response(302, "https://user@actionsabc.blob.core.windows.net/private")], False),
+            ([response(302, "https://actionsabc.blob.core.windows.net.invalid/private")], False),
+            ([response(302, storage), response(302, storage)], False),
+            ([response(302, storage), response(503)], False),
+            ([response(200, body=b"oversize")], False),
+        ]
+        for replies, success in cases:
+            with self.subTest(statuses=[r.status for r in replies]), patch("http.client.HTTPSConnection") as connect:
+                connections = [Mock() for _ in replies]
+                connect.side_effect = connections
+                for conn, reply in zip(connections, replies):
+                    conn.getresponse.return_value = reply
+                log = io.StringIO()
+                with patch.dict(os.environ, GH_TOKEN="dummy"), redirect_stdout(log):
+                    if success:
+                        self.assertEqual(jobs.recovery_bytes("actions/jobs/42/logs", 4), b"data")
+                    else:
+                        with self.assertRaises(Hold):
+                            jobs.recovery_bytes("actions/jobs/42/logs", 4)
+                self.assertEqual(connect.call_count, len(replies))
+                self.assertNotIn("private", log.getvalue())
+                self.assertNotIn("dummy", log.getvalue())
+                self.assertEqual(connect.call_args_list[0].args, ("api.github.com",))
+                self.assertEqual(connections[0].request.call_args.kwargs["headers"]["Authorization"], "Bearer dummy")
+                if len(connections) == 2:
+                    self.assertEqual(connect.call_args_list[1].args, ("actionsabc.blob.core.windows.net",))
+                    self.assertNotIn("Authorization", connections[1].request.call_args.kwargs["headers"])
+
+    def test_nested_recovery_failure_retains_stage_without_private_detail(self):
+        from cdec_control_entry import public_reason
+        from subprocess import TimeoutExpired
+
+        def read():
+            raise TimeoutExpired("private command", 20, stderr=b"private response")
+
+        with self.assertRaises(TimeoutExpired) as failure:
+            jobs.recovery_step("original-decision", jobs.recovery_step, "original-log-download", read)
+        self.assertEqual(public_reason(failure.exception),
+                         "stage=original-log-download category=subprocess-timeout")
+
+    def test_diagnostics_disclose_only_known_stages_and_numeric_status(self):
+        from cdec_control_entry import public_reason
+
+        for stage, status, expected in (
+            ("receipt-download", 403, "stage=receipt-download category=predicate cli_http=403"),
+            ("receipt-download", "403 private", "stage=receipt-download category=predicate"),
+            ("private-stage", 403, "Unclassified controller failure"),
+        ):
+            with self.subTest(stage=stage, status=status):
+                error = Hold("private message")
+                error._cdec_recovery_stage = stage
+                error._cdec_cli_status = status
+                self.assertEqual(public_reason(error), expected)
+
     def test_write_response_lost_and_transient_readback(self):
         from cdec_record import GitRecord
         from cdec_backoff import Hold
