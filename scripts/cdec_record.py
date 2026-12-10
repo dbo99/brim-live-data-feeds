@@ -81,7 +81,12 @@ class GitRecord:
         except Exception:
             # A dropped reply may follow a successful update. No second PATCH.
             pass
-        actual, content = self.read()
+        try:
+            actual, content = self.read()
+        except Hold as exc:
+            if str(exc) != "Control API response unavailable":
+                raise
+            actual, content = self.read()
         if actual != child and record.get("state") in ("hold", "clear"):
             # An immediately eligible peer may already own the next revision.
             # A terminal transition may use positive ancestry proof. A claim may not.
@@ -124,7 +129,9 @@ def inspect_interruption(store, owner, verified_job, prepared):
 
 class LiveAPI:
     """Fixed public Live API. A real read-only token is required in the collector job."""
-    def __init__(self, token, *, writer=False):
+    recovery_reader = False
+
+    def __init__(self, token, *, writer=False, recovery_reader=False):
         from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
         class NoRedirect(HTTPRedirectHandler):
@@ -132,6 +139,7 @@ class LiveAPI:
                 return None
 
         self.writer = writer
+        self.recovery_reader = recovery_reader
         self._token = token
         self._open = build_opener(ProxyHandler({}), NoRedirect()).open
         self._base = "https://api.github.com/repos/dbo99/brim-live-data-feeds"
@@ -150,7 +158,7 @@ class LiveAPI:
             "PATCH": r"git/refs/heads/ops/cdec-backoff",
         }
         check(method == "GET" or self.writer, "Read-only collector")
-        swe_state_read = self.writer and method == "GET" and path in ("actions/workflows/288862661", "actions/workflows/437830969")
+        swe_state_read = (self.writer or self.recovery_reader) and method == "GET" and path in ("actions/workflows/288862661", "actions/workflows/437830969")
         check(swe_state_read or (method in allowed and re.fullmatch(allowed[method], path)),
               "Invalid control API operation")
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "brim-cdec-control",

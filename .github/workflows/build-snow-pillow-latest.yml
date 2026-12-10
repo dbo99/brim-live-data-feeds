@@ -10,6 +10,7 @@ permissions: {}
 
 env:
   SWE410_RELEASE: ${{ fromJSON(vars.CDEC_LIVE_CONTROL || '{}').swe410_release }}
+  CDEC_COMPLETIONS: ${{ toJSON(fromJSON(vars.CDEC_LIVE_CONTROL || '{}').completions || fromJSON('{}')) }}
   SWE_CLEARANCE: ${{ vars.SWE_PROVIDER_CLEARANCE }}
   NRCS_HOLD: ${{ vars.SCAN_PROVIDER_HOLD }}
   SWE_CRON: ${{ github.event.schedule }}

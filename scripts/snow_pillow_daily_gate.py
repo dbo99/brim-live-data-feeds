@@ -505,6 +505,7 @@ def review_checkpoint(get):
     # the incumbent source and decisions, regardless of the proposed release.
     os.environ.update(SWE_CLEARANCE=policy, GITHUB_SHA=live,
                       SWE410_RELEASE=config.get("swe410_release", ""),
+                      CDEC_COMPLETIONS=json.dumps(config.get("completions", {})),
                       CDEC_QA_WORKFLOW_ID=str(config["accepted_proof_workflow"]),
                       CDEC_ACCEPTED_PROOF_RUN=str(config["accepted_proof_run"]),
                       CDEC_ACCEPTED_PROOF_SOURCE=config["accepted_proof_source"])

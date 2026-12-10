@@ -137,8 +137,13 @@ def writer_store(env, before_ref_update=None):
 
 def output(name, value):
     check(isinstance(value, str) and "\n" not in value and "\r" not in value, "Invalid job output")
-    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as f:
-        f.write(name + "=" + value + "\n")
+    try:
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as f:
+            f.write(name + "=" + value + "\n")
+    except (KeyError, OSError) as exc:
+        if name == "recovered":
+            raise Hold("Recovery output unavailable") from exc
+        raise
 
 
 def prepare_store(env, send_signal, save_terminal):
@@ -415,7 +420,8 @@ PR102_SOURCE = "d806267076c935a1e6510b3c764191ba5a8c374f"
 PR104_SOURCE = "30fd13f60a5b29bc50997320c60ec0eed0a007df"
 PR107_SOURCE = "5ec9917f29e89133fcdadb7d467e2d866020f9b8"
 PR110_SOURCE = "01222ee49ba53821bc964a7aeaf01c4dce001ed7"
-TERMINAL_RELEASES = (PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
+PR111_SOURCE = "039a283b6b8298f50dbd38a4f74c97d6ea09b9ee"
+TERMINAL_RELEASES = (PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
 
 
 def reviewed_terminal_source(api, historical, current, paths):
@@ -609,9 +615,15 @@ def verify_reviewed_child(store, rev, commit, state, parent, restriction):
     match = re.fullmatch(r"Recover CDEC ([1-9][0-9]*) ([0-9a-f]{32})", commit["message"])
     check(match is not None, "Missing controller identity")
     api = store.api
-    base = f"actions/runs/{match[1]}/attempts/1"
+    # A locator is only a hint. The named run must itself carry a successful
+    # trusted controller attestation for these exact protected bytes.
+    locators = json.loads(os.environ.get("CDEC_COMPLETIONS") or "{}")
+    check(isinstance(locators, dict), "Invalid completion locator")
+    controller = locators.get(rev, int(match[1]))
+    check(type(controller) is int and controller > 0, "Invalid completion locator")
+    base = f"actions/runs/{controller}/attempts/1"
     run = api("GET", base)
-    check(str(run["id"]) == match[1] and run["workflow_id"] == RECOVERY_ID and run["path"] == RECOVERY_WORKFLOW
+    check(run["id"] == controller and run["workflow_id"] == RECOVERY_ID and run["path"] == RECOVERY_WORKFLOW
           and run["event"] == "workflow_dispatch" and run["head_branch"] == "main" and run["run_attempt"] == 1
           and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
           and run["status"] == "completed" and run["conclusion"] == "success", "Unverified manual controller")
@@ -631,6 +643,73 @@ def verify_reviewed_child(store, rev, commit, state, parent, restriction):
     check(owned == dict(state="owned", scope=CLEAR["scope"], owner=restriction["owner"]), "Wrong failure ticket")
 
 
+def recovery_job_log(job_id):
+    """Read the one authenticated job log with a hard output and time bound."""
+    import resource
+    limit = 1024 * 1024
+
+    def cap_log():
+        _, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        bound = limit if hard == resource.RLIM_INFINITY else min(hard, limit)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (bound, bound))
+
+    with tempfile.TemporaryFile() as out:
+        subprocess.run(["gh", "api",
+                        f"repos/{REPO}/actions/jobs/{job_id}/logs"], stdout=out,
+                       stderr=subprocess.DEVNULL, check=True, timeout=20, preexec_fn=cap_log)
+        check(0 < out.tell() < limit, "Incomplete recovery log")
+        out.seek(0)
+        return out.read()
+
+
+def interrupted_decision(store, fields, dispatch):
+    """Bind the original failed first attempt, approved decision and prepared intent."""
+    child, original, job_id, log_hash = fields[13:]
+    check(all(re.fullmatch(r"[1-9][0-9]*", n) for n in (original, job_id)) and
+          re.fullmatch(r"[0-9a-f]{64}", log_hash), "Invalid original controller identity")
+    commit, state = store.read_commit(child)
+    check(state == CLEAR and [p["sha"] for p in commit["parents"]] == [oid(fields[5])]
+          and re.fullmatch("Recover CDEC " + original + r" [0-9a-f]{32}", commit["message"]),
+          "Wrong interrupted child")
+    api = store.api
+    path = "actions/runs/" + original + "/attempts/1"
+    prior = api("GET", path)
+    check(prior["id"] == int(original) and prior["repository"]["id"] == prior["head_repository"]["id"] == REPO_ID
+          and prior["workflow_id"] == RECOVERY_ID and prior["path"] == RECOVERY_WORKFLOW
+          and prior["head_branch"] == "main" and prior["event"] == "workflow_dispatch"
+          and prior["run_attempt"] == 1 and prior["status"] == "completed" and prior["conclusion"] == "failure"
+          and prior["run_number"] < dispatch["run_number"]
+          and str(prior["actor"]["id"]) == str(prior["triggering_actor"]["id"]) == fields[2],
+          "Unverified interrupted controller")
+    check(reviewed_terminal_source(api, prior["head_sha"], fields[1], SOURCE_PATHS),
+          "Unknown interrupted controller source")
+    jobs = api("GET", path + "/jobs?per_page=100")
+    check(len(jobs["jobs"]) == jobs["total_count"] == 1, "Ambiguous interrupted job")
+    job, = jobs["jobs"]
+    check(job["id"] == int(job_id) and job["run_id"] == prior["id"] and job["name"] == "control"
+          and job["head_sha"] == prior["head_sha"] and job["run_attempt"] == 1
+          and job["status"] == "completed" and job["conclusion"] == "failure",
+          "Wrong interrupted job")
+    raw = recovery_job_log(job["id"])
+    check(hashlib.sha256(raw).hexdigest() == log_hash, "Changed original recovery log")
+    lines = raw.decode("utf-8").splitlines()
+    decisions = [m[1].split("/") for line in lines if
+                 (m := re.fullmatch(r"\S+Z   SWE_RECOVERY: (\S+)", line))]
+    intents = [(utc(m[1]), json.loads(m[2])) for line in lines if
+               (m := re.fullmatch(r"(\S+Z) CDEC prepared (.+)", line))]
+    intent = {"parent": fields[5], "child": child, "record_sha256": hashlib.sha256(encode(CLEAR)).hexdigest()}
+    times = [stamp for stamp, item in intents if item == intent]
+    check(len(decisions) == len(times) == 1 and len(decisions[0]) == 13, "Missing original recovery intent")
+    before, = decisions
+    check(before[:4] == ["resolve-cdec", prior["head_sha"], fields[2], str(prior["run_number"])]
+          and before[5] in (fields[5], fields[6]) and before[6:] == fields[6:13]
+          and re.fullmatch("[0-9]{1,10}", before[4])
+          and utc(prior["created_at"]) <= utc(job["started_at"]) <= times[0] <= utc(job["completed_at"])
+          and times[0] < int(before[4]) <= utc(prior["created_at"]) + 3600,
+          "Original resolution decision mismatch")
+    return prior["head_sha"]
+
+
 def recover_failed(env, event):
     raw = env["SWE_RECOVERY"]
     check(not env.get("SWE410_APPLY") and event["inputs"] == {"swe410_decision": raw}
@@ -641,15 +720,23 @@ def recover_failed(env, event):
           and env["GITHUB_WORKFLOW_REF"] == REPO + "/" + RECOVERY_WORKFLOW + "@refs/heads/main"
           and event["repository"]["id"] == REPO_ID and env["SWE410_CLEARANCE_ABSENT"] == "true"
           and env["SHARED_PROVIDER_HOLD"] == "false", "Unbound recovery dispatch")
-    action, source, actor, slot, expiry, expected, ticket, run, job, origin, artifact, digest, graph = raw.split("/")
-    check(action == "resolve-cdec" and oid(source) == env["GITHUB_WORKFLOW_SHA"] == env["GITHUB_SHA"]
+    fields = raw.split("/")
+    completion = fields[0] == "complete-cdec"
+    check(len(fields) == (17 if completion else 13), "Invalid recovery decision fields")
+    action, source, actor, slot, expiry, expected, ticket, run, job, origin, artifact, digest, graph = fields[:13]
+    check(action in ("resolve-cdec", "complete-cdec") and oid(source) == env["GITHUB_WORKFLOW_SHA"] == env["GITHUB_SHA"]
           and actor == str(event["sender"]["id"]) == env["GITHUB_ACTOR_ID"]
           and re.fullmatch("[0-9]{1,10}", expiry), "Unbound recovery decision")
     owner = dict(feed="swe", attempt=1, run=int(run), job=int(job), source=oid(origin))
     def interlock(api):
         check(time.time() < int(expiry) and api("GET","actions/workflows/288862661")["state"] == "disabled_manually"
               and api("GET","actions/workflows/437830969")["state"] == "active", "Recovery revoked or expired")
-    api, store = writer_store(env, before_ref_update=interlock)
+    if completion:
+        api = LiveAPI(env["GH_TOKEN"], recovery_reader=True)
+        store = GitRecord(api)
+        verify_rules(api, int(env["CDEC_RULESET_ID"]), env["CDEC_RULESET_VERSION"])
+    else:
+        api, store = writer_store(env, before_ref_update=interlock)
     dispatch = api("GET", f"actions/runs/{env['GITHUB_RUN_ID']}/attempts/1")
     check(dispatch["event"] == "workflow_dispatch" and dispatch["workflow_id"] == RECOVERY_ID
           and dispatch["path"] == RECOVERY_WORKFLOW and str(dispatch["id"]) == env["GITHUB_RUN_ID"]
@@ -660,8 +747,12 @@ def recover_failed(env, event):
           and dispatch["status"] == "in_progress" and utc(dispatch["created_at"]) <= time.time()
           < int(expiry) <= utc(dispatch["created_at"]) + 3600, "Invalid recovery window")
     interlock(api)
-    check(store.tip() == oid(expected), "Stale recovery decision")
-    record, (aid, job_graph, rows) = failure_evidence(api, env, owner, oid(ticket))
+    target = oid(fields[13]) if completion else oid(expected)
+    check(store.tip() == target, "Stale recovery decision")
+    evidence_source = source
+    if completion:
+        evidence_source = interrupted_decision(store, fields, dispatch)
+    record, (aid, job_graph, rows) = failure_evidence(api, {"GITHUB_SHA": evidence_source}, owner, oid(ticket))
     check(record["spent_sha256"] == digest and aid == int(artifact) and job_graph == graph, "Wrong recovery evidence")
     # This decision covers CDEC only. NRCS gates its own authenticated ledger rows.
     for provider, _, status, _, backoff, _ in rows:
@@ -671,6 +762,14 @@ def recover_failed(env, event):
                   (type(backoff) is int and backoff <= time.time())), "Known CDEC restriction")
     _, owned = store.read_commit(ticket)
     check(owned == dict(scope=CLEAR["scope"], state="owned", owner=owner), "Wrong recovery owner")
+    if completion:
+        commit, actual = store.read_commit(oid(expected))
+        check(actual == record and [p["sha"] for p in commit["parents"]] == [ticket],
+              "Wrong completion accounting")
+        interlock(api)
+        check(store.read() == (target, CLEAR), "Completion tip changed")
+        output("recovered", target)
+        return
     if expected == ticket:
         expected = store.replace(ticket, record)
     commit, actual = store.read_commit(expected)
@@ -678,8 +777,7 @@ def recover_failed(env, event):
           and store.tip() == expected, "Stale failure disposition")
     store.prefix = "Recover CDEC " + env["GITHUB_RUN_ID"] + " "
     child = store.replace(expected, CLEAR)
-    commit, actual = store.read_commit(child)
-    check(actual == CLEAR and [p["sha"] for p in commit["parents"]] == [expected], "Missing recovery child")
+    # replace verified the committed parent/tree and read the new record back.
     output("recovered", child)
 
 

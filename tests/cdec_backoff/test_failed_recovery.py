@@ -167,5 +167,78 @@ class FailureRecovery(unittest.TestCase):
                 gate.standing_bindings(raw)
 
 
+
+class InterruptedControl(unittest.TestCase):
+    def test_write_response_lost_and_transient_readback(self):
+        from cdec_record import GitRecord
+        from cdec_backoff import Hold
+        parent, child, tree = ("1"*40, "2"*40, "3"*40)
+        def api(method, path, body):
+            if path == "git/trees":
+                return {"sha": tree}
+            if path == "git/commits":
+                return {"sha": child, "tree": {"sha": tree}, "parents": [{"sha": parent}]}
+            self.assertEqual((method, path, body), ("PATCH", "git/refs/heads/ops/cdec-backoff",
+                                                   {"sha": child, "force": False}))
+            raise OSError("lost reply")
+        record = GitRecord(Mock(side_effect=api))
+        with patch.object(record, "read", side_effect=[Hold("Control API response unavailable"), (child, CLEAR)]):
+            self.assertEqual(record.replace(parent, CLEAR), child)
+        self.assertEqual(len([c for c in record.api.call_args_list if c.args[0] == "PATCH"]), 1)
+
+    def test_unavailable_output_does_not_claim_success(self):
+        with patch.dict(os.environ, GITHUB_OUTPUT="/dev/null/unavailable"):
+            with self.assertRaisesRegex(Hold, "Recovery output unavailable"):
+                jobs.output("recovered", "a"*40)
+
+    def test_completion_client_forbids_writes(self):
+        from cdec_record import LiveAPI
+        api = LiveAPI.__new__(LiveAPI)
+        api.writer = False
+        api.recovery_reader = True
+        for method, path in (("POST", "git/commits"), ("PATCH", "git/refs/heads/ops/cdec-backoff")):
+            with self.subTest(method=method), self.assertRaisesRegex(Hold, "Read-only collector"):
+                api(method, path, {})
+
+    def test_original_decision_and_prepared_child(self):
+        from datetime import datetime, timezone
+        ts = "2026-01-01T00:01:00Z"
+        expiry = str(int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp())+120)
+        parent, ticket, source, child = (k*40 for k in "1234")
+        fields = ["complete-cdec", "5"*40, "10", "91", expiry, parent, ticket,
+                  "11", "22", source, "33", "a"*64, "b"*64, child, "99", "111", ""]
+        prior = dict(id=99, repository=dict(id=jobs.REPO_ID), head_repository=dict(id=jobs.REPO_ID),
+                     workflow_id=jobs.RECOVERY_ID, path=jobs.RECOVERY_WORKFLOW, head_branch="main",
+                     event="workflow_dispatch", run_attempt=1, status="completed", conclusion="failure",
+                     run_number=90, head_sha=source, actor=dict(id=10), triggering_actor=dict(id=10),created_at=ts)
+        job = dict(id=111, run_id=99, name="control", run_attempt=1, head_sha=source, status="completed",
+                   conclusion="failure", started_at=ts, completed_at=ts)
+        old = ["resolve-cdec", source, "10", "90", expiry, *fields[5:13]]
+        intent = dict(parent=parent, child=child, record_sha256=hashlib.sha256(encode(CLEAR)).hexdigest())
+        raw = (ts+"   SWE_RECOVERY: "+"/".join(old)+"\n"+ts+" CDEC prepared "+json.dumps(intent)+"\n").encode()
+        fields[-1] = hashlib.sha256(raw).hexdigest()
+        commit = dict(parents=[dict(sha=parent)],message="Recover CDEC 99 "+"e"*32)
+        def get(method, path):
+            self.assertEqual(method,"GET")
+            if path == "actions/runs/99/attempts/1":
+                return prior
+            self.assertEqual(path,"actions/runs/99/attempts/1/jobs?per_page=100")
+            return dict(total_count=1,jobs=[job])
+        store = Mock(api=get)
+        store.read_commit.return_value = commit, CLEAR
+        with patch.object(jobs,"recovery_job_log",return_value=raw), patch.object(jobs,"reviewed_terminal_source",return_value=True):
+            self.assertEqual(jobs.interrupted_decision(store,fields,dict(run_number=91)),source)
+            for i,value in ((2,"88"),(5,ticket),(8,"44"),(11,"e"*64),(15,"11"),(16,"a"*64)):
+                modified = fields.copy()
+                modified[i] = value
+                with self.subTest(i=i), self.assertRaises(Hold):
+                    jobs.interrupted_decision(store,modified,dict(run_number=91))
+            with patch.dict(commit, parents=[dict(sha=ticket)]), self.assertRaisesRegex(Hold,"Wrong interrupted child"):
+                jobs.interrupted_decision(store,fields,dict(run_number=91))
+            with patch.object(jobs,"reviewed_terminal_source",return_value=False), self.assertRaisesRegex(Hold,"source"):
+                jobs.interrupted_decision(store,fields,dict(run_number=91))
+        store.replace.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
