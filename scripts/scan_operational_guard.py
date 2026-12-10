@@ -814,8 +814,8 @@ def standing_slot(policy, env, now, current, history, root):
     day = operating_day(current)
     release = dt.datetime.combine(day, dt.time(22), PACIFIC)
     end = release - dt.timedelta(minutes=45)
-    require(date_value(policy["first_day"]) <= day == now.astimezone(PACIFIC).date()
-            and stamp(current["created_at"]) <= now < end, "DAILY_WINDOW_CLOSED")
+    first_day = date_value(policy["first_day"])
+    require(stamp(current["created_at"]) <= now, "DAILY_WINDOW_CLOSED")
     cutoff = supported_cutoff(day)
     digest = hashlib.sha256(env["SCAN_DAILY_PILOT_JSON"].encode()).hexdigest()
     active_authority(env, digest)
@@ -856,6 +856,7 @@ def standing_slot(policy, env, now, current, history, root):
                    not_after_utc=end.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                    release_not_after_utc=release.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), budgets=BUDGETS)
     if delivered < cutoff:
+        require(first_day <= day == now.astimezone(PACIFIC).date() and now < end, "DAILY_WINDOW_CLOSED")
         shared_provider_available(root, policy["reviewed_source"])
     return receipt
 

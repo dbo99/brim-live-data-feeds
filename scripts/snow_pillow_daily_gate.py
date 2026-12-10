@@ -36,6 +36,7 @@ PRODUCT = tuple("docs/data/snow_pillow_" + suffix for suffix in
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 SWE_ID = 288862661
+EARLY_CRON = "47 19 * * *"
 BUILD = "Build isolated Snow Pillow candidate"
 
 
@@ -100,7 +101,7 @@ def checkpoint_fields(base):
     return date.fromisoformat(first), oid(source), oid(prior), int(anchor[6:])
 
 
-def slot(env, now, phase, created):
+def slot(env, now, created):
     retention = env.get("GITHUB_RETENTION_DAYS", "")
     require(re.fullmatch(r"[1-9][0-9]{0,3}", retention) and int(retention) >= 35,
             "Repository receipt retention below 35 days or unknown")
@@ -108,7 +109,7 @@ def slot(env, now, phase, created):
     first, source, prior, anchor = checkpoint_fields(base)
     event = env["GITHUB_EVENT_NAME"]
     require(event in {"schedule", "workflow_dispatch"}
-            and (event != "schedule" or env["SWE_CRON"] in {"20 22 * * *", "47 23 * * *"})
+            and (event != "schedule" or env["SWE_CRON"] in {"20 22 * * *", EARLY_CRON})
             and env["GITHUB_REPOSITORY"] == "dbo99/brim-live-data-feeds"
             and env["GITHUB_REF"] == "refs/heads/main"
             and env["GITHUB_WORKFLOW_REF"] == f'dbo99/brim-live-data-feeds/{WORKFLOW}@refs/heads/main'
@@ -117,12 +118,15 @@ def slot(env, now, phase, created):
     day = created.astimezone(PACIFIC).date()
     require(first <= day and first.year + (first.month >= 10) == day.year + (day.month >= 10),
             "Outside standing SWE water year")
-    release = datetime.combine(day + timedelta(days=1), time.min, PACIFIC)
     require(created <= now, "SWE event creation in the future")
+    return source, prior, anchor, first, day
+
+
+def require_headroom(day, phase, now):
+    release = datetime.combine(day + timedelta(days=1), time.min, PACIFIC)
     require(now + timedelta(minutes={
         "start": 80, "acquire": 50, "publish": 20
-    }[phase]) < release, f"Insufficient SWE {phase} headroom before Pacific midnight")
-    return source, prior, anchor, first, day
+    }[phase]) < release, f"Insufficient SWE {phase} headroom before Pacific midnight for {day}")
 
 
 def github(endpoint):
@@ -554,36 +558,51 @@ def main(phase):
             and current["status"] == "in_progress",
             "Unbound SWE run")
     created = created_at(current)
-    source, prior, anchor_id, first, budget_day = slot(env, datetime.now(timezone.utc), phase, created)
+    source, prior, anchor_id, first, budget_day = slot(env, datetime.now(timezone.utc), created)
     prior, spent = standing_generation(source, prior, anchor_id, first, current, github, phase)
     cutoff = fetch_cutoff(created)
     require(cutoff.year + (cutoff.month >= 10) == budget_day.year + (budget_day.month >= 10),
             "Fetch cutoff outside current SWE water year")
     covered = predecessor(source, prior, head, budget_day, spent, requested=cutoff)
-    if spent or covered:
-        require(phase == "start", "SWE source day already spent")
-        check_enabled(github)
-        with open(env["GITHUB_OUTPUT"], "a") as out:
-            print("already_spent=true", file=out)
-        return
+    if covered:
+        decision = "already_delivered"
+    elif spent:
+        decision = "budget_day_spent"
+    elif current["event"] == "schedule" and env["SWE_CRON"] == EARLY_CRON and cutoff < budget_day:
+        # A punctual backup must leave the afternoon query its daily allowance.
+        decision = "early_deferred"
+    else:
+        decision = "acquire"
+
+    if decision == "acquire":
+        require_headroom(budget_day, phase, datetime.now(timezone.utc))
+    else:
+        require(phase == "start", f"SWE {phase} refused: {decision}")
     if phase == "acquire":
         nonconflict(run_id, github, source)
         # Refuse a known blocked combined acquisition before its first NRCS GET.
         # The controller still authenticates and atomically claims the actual CDEC transfer.
         _, state = GitRecord(lambda method, path: github(path)).read()
         can_claim(state, int(datetime.now(timezone.utc).timestamp()))
-        with open(env["GITHUB_ENV"], "a") as out:
-            print(f"SNOW_PILLOW_FETCH_END_DATE={cutoff}", file=out)
-    if phase == "publish":
+    elif phase == "publish":
         candidate = Path(env["RUNNER_TEMP"]) / "snow-pillow-candidate" / "candidate"
         for path in (PRODUCT[1], PRODUCT[3]):
             summary = json.loads((candidate / path).read_text())
             require(summary["fetch_end_date"] == cutoff.isoformat(),
                     "SWE candidate fetch cutoff differs from admitted slot")
+    check_enabled(github)
+    if decision == "acquire":
+        require_headroom(budget_day, phase, datetime.now(timezone.utc))
+    if phase == "start":
+        with open(env["GITHUB_OUTPUT"], "a") as out:
+            print(f"decision={decision}", file=out)
+        print(f"SWE {decision}: Pacific budget day {budget_day}, query cutoff {cutoff}")
+    elif phase == "acquire":
+        with open(env["GITHUB_ENV"], "a") as out:
+            print(f"SNOW_PILLOW_FETCH_END_DATE={cutoff}", file=out)
+    elif phase == "publish":
         with open(env["GITHUB_ENV"], "a") as out:
             print(f"SWE_PREDECESSOR_GENERATION={prior}", file=out)
-    check_enabled(github)
-    slot(env, datetime.now(timezone.utc), phase, created)
 
 
 if __name__ == "__main__":

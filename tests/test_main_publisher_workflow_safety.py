@@ -648,7 +648,7 @@ class MainPublisherWorkflowSafetyTests(unittest.TestCase):
 
     def test_snow_pillow_daily_schedule_and_provider_boundary(self) -> None:
         snow_pillow = SNOW_PILLOW.read_text(encoding="utf-8")
-        self.assertEqual(re.findall(r'cron: "([^"]+)"', snow_pillow), ["20 22 * * *", "47 23 * * *"])
+        self.assertEqual(re.findall(r'cron: "([^"]+)"', snow_pillow), ["20 22 * * *", "47 19 * * *"])
         prepare, publish = snow_pillow.split("  publish-to-main:", 1)
         self.assertIn("group: nrcs-provider-preparation", prepare)
         self.assertIn("group: brim-live-main-publish", publish)

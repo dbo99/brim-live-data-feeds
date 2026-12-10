@@ -54,7 +54,7 @@ supports `workflow_dispatch` unless noted otherwise.
 | USGS groundwater | Not declared | USGS Water Data API | Daily at 13:41 | GeoJSON and summary | No |
 | SNOTEL SMS | `snotel-sms-current-wy` | USDA NRCS | 13:37 and 18:11 UTC, plus manual refresh under the same standing allowance | `docs/data/snotel-sms/index.json` | Two-file index |
 | SCAN soil moisture | Not declared | USDA NRCS AWDB | 14:30 and 19:43 UTC, plus manual refresh under the same standing allowance | GeoJSON plus current-WY and historical context | No |
-| Snow-pillow SWE | Not declared | USDA NRCS AWDB and CDEC | 22:20 and 23:47 UTC, plus manual refresh under the same standing allowance | GeoJSON plus current-WY and historical context | No |
+| Snow-pillow SWE | Not declared | USDA NRCS AWDB and CDEC | 22:20 UTC primary and 19:47 UTC backup, plus manual refresh under the same standing allowance | GeoJSON plus current-WY and historical context | No |
 | Winter Storm Levels | `winter_storm_levels` | NOAA/NWS/NCEP NBM | Guarded primary 02:08/08:08/14:08/20:08 and fallback 02:54/08:54/14:54/20:54; manual dry run or explicit `main` publication | `docs/data/winter-storm-levels/winter_storm_levels_manifest.json` | Yes |
 
 The absence of a declared product ID or manifest is a current contract gap,
@@ -507,9 +507,12 @@ ownership.
 - **Standing operation:** A release may bind `SWE_PROVIDER_CLEARANCE` to
   `standing/first-Pacific-date/reviewed-source-SHA/last-good-product-SHA/after-settled-run-ID`.
   The last field is the literal `after-` followed by the terminal GitHub run ID.
-  The Run workflow button on main and the 22:20 and 23:47 UTC schedules then
-  share one acquisition per Pacific budget day. A completed or spent day exits
-  before acquisition. An unresolved attempt blocks both entry points.
+  The Run workflow button on main, the 22:20 UTC primary and the 19:47 UTC
+  backup share one acquisition per Pacific budget day. The start gate checks
+  authenticated spending history and the four-file predecessor before deciding
+  whether work remains. It reports an already delivered query cutoff separately
+  from a charged day whose requested cutoff is still missing. Unreconciled
+  spending blocks all three entry points.
 - **Source release:** Run `python3 -B scripts/snow_pillow_daily_gate.py review-checkpoint`
   with read access to the repository and the incumbent main history available locally.
   Before replacing authority, reconcile under the incumbent source, verify the
@@ -534,11 +537,16 @@ ownership.
   generation-receipt overrides. Exact failed-transfer receipts and provider
   dispositions remain necessary for unsettled spending after the checkpoint.
 - **Timing:** For standing operation the actual event creation fixes the
-  Pacific budget day. Before the nominal 22:20 UTC opportunity the query ends
-  on the preceding Pacific date. Later arrivals use the budget date, subject
-  to native completed-day eligibility. The start, acquisition and publication
-  gates require more than 80, 50 and 20 minutes, respectively, before Pacific
-  midnight. Check actual main, the four predecessor blobs, current-water-year
+  Pacific budget day and query cutoff. A backup created before 22:20 UTC on
+  that budget day defers any outstanding work without spending, even if queued
+  until afternoon. A backup created at or after 22:20 UTC can serve that day.
+  Manual and primary events created before 22:20 UTC keep the preceding Pacific
+  date as their cutoff. At or after that threshold all entries use the budget
+  date, subject to native completed-day eligibility. Outstanding acquisition
+  requires strictly more than 80 minutes at start, 50 before acquisition and
+  20 before publication, measured to midnight ending the original budget day.
+  An uncovered, unspent opportunity with insufficient time fails. Authenticated
+  delivery, a reconciled charge or an early deferral skips setup and publication. Check actual main, the four predecessor blobs, current-water-year
   continuity and an explicitly false `SCAN_PROVIDER_HOLD` before spending.
 - **Coordination and revocation:** Serialize SWE preparation. Before acquisition,
   inspect actual SWE, SCAN, SNOTEL SMS and CDEC reservoir preparation jobs.

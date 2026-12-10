@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "20 22 * * *"
-    - cron: "47 23 * * *"
+    - cron: "47 19 * * *"
 
 permissions: {}
 
@@ -24,7 +24,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     outputs:
-      already_spent: ${{ steps.gate.outputs.already_spent }}
+      decision: ${{ steps.gate.outputs.decision }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -45,16 +45,16 @@ jobs:
         run: python3 -B scripts/snow_pillow_daily_gate.py start
 
       - name: Prefer Canonical Ubuntu APT mirror with Azure fallback
-        if: ${{ steps.gate.outputs.already_spent != 'true' }}
+        if: ${{ steps.gate.outputs.decision == 'acquire' }}
         shell: bash
         run: sudo bash scripts/configure_apt_mirror_order.sh
 
       - name: Set up R
-        if: ${{ steps.gate.outputs.already_spent != 'true' }}
+        if: ${{ steps.gate.outputs.decision == 'acquire' }}
         uses: ./.github/actions/setup-r-hardened
 
       - name: Install Linux system libraries
-        if: ${{ steps.gate.outputs.already_spent != 'true' }}
+        if: ${{ steps.gate.outputs.decision == 'acquire' }}
         shell: bash
         run: |
           sudo apt-get update
@@ -65,7 +65,7 @@ jobs:
           python3 -B scripts/cdec_linux_child.py check-proof-isolation
 
       - name: Install R package dependencies
-        if: ${{ steps.gate.outputs.already_spent != 'true' }}
+        if: ${{ steps.gate.outputs.decision == 'acquire' }}
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           cache-version: snow-pillow-latest-v4
@@ -82,7 +82,7 @@ jobs:
             any::sharpshootR
 
       - name: Prepare isolated Snow Pillow build root
-        if: ${{ steps.gate.outputs.already_spent != 'true' }}
+        if: ${{ steps.gate.outputs.decision == 'acquire' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -121,13 +121,13 @@ jobs:
             "${build_root}/docs/data/snow_pillow_current_wy_trace_summary.json"
 
       - name: Check finite slot and shared provider activity
-        if: ${{ steps.gate.outputs.already_spent != 'true' }}
+        if: ${{ steps.gate.outputs.decision == 'acquire' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/snow_pillow_daily_gate.py acquire
 
       - name: Bind the isolated CDEC supervisor
-        if: ${{ steps.gate.outputs.already_spent != 'true' }}
+        if: ${{ steps.gate.outputs.decision == 'acquire' }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: actions/upload-artifact
@@ -136,7 +136,7 @@ jobs:
           persist-credentials: false
 
       - name: Build isolated Snow Pillow candidate
-        if: ${{ steps.gate.outputs.already_spent != 'true' }}
+        if: ${{ steps.gate.outputs.decision == 'acquire' }}
         timeout-minutes: 25
         id: cdec_build
         uses: ./.github/actions/cdec-controlled-build
@@ -151,11 +151,11 @@ jobs:
           CDEC_WORKFLOW: swe
 
       - name: CDEC terminal ${{ steps.cdec_build.outputs.marker }}
-        if: always() && steps.gate.outputs.already_spent != 'true' && steps.cdec_build.outputs.marker != ''
+        if: always() && steps.gate.outputs.decision == 'acquire' && steps.cdec_build.outputs.marker != ''
         run: 'true'
 
       - name: Validate and describe Snow Pillow candidate artifact
-        if: ${{ steps.gate.outputs.already_spent != 'true' }}
+        if: ${{ steps.gate.outputs.decision == 'acquire' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -199,7 +199,7 @@ jobs:
             --allowlist docs/data/snow_pillow_current_wy_trace_summary.json
 
       - name: Upload validated Snow Pillow publication candidate
-        if: ${{ steps.gate.outputs.already_spent != 'true' }}
+        if: ${{ steps.gate.outputs.decision == 'acquire' }}
         uses: actions/upload-artifact@v7
         with:
           name: snow-pillow-candidate-${{ github.run_id }}-${{ github.run_attempt }}
@@ -208,7 +208,7 @@ jobs:
           retention-days: 2
 
   publish-to-main:
-    if: ${{ github.ref == 'refs/heads/main' && needs.prepare-candidate.outputs.already_spent != 'true' }}
+    if: ${{ github.ref == 'refs/heads/main' && needs.prepare-candidate.outputs.decision == 'acquire' }}
     needs: prepare-candidate
     runs-on: ubuntu-latest
     timeout-minutes: 20

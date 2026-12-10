@@ -731,16 +731,76 @@ class StandingTests(unittest.TestCase):
         rows = self.states.get(path, [])
         return dict(total_count=len(rows), workflow_runs=rows)
 
-    def admit(self, **override):
+    def standing_env(self):
         row = self.current
-        env=dict(GITHUB_ACTIONS="true", GITHUB_REPOSITORY=g.REPOSITORY, GITHUB_REF="refs/heads/main", GITHUB_REF_TYPE="branch",
+        return dict(GITHUB_ACTIONS="true", GITHUB_REPOSITORY=g.REPOSITORY, GITHUB_REF="refs/heads/main", GITHUB_REF_TYPE="branch",
                  GITHUB_WORKFLOW_REF=g.REPOSITORY+"/"+g.WORKFLOW+"@refs/heads/main", GITHUB_RUN_ATTEMPT="1",
                  GITHUB_EVENT_NAME="schedule", GITHUB_RUN_NUMBER=str(row["run_number"]), GITHUB_RUN_ID=str(row["id"]),
                  GITHUB_SHA=row["head_sha"], SCAN_PROVIDER_HOLD="false", SCAN_ACQUIRE_ONLY="false",
                  SCAN_DAILY_PILOT_JSON=self.raw, SCAN_SCHEDULE=g.TRIGGERS[1], SCAN_NRCS_CLEARANCE="schedule/standing/"+self.digest)
-        env.update(override)
-        return g.admit(self.policy, env, g.stamp(row["created_at"])+dt.timedelta(minutes=15),
-                       self.policy["code_sha256"], row, self.history, root=self.root)
+
+    def admit(self, now=None, **override):
+        env = dict(self.standing_env(), **override)
+        now = now or g.stamp(self.current["created_at"]) + dt.timedelta(minutes=15)
+        return g.admit(self.policy, env, now, self.policy["code_sha256"], self.current, self.history, root=self.root)
+
+    def test_verified_duplicate_keeps_event_day_outside_acquisition_window(self):
+        # The manual anchor already delivered the event's cutoff. The next
+        # policy's first acquisition day can legitimately be tomorrow.
+        self.current["created_at"] = "2026-12-03T04:18:39Z"
+        with patch.object(g, "shared_provider_available") as peers:
+            for clock in ("04:22:18", "05:15:00", "08:01:00"):
+                with self.subTest(clock=clock):
+                    r = self.admit(now=g.stamp("2026-12-03T"+clock+"Z"))
+                    self.assertEqual((r["status"], r["source_cutoff_date"], r["predecessor_commit"]),
+                                     ("ALREADY_DELIVERED", "2026-12-01", self.base))
+            for env in ({"SCAN_PROVIDER_HOLD":"true"}, {"SCAN_NRCS_CLEARANCE":""}):
+                with self.assertRaises(g.Refused):
+                    self.admit(**env)
+            with self.assertRaisesRegex(g.Refused, "DAILY_WINDOW_CLOSED"):
+                self.admit(now=g.stamp("2026-12-03T04:18:38Z"))
+            with patch.dict(self.policy, first_day="invalid"), self.assertRaisesRegex(g.Refused, "INVALID_DATE"):
+                self.admit()
+            peers.assert_not_called()
+
+    def test_undelivered_cutoff_requires_open_event_day(self):
+        self.current["created_at"] = "2026-12-05T18:00:00Z"
+        for first, clock in (("2026-12-06", "2026-12-05T18:10:00Z"),
+                             ("2026-12-05", "2026-12-06T05:15:00Z"),
+                             ("2026-12-05", "2026-12-06T08:00:00Z")):
+            with self.subTest(first=first, clock=clock), patch.dict(self.policy, first_day=first), \
+                    patch.object(g, "shared_provider_available") as peers:
+                with self.assertRaisesRegex(g.Refused, "DAILY_WINDOW_CLOSED"):
+                    self.admit(now=g.stamp(clock))
+                peers.assert_not_called()
+
+    def test_duplicate_output_is_initial_only(self):
+        self.current["created_at"] = "2026-12-03T04:18:39Z"
+        env = dict(self.standing_env(), RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(self.root/"output"))
+        class Clock(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return g.stamp("2026-12-03T04:22:18Z")
+        def api(path):
+            if path == "actions/runs/"+str(self.current["id"]):
+                return self.current
+            if path == g.RECENT:
+                return {"total_count":len(self.history), "workflow_runs":self.history}
+            return self.api(path)
+        with patch.dict(os.environ, env), patch.object(g.dt, "datetime", Clock), \
+                patch.object(pathlib.Path, "cwd", return_value=self.root), patch.object(g, "github", side_effect=api), \
+                patch.object(g, "code_pins", return_value=self.policy["code_sha256"]):
+            # main reads the event HEAD from its process working directory.
+            from contextlib import chdir
+            with chdir(self.root), patch.object(sys, "argv", ["guard", "initial"]):
+                g.main()
+            with chdir(self.root), patch.object(sys, "argv", ["guard", "pre-acquisition"]), \
+                    self.assertRaisesRegex(SystemExit, "PREDECESSOR_CHANGED_DURING_PREPARATION"):
+                g.main()
+        self.assertEqual((self.root/"output").read_text(), "no_work=true\n")
+        control = self.root/"scan-control"
+        self.assertEqual(json.loads((control/"approval-initial.json").read_text())["source_cutoff_date"], "2026-12-01")
+        self.assertEqual({p.name for p in control.iterdir()}, {"approval-initial.json", "approval-pre-acquisition.json"})
 
     def test_standing_uses_current_qualified_runtime(self):
         versions = {"soilDB": "2.9.2", "httr": "1.4.9", "curl": "8.1.0"}
@@ -858,7 +918,17 @@ class StandingTests(unittest.TestCase):
             with patch.dict(run,event=earlier), patch.dict(self.current,event=later):
                 mode=dict(GITHUB_EVENT_NAME=later, SCAN_SCHEDULE=g.TRIGGERS[0] if later=="schedule" else "")
                 self.assertEqual(self.admit(**mode)["status"],"ALREADY_DELIVERED")
-        self.current["created_at"]="2026-12-06T18:00:00Z"
+        # Same eligible day, exactly at the acquisition deadline.
+        self.assertEqual(self.admit(now=g.stamp("2026-12-06T05:15:00Z"))["status"], "ALREADY_DELIVERED")
+        duplicate = self.current
+        duplicate.update(status="completed", conclusion="success")
+        jobs = self.make_jobs(duplicate)
+        for step in jobs[0]["steps"][3:14]:
+            step["conclusion"] = "skipped"
+        jobs[2].update(steps=[], conclusion="skipped")
+        self.jobs[duplicate["id"]] = jobs
+        self.current = self.run_row(4, "2026-12-06", "schedule", commit, active=True)
+        self.history = [run, duplicate, self.current]
         self.assertEqual(self.admit()["predecessor_commit"],commit)
         (self.root/self.paths[0]).write_text("altered")
         self.commit(f"{g.SUBJECT} (run {run['id']}/1) {self.digest} {commit} {bundle}")
@@ -899,6 +969,9 @@ class StandingTests(unittest.TestCase):
                           workflow_run=dict(id=failed["id"],head_sha=self.base,repository_id=g.REPOSITORY_ID,
                                             head_repository_id=g.REPOSITORY_ID))
         self.assertEqual(self.admit()["status"],"ADMITTED")
+        for change in ({"expired": True}, {"name": "other-control"}, {"digest": "unknown"}):
+            with self.subTest(change=change), patch.dict(self.control, change), self.assertRaisesRegex(g.Refused, "MISSING_PRESPEND_CONTROL"):
+                self.admit()
         for index in (8,9,13):
             step=jobs[0]["steps"][index]
             step["conclusion"]="failure"
