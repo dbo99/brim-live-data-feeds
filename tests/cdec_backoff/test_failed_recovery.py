@@ -169,6 +169,32 @@ class FailureRecovery(unittest.TestCase):
 
 
 class InterruptedControl(unittest.TestCase):
+    def test_nested_recovery_failure_retains_stage_without_private_detail(self):
+        from cdec_control_entry import public_reason
+        from subprocess import TimeoutExpired
+
+        def read():
+            raise TimeoutExpired("private command", 20, stderr=b"private response")
+
+        with self.assertRaises(TimeoutExpired) as failure:
+            jobs.recovery_step("original-decision", jobs.recovery_step, "original-log-download", read)
+        self.assertEqual(public_reason(failure.exception),
+                         "stage=original-log-download category=subprocess-timeout")
+
+    def test_diagnostics_disclose_only_known_stages_and_numeric_status(self):
+        from cdec_control_entry import public_reason
+
+        for stage, status, expected in (
+            ("receipt-download", 403, "stage=receipt-download category=predicate cli_http=403"),
+            ("receipt-download", "403 private", "stage=receipt-download category=predicate"),
+            ("private-stage", 403, "Unclassified controller failure"),
+        ):
+            with self.subTest(stage=stage, status=status):
+                error = Hold("private message")
+                error._cdec_recovery_stage = stage
+                error._cdec_cli_status = status
+                self.assertEqual(public_reason(error), expected)
+
     def test_write_response_lost_and_transient_readback(self):
         from cdec_record import GitRecord
         from cdec_backoff import Hold
