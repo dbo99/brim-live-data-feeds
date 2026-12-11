@@ -4,6 +4,15 @@
 from __future__ import annotations
 
 import unittest
+import ast
+import json
+import datetime as dt
+import os
+import textwrap
+import urllib.error
+import urllib.parse
+import urllib.request
+from unittest.mock import patch
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -13,6 +22,7 @@ from scripts.wind_watchdog_policy import (
     STALE_SUPPRESSED_ACTIVE_RUN,
     STALE_SUPPRESSED_IMMINENT_SCHEDULE,
     STALE_SUPPRESSED_RECENT_RUN,
+    checked_runs,
     decide_repair_action,
     schedule_bounds,
 )
@@ -60,7 +70,6 @@ class WindWatchdogPolicyTests(unittest.TestCase):
         ref: str = "main",
         schedules: list[str] | None = None,
         before: float = 10,
-        after: float = 45,
         cooldown: float = 15,
     ):
         return decide_repair_action(
@@ -71,7 +80,6 @@ class WindWatchdogPolicyTests(unittest.TestCase):
             cooldown_minutes=cooldown,
             schedules=schedules if schedules is not None else ["47 * * * *"],
             schedule_before_minutes=before,
-            schedule_after_minutes=after,
         )
 
     def test_stale_without_relevant_run_dispatches(self) -> None:
@@ -131,14 +139,13 @@ class WindWatchdogPolicyTests(unittest.TestCase):
                 decision = self.decide(runs=[run])
                 self.assertEqual(decision.code, STALE_DISPATCHED)
 
-    def test_imminent_and_recently_due_schedule_suppress(self) -> None:
+    def test_only_future_slot_receives_nominal_grace(self) -> None:
         imminent = self.decide(now="2026-08-20T12:40:00Z")
         self.assertEqual(imminent.code, STALE_SUPPRESSED_IMMINENT_SCHEDULE)
         self.assertIn("is in 7.0 min", imminent.detail)
 
         late = self.decide(now="2026-08-20T12:52:00Z")
-        self.assertEqual(late.code, STALE_SUPPRESSED_IMMINENT_SCHEDULE)
-        self.assertIn("was due 5.0 min ago", late.detail)
+        self.assertEqual(late.code, STALE_DISPATCHED)
 
     def test_schedule_grace_expiry_allows_dispatch(self) -> None:
         decision = self.decide(now="2026-08-20T12:33:00Z")
@@ -213,25 +220,23 @@ class WindWatchdogPolicyTests(unittest.TestCase):
                 "2026-08-20T13:05:00Z",
                 ["17,42 * * * *"],
                 15,
-                5,
             ),
-            ("GFS", "2026-08-21T01:43:00Z", ["47 * * * *"], 10, 45),
-            ("HRRR", "2026-08-20T10:36:00Z", ["33 * * * *"], 10, 45),
+            ("GFS", "2026-08-21T01:43:00Z", ["47 * * * *"], 10),
+            ("HRRR", "2026-08-20T10:29:00Z", ["33 * * * *"], 10),
             (
                 "NBM",
-                "2026-08-20T19:37:28Z",
+                "2026-08-20T19:19:28Z",
                 ["23 1,7,13,19 * * *"],
                 15,
-                45,
             ),
         )
-        for name, now, schedules, before, after in cases:
+        for name, now, schedules, before in cases:
             with self.subTest(product=name):
                 decision = self.decide(
                     now=now,
                     schedules=schedules,
                     before=before,
-                    after=after,
+
                 )
                 self.assertEqual(
                     decision.code, STALE_SUPPRESSED_IMMINENT_SCHEDULE
@@ -241,57 +246,41 @@ class WindWatchdogPolicyTests(unittest.TestCase):
         # Watchdog nominal checks are :05/:20/:35/:50 UTC. Each product must
         # have at least one check outside schedule grace if no run appears.
         cases = (
-            ("ASOS", "2026-08-20T12:50:00Z", ["17,42 * * * *"], 15, 5),
-            ("GFS", "2026-08-20T12:35:00Z", ["47 * * * *"], 10, 45),
-            ("HRRR", "2026-08-20T12:20:00Z", ["33 * * * *"], 10, 45),
+            ("ASOS", "2026-08-20T12:50:00Z", ["17,42 * * * *"], 15),
+            ("GFS", "2026-08-20T12:35:00Z", ["47 * * * *"], 10),
+            ("HRRR", "2026-08-20T12:20:00Z", ["33 * * * *"], 10),
             (
                 "NBM",
                 "2026-08-20T15:20:00Z",
                 ["23 1,7,13,19 * * *"],
                 15,
-                45,
             ),
         )
-        for name, now, schedules, before, after in cases:
+        for name, now, schedules, before in cases:
             with self.subTest(product=name):
                 decision = self.decide(
                     now=now,
                     schedules=schedules,
                     before=before,
-                    after=after,
+
                 )
                 self.assertEqual(decision.code, STALE_DISPATCHED)
 
-    def test_observed_nbm_duplicate_is_suppressed_by_new_policy(self) -> None:
-        old_success = workflow_run(
-            run_id=32377945494,
-            created_at="2026-08-20T14:04:27Z",
-            updated_at="2026-08-20T14:10:44Z",
-        )
-        # Run 32409659425 checked at 19:37:28Z. The captured previous NBM run
-        # was completed and had started more than the old 35-minute cooldown
-        # ago. NBM had no schedule slots in the old policy, so it dispatched
-        # run 32409679587.
-        observed_now = at("2026-08-20T19:37:28Z")
-        legacy_start_age = (
-            observed_now - at(str(old_success["run_started_at"]))
-        ).total_seconds() / 60
-        old_policy_would_dispatch = (
-            old_success["status"] not in {"queued", "in_progress"}
-            and legacy_start_age >= 35
-        )
-        self.assertTrue(old_policy_would_dispatch)
+    def test_missed_slots_and_failed_repair_cooldown(self):
+        for cron in ("47 * * * *", "33 * * * *"):
+            now = "2026-12-11T17:54:34Z"
+            self.assertTrue(self.decide(now=now, schedules=[cron]).should_dispatch)
+            repair = workflow_run(run_id=500, event="workflow_dispatch", conclusion="failure",
+                                  updated_at="2026-12-11T17:52:00Z")
+            self.assertEqual(self.decide(now=now, runs=[repair], schedules=[cron]).code,
+                             STALE_SUPPRESSED_RECENT_RUN)
 
-        decision = self.decide(
-            now=observed_now.isoformat(),
-            runs=[old_success],
-            schedules=["23 1,7,13,19 * * *"],
-            before=15,
-            after=45,
-        )
-        self.assertEqual(decision.code, STALE_SUPPRESSED_IMMINENT_SCHEDULE)
-        self.assertIn("2026-08-20T19:23:00Z", decision.detail)
-        self.assertIn("14.5 min ago", decision.detail)
+    def test_unavailable_or_truncated_state_refuses(self):
+        for page in ({}, {"total_count": 1, "workflow_runs": []},
+                     {"total_count": 2, "workflow_runs": [workflow_run(run_id=1)]},
+                     {"total_count": 1, "workflow_runs": [{"id": 1}]}):
+            with self.subTest(page=page), self.assertRaises((KeyError, ValueError)):
+                checked_runs(page, 1, complete=True)
 
     def test_legitimate_pre_change_nbm_rescue_still_dispatches(self) -> None:
         # Historical run 32305289422 repaired the 12Z cycle after the nearby
@@ -308,12 +297,50 @@ class WindWatchdogPolicyTests(unittest.TestCase):
             runs=[cancelled],
             schedules=["23 1,7,13,19 * * *"],
             before=15,
-            after=45,
         )
         self.assertEqual(decision.code, STALE_DISPATCHED)
 
 
 class WindWatchdogWorkflowIntegrationTests(unittest.TestCase):
+    def workflow_functions(self):
+        # Exercise the embedded production GET/POST wrappers without running
+        # any feed decision or contacting the network.
+        script = WATCHDOG.read_text().split("          python - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
+        tree = ast.parse(textwrap.dedent(script))
+        tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
+        env = dict(urllib=urllib, dt=dt, os=os, UTC=UTC, API_ROOT="https://example.invalid",
+                   TOKEN="fixture", REF="main", REPOSITORY="fixture/repo", json=json,
+                   NOW=at("2026-12-11T17:54:34Z"), checked_runs=checked_runs,
+                   ACTIVE_STATUSES=("in_progress","queued","waiting","requested","pending"))
+        exec(compile(tree, "watchdog", "exec"), env)
+        return env
+
+    def test_ambiguous_post_never_retried_and_recent_failure_defers(self):
+        env = self.workflow_functions()
+        with patch.object(urllib.request, "urlopen", side_effect=TimeoutError) as call:
+            with self.assertRaises(RuntimeError):
+                env["dispatch"]("target.yml")
+            self.assertEqual(call.call_count, 1)
+        old = workflow_run(run_id=9, conclusion="failure", updated_at="2026-12-11T17:53:00Z")
+        env["api_request"] = lambda *args: {"workflow_runs": [old], "total_count": 1}
+        with patch.dict(os.environ, GITHUB_RUN_ID="10"):
+            self.assertEqual(env["recent_uncertain_check"](), 9)
+
+    def test_old_pending_outside_recent_page_and_conflicting_branch(self):
+        env = self.workflow_functions()
+        pending = workflow_run(run_id=1059, status="queued", conclusion=None)
+        def pages(method, path):
+            rows = [pending] if "status=queued&" in path else []
+            return {"workflow_runs": rows, "total_count": len(rows)}
+        env["api_request"] = pages
+        self.assertIn(pending, env["workflow_runs"]("target.yml"))
+        pending["head_branch"] = "other"
+        with self.assertRaisesRegex(RuntimeError, "conflicting"):
+            env["workflow_runs"]("target.yml")
+        env["api_request"] = lambda *args: {}
+        with self.assertRaises(KeyError):
+            env["workflow_runs"]("target.yml")
+
     def test_all_watched_products_use_the_shared_policy_and_current_crons(self) -> None:
         text = WATCHDOG.read_text(encoding="utf-8")
         self.assertIn("from scripts.wind_watchdog_policy import (", text)
