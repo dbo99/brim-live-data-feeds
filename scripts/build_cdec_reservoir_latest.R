@@ -335,7 +335,7 @@ source("scripts/cdec_control.R", local = TRUE)
 reservoir_cdec <- cdec_control()
 
 pt_fetch_text <- function(url, label = url, timeout_sec = 30, retries = 3,
-                          route = NULL, transfer = curl::curl_fetch_memory) {
+                          route = NULL, transfer = curl::curl_fetch_memory, deadline = Inf) {
   message("Fetching ", label, ": ", url)
 
   user_agent <- paste(
@@ -348,21 +348,26 @@ pt_fetch_text <- function(url, label = url, timeout_sec = 30, retries = 3,
   last_error <- NULL
 
   for (attempt in seq_len(retries)) {
+    remaining <- deadline - proc.time()[["elapsed"]]
+    # Do not round subsecond headroom to curl's zero (unlimited) timeout.
+    if (remaining < 1) break
+    attempt_timeout <- min(timeout_sec, floor(remaining))
     message("  attempt ", attempt, " of ", retries)
 
     txt <- tryCatch({
       h <- curl::new_handle(
         useragent = user_agent,
         followlocation = FALSE,
-        timeout = timeout_sec,
-        connecttimeout = timeout_sec,
+        timeout = attempt_timeout,
+        connecttimeout = attempt_timeout,
+        failonerror = is.finite(deadline),
         httpheader = c(
           "Accept" = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
           "Cache-Control" = "no-cache",
           "Pragma" = "no-cache"
         )
       )
-      raw <- cdec_reservoir_transfer(url, h, timeout_sec, reservoir_cdec, transfer, route)
+      raw <- cdec_reservoir_transfer(url, h, attempt_timeout, reservoir_cdec, transfer, route)
       pt_force_utf8(rawToChar(raw))
     }, error = function(e) {
       last_error <<- conditionMessage(e)
@@ -374,7 +379,9 @@ pt_fetch_text <- function(url, label = url, timeout_sec = 30, retries = 3,
       return(txt)
     }
 
-    Sys.sleep(1 + attempt)
+    if (!is.finite(deadline) || attempt < retries) {
+      Sys.sleep(min(1 + attempt, max(0, deadline - proc.time()[["elapsed"]])))
+    }
   }
 
   if (!is.null(route)) reservoir_cdec$finish()
@@ -621,88 +628,49 @@ pt_parse_cnrfc_observed_storage <- function(html, cdec_id, cnrfc_id, source_url)
   )
 }
 
-pt_fetch_one_cnrfc_fallback_storage <- function(cdec_id, cnrfc_id, url) {
-  if (is.na(cnrfc_id) || !nzchar(cnrfc_id) || is.na(url) || !nzchar(url)) {
-    return(pt_empty_cnrfc_fallback_storage())
-  }
-
+pt_fetch_one_cnrfc_fallback_storage <- function(cdec_id, cnrfc_id, url, deadline) {
   tryCatch({
     html <- pt_fetch_text(
-      url,
-      label = paste0("CNRFC observed/current fallback ", cdec_id, "/", cnrfc_id),
-      timeout_sec = 30,
-      retries = 2
+      url, label = paste0("CNRFC observed/current fallback ", cdec_id, "/", cnrfc_id),
+      timeout_sec = 30, retries = 2, deadline = deadline
     )
-    pt_parse_cnrfc_observed_storage(
-      html = html,
-      cdec_id = cdec_id,
-      cnrfc_id = cnrfc_id,
-      source_url = url
-    )
+    row <- pt_parse_cnrfc_observed_storage(html, cdec_id, cnrfc_id, url)
+    if (nrow(row)) return(row)
+    tibble::tibble(cdec_id = cdec_id, cnrfc_fallback_status = "No parseable storage observation")
   }, error = function(e) {
-    warning("Could not fetch/parse CNRFC fallback storage for ", cdec_id, "/", cnrfc_id, ": ", conditionMessage(e))
-    pt_empty_cnrfc_fallback_storage()
+    reservoir_cdec$check()
+    warning("CNRFC fallback failed for ", cdec_id, "/", cnrfc_id, ": ", conditionMessage(e))
+    tibble::tibble(cdec_id = cdec_id, cnrfc_fallback_status = "Fallback retrieval or parsing failed")
   })
 }
 
-pt_fetch_cnrfc_fallback_storage_tbl <- function(candidates, max_requests = 75L, pause_sec = 0.25) {
-  if (!isTRUE(cnrfc_fallback_storage_enabled)) {
-    message("CNRFC fallback storage fetch disabled by CNRFC_FALLBACK_STORAGE_ENABLED=false.")
-    return(pt_empty_cnrfc_fallback_storage())
-  }
-
-  if (nrow(candidates) == 0) {
-    message("CNRFC fallback storage candidates: 0")
-    return(pt_empty_cnrfc_fallback_storage())
-  }
-
+pt_fetch_cnrfc_fallback_storage_tbl <- function(candidates, max_requests = 75L, pause_sec = 0.25,
+                                                deadline = proc.time()[["elapsed"]] + 180) {
   candidates <- candidates |>
     dplyr::filter(!is.na(.data$cnrfc_obs_url), .data$cnrfc_obs_url != "") |>
     dplyr::distinct(.data$cdec_id, .data$cnrfc_obs_id_effective, .data$cnrfc_obs_url, .keep_all = TRUE)
-
-  if (nrow(candidates) == 0) {
-    message("CNRFC fallback storage candidates with observed/current URL: 0")
-    return(pt_empty_cnrfc_fallback_storage())
-  }
-
-  if (max_requests == 0) {
-    message("CNRFC fallback storage max requests is 0; skipping fallback fetch.")
-    return(pt_empty_cnrfc_fallback_storage())
-  }
-
-  if (nrow(candidates) > max_requests) {
-    warning(
-      "CNRFC fallback storage candidates (", nrow(candidates),
-      ") exceed max requests (", max_requests, "). Fetching the first ", max_requests,
-      " only. Increase CNRFC_FALLBACK_MAX_REQUESTS if this is intentional."
-    )
-    candidates <- candidates |> dplyr::slice_head(n = max_requests)
-  }
-
-  message("CNRFC fallback storage candidates to fetch: ", nrow(candidates))
-
+  # Force the default deadline once, before the first request.
+  force(deadline)
+  message("CNRFC fallback storage candidates: ", nrow(candidates),
+          "; maximum station lookups: ", max_requests)
   out <- vector("list", nrow(candidates))
-
   for (i in seq_len(nrow(candidates))) {
+    if (!isTRUE(cnrfc_fallback_storage_enabled) || i > max_requests ||
+        deadline - proc.time()[["elapsed"]] < 1) {
+      out[[i]] <- tibble::tibble(cdec_id = candidates$cdec_id[i:nrow(candidates)],
+                                 cnrfc_fallback_status = "Not queried")
+      break
+    }
     out[[i]] <- pt_fetch_one_cnrfc_fallback_storage(
-      cdec_id = candidates$cdec_id[[i]],
-      cnrfc_id = candidates$cnrfc_obs_id_effective[[i]],
-      url = candidates$cnrfc_obs_url[[i]]
+      candidates$cdec_id[[i]], candidates$cnrfc_obs_id_effective[[i]],
+      candidates$cnrfc_obs_url[[i]], deadline
     )
-
-    if (i < nrow(candidates) && pause_sec > 0) {
-      Sys.sleep(pause_sec)
+    if (i < min(nrow(candidates), max_requests) && pause_sec > 0) {
+      Sys.sleep(min(pause_sec, max(0, deadline - proc.time()[["elapsed"]])))
     }
   }
-
-  out <- dplyr::bind_rows(out)
-
-  if (nrow(out) == 0) {
-    return(pt_empty_cnrfc_fallback_storage())
-  }
-
-  out |>
-    dplyr::filter(!is.na(.data$cdec_id), !is.na(.data$cnrfc_fallback_storage_af)) |>
+  dplyr::bind_rows(pt_empty_cnrfc_fallback_storage(), out) |>
+    dplyr::arrange(is.na(.data$cnrfc_fallback_storage_af)) |>
     dplyr::distinct(.data$cdec_id, .keep_all = TRUE)
 }
 
@@ -1369,7 +1337,7 @@ cnrfc_fallback_storage_tbl <- pt_fetch_cnrfc_fallback_storage_tbl(
   pause_sec = cnrfc_fallback_request_pause_sec
 )
 
-message("CNRFC fallback storage rows parsed: ", nrow(cnrfc_fallback_storage_tbl))
+message("CNRFC fallback storage rows parsed: ", sum(!is.na(cnrfc_fallback_storage_tbl$cnrfc_fallback_storage_af)))
 
 # ---- 6. Join storage to station index --------------------------------------
 
@@ -1729,7 +1697,7 @@ summary_obj <- list(
   cnrfc_fallback_storage_enabled = cnrfc_fallback_storage_enabled,
   cnrfc_fallback_storage_candidates = nrow(cnrfc_fallback_candidates),
   cnrfc_fallback_storage_max_requests = cnrfc_fallback_max_requests,
-  cnrfc_fallback_storage_rows_parsed = nrow(cnrfc_fallback_storage_tbl),
+  cnrfc_fallback_storage_rows_parsed = sum(!is.na(cnrfc_fallback_storage_tbl$cnrfc_fallback_storage_af)),
   output_feature_count = nrow(latest_tbl),
   output_features_with_latest_storage = latest_count,
   output_features_with_midnight_storage = midnight_count,

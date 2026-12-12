@@ -61,6 +61,9 @@ The absence of a declared product ID or manifest is a current contract gap,
 not permission to assign an identifier casually. A later versioned manifest
 migration may establish IDs after producer and consumer review.
 
+
+Optional CNRFC observed-storage lookups share a three-minute elapsed budget across stations, retries, redirect chains and pauses. Valid fallback observations retain their own observation times. The existing CDEC publication floor still applies.
+
 ## Writer ownership and public path classification
 
 All paths in this table are repository-relative. GitHub Pages removes the leading

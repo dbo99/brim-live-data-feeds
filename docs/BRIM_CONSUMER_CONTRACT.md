@@ -68,6 +68,9 @@ does not by itself establish private consumer integration. The
 complete repository path classification, including compatibility and producer/QA
 files, is maintained in [PRODUCTS.md](PRODUCTS.md).
 
+For eligible reservoir fallback candidates, `cnrfc_fallback_status` distinguishes an unqueried station, a retrieval or parsing failure, and a response without parseable storage. These outcomes leave fallback measurements and observation times null. The parsed-row count includes only numeric observations.
+
+
 ## Common contract semantics
 
 ### Format and compression
