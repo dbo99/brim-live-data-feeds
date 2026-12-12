@@ -234,19 +234,17 @@ run on a feature branch can therefore initiate feature-branch writers.
 Before dispatching a stale product, the watchdog queries that target workflow's
 runs on the selected branch. It suppresses repair when an equivalent run is
 queued, requested, waiting, pending, or in progress, or when a successful run
-completed less than 15 minutes earlier. Failed and cancelled completed runs do
-not start that cooldown. This run-history check also prevents a following
-watchdog execution from repeating a dispatch once the first target run is
-visible.
+completed less than 15 minutes earlier. A completed manual dispatch, including
+a failed repair, also starts the 15-minute cooldown. A recently failed, timed-out
+or cancelled watchdog defers a new POST for that same interval because its
+previous dispatch may already have been accepted. Before repair, the
+watchdog checks active states for the writer across refs. Incomplete or
+conflicting state withholds dispatch.
 
-On `main`, the same shared decision policy applies bounded UTC schedule grace.
-ASOS/AWOS defers for 15 minutes before and 5 minutes after its normal slots.
-Hourly GFS and HRRR defer for 10 minutes before and 45 minutes after. Six-hourly
-NBM defers for 15 minutes before and 45 minutes after. These windows leave at
-least one nominal watchdog check outside grace for every product, so a stale
-feed with no viable normal run still receives a last-resort repair opportunity.
-Feature-branch watchdog runs do not apply `main`'s scheduled-run grace because
-normal writer schedules target `main`.
+On `main`, the watchdog allows a future scheduled opportunity 10 minutes of
+grace for GFS and HRRR and 15 minutes for ASOS and NBM. Once that slot is due,
+the watchdog uses recorded run activity, feed freshness and coverage. Its own
+cron can also arrive late. Repair can begin only when GitHub runs the watchdog.
 
 The run-history GET has three bounded attempts. If all fail, the watchdog logs
 `STALE_SUPPRESSED_RUN_STATE_UNAVAILABLE`, withholds that product's dispatch, and

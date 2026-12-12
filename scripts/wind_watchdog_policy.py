@@ -159,6 +159,23 @@ def _equivalent_runs(
     return [run for run in runs if run.get("head_branch") == ref]
 
 
+def checked_runs(page, limit, *, complete=False):
+    """Reject a missing or partial Actions page before interpreting an empty inventory."""
+    rows = page["workflow_runs"]
+    count = page["total_count"]
+    if (type(count) is not int or count < 0 or not isinstance(rows, list)
+            or len(rows) != min(limit, count) or (complete and len(rows) != count)
+            or len({r["id"] for r in rows}) != len(rows)):
+        raise ValueError("incomplete workflow history")
+    for run in rows:
+        if (not run.get("event") or not run.get("head_branch")
+                or run.get("status") not in ACTIVE_STATUSES | {"completed"}
+                or utc_time(run.get("updated_at")) is None
+                or (run["status"] == "completed" and not run.get("conclusion"))):
+            raise ValueError("unclassified workflow run")
+    return rows
+
+
 def decide_repair_action(
     *,
     stale: bool,
@@ -168,7 +185,6 @@ def decide_repair_action(
     cooldown_minutes: float,
     schedules: Sequence[str],
     schedule_before_minutes: float,
-    schedule_after_minutes: float,
 ) -> RepairDecision:
     """Choose one repair action without performing network or dispatch work."""
 
@@ -190,13 +206,14 @@ def decide_repair_action(
             describe_run(run),
         )
 
-    successful = [
+    cooling = [
         run
         for run in equivalent
-        if run.get("status") == "completed" and run.get("conclusion") == "success"
+        if run.get("status") == "completed"
+        and (run.get("conclusion") == "success" or run.get("event") == "workflow_dispatch")
     ]
-    if successful:
-        run = max(successful, key=_run_sort_time)
+    if cooling:
+        run = max(cooling, key=_run_sort_time)
         completed = _run_time(
             run,
             ("completed_at", "updated_at", "run_started_at", "created_at"),
@@ -208,7 +225,7 @@ def decide_repair_action(
                     STALE_SUPPRESSED_RECENT_RUN,
                     False,
                     (
-                        f"successful run completed {max(age_minutes, 0.0):.1f} "
+                        f"run completed {max(age_minutes, 0.0):.1f} "
                         f"min ago (< {cooldown_minutes:g} min cooldown); "
                         + describe_run(run)
                     ),
@@ -217,19 +234,7 @@ def decide_repair_action(
     previous = following = None
     if schedules:
         previous, following = schedule_bounds(current, schedules)
-        since_previous = (current - previous).total_seconds() / 60.0
         until_following = (following - current).total_seconds() / 60.0
-        if since_previous <= schedule_after_minutes:
-            return RepairDecision(
-                STALE_SUPPRESSED_IMMINENT_SCHEDULE,
-                False,
-                (
-                    f"normal UTC slot "
-                    f"{previous.isoformat().replace('+00:00', 'Z')} was due "
-                    f"{since_previous:.1f} min ago "
-                    f"(<= {schedule_after_minutes:g} min late grace)"
-                ),
-            )
         if until_following <= schedule_before_minutes:
             return RepairDecision(
                 STALE_SUPPRESSED_IMMINENT_SCHEDULE,
@@ -253,7 +258,7 @@ def decide_repair_action(
         STALE_DISPATCHED,
         True,
         (
-            "no active or recently successful equivalent run and outside "
+            "no active equivalent run or recent delivery/dispatch and outside "
             f"bounded schedule grace; {schedule_detail}"
         ),
     )

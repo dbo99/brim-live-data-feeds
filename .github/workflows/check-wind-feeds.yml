@@ -50,6 +50,8 @@ jobs:
           from scripts.wind_watchdog_policy import (
               HEALTHY_NO_ACTION,
               STALE_DISPATCHED,
+              ACTIVE_STATUSES,
+              checked_runs,
               decide_repair_action,
           )
 
@@ -220,18 +222,39 @@ jobs:
                   time.sleep(attempt)
 
 
+          def recent_uncertain_check():
+              # A failed or cancelled watchdog may have sent a POST whose target
+              # is not visible yet. Defer for the ordinary dispatch cooldown.
+              path = (f"/repos/{REPOSITORY}/actions/workflows/check-wind-feeds.yml/runs"
+                      f"?branch={urllib.parse.quote(REF, safe='')}&per_page=30")
+              rows = checked_runs(api_request("GET", path), 30)
+              for run in rows:
+                  if run["head_branch"] != REF:
+                      raise RuntimeError("watchdog history branch mismatch")
+                  if str(run["id"]) == os.environ["GITHUB_RUN_ID"]:
+                      continue
+                  age = (NOW - utc_time(run["updated_at"])).total_seconds()
+                  if age < 15 * 60 and run["conclusion"] in ("failure", "cancelled", "timed_out"):
+                      return run["id"]
+              return None
+
+
           def workflow_runs(workflow_file):
               encoded = urllib.parse.quote(workflow_file, safe="")
               branch = urllib.parse.quote(REF, safe="")
-              data = api_request(
-                  "GET",
-                  f"/repos/{REPOSITORY}/actions/workflows/{encoded}/runs"
-                  f"?branch={branch}&per_page=30",
-              ) or {}
-              runs = data.get("workflow_runs", [])
-              if not isinstance(runs, list):
-                  raise RuntimeError("GitHub Actions run response omitted workflow_runs")
-              return runs
+              endpoint = f"/repos/{REPOSITORY}/actions/workflows/{encoded}/runs"
+              recent = checked_runs(api_request("GET", endpoint + f"?branch={branch}&per_page=30"), 30)
+              if any(r["head_branch"] != REF for r in recent):
+                  raise RuntimeError("run branch mismatch")
+              # An older queued run can be absent from the recent page. Check every
+              # active state before a stale repair, including other refs of this writer.
+              for status in sorted(ACTIVE_STATUSES):
+                  page = api_request("GET", endpoint + f"?status={status}&per_page=100")
+                  for run in checked_runs(page, 100, complete=True):
+                      if run["status"] != status or run["head_branch"] != REF:
+                          raise RuntimeError("conflicting or changing active writer")
+                      recent.append(run)
+              return recent
 
 
           def dispatch(workflow_file):
@@ -411,7 +434,7 @@ jobs:
                   "cooldown": 15,
                   "schedules": ["17,42 * * * *"],
                   "schedule_before": 15,
-                  "schedule_after": 5,
+
                   "decision": lambda: standard_decision(
                       "docs/data/wind/asos_awos_wind_feed_manifest.json",
                       75,
@@ -424,7 +447,7 @@ jobs:
                   "cooldown": 15,
                   "schedules": ["47 * * * *"],
                   "schedule_before": 10,
-                  "schedule_after": 45,
+
                   "decision": lambda: standard_decision(
                       "docs/data/wind/gfs_surface_wind_feed_manifest.json",
                       90,
@@ -437,7 +460,7 @@ jobs:
                   "cooldown": 15,
                   "schedules": ["33 * * * *"],
                   "schedule_before": 10,
-                  "schedule_after": 45,
+
                   "decision": lambda: standard_decision(
                       "docs/data/wind/hrrr_surface_wind_feed_manifest.json",
                       90,
@@ -450,7 +473,7 @@ jobs:
                   "cooldown": 15,
                   "schedules": ["23 1,7,13,19 * * *"],
                   "schedule_before": 15,
-                  "schedule_after": 45,
+
                   "decision": lambda: nbm_decision(
                       "docs/data/wind/nbm_wind_guidance_feed_manifest.json"
                   ),
@@ -500,11 +523,13 @@ jobs:
                           cooldown_minutes=check["cooldown"],
                           schedules=check["schedules"] if REF == "main" else [],
                           schedule_before_minutes=check["schedule_before"],
-                          schedule_after_minutes=check["schedule_after"],
                       )
                       action = policy.code
                       detail = policy.detail
-                      if policy.should_dispatch:
+                      if policy.should_dispatch and (uncertain := recent_uncertain_check()):
+                          action = "STALE_SUPPRESSED_RECENT_RUN"
+                          detail = f"recent interrupted watchdog {uncertain}; dispatch outcome uncertain"
+                      elif policy.should_dispatch:
                           dispatch_attempted = True
                           dispatch(workflow)
                           detail = (
