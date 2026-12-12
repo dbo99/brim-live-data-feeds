@@ -9,6 +9,12 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory, control = cdec_c
   limits <- c(NRCS = 32L, CDEC = 288L)
   charged <- 0
   held <- NULL
+  cdec_interrupted <- FALSE
+  refuse_interrupted_cdec <- function() {
+    err <- simpleError("CDEC response directive is unknown")
+    class(err) <- c("snow_cdec_interrupted", class(err))
+    stop(err)
+  }
   stop_run <- function(reason) {
     held <<- reason
     control$finish()
@@ -25,6 +31,7 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory, control = cdec_c
     } else if (startsWith(url, "https://cdec.water.ca.gov/dynamicapp/req/JSONDataServlet?")) {
       "CDEC"
     } else stop_run("Unapproved SWE endpoint")
+    if (provider == "CDEC" && cdec_interrupted) refuse_interrupted_cdec()
     if (attempts[[provider]] >= limits[[provider]]) {
       error <- simpleError(paste(provider, "attempt cap"))
       class(error) <- c("snow_provider_cap", class(error))
@@ -68,6 +75,8 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory, control = cdec_c
     control$account(list(op = "measurement", code = if (length(status) == 1L && !is.na(status)) as.integer(status) else 0L,
                          size = if (is.na(measured)) -1L else measured, kind = kind,
                          complete_headers = !is.null(fields), retry = I(unname(retry))))
+    if (provider == "NRCS" && identical(Sys.getenv("SWE_CDEC_ACTIVITY"), "skip") &&
+        is.null(fields)) stop_run("NRCS response directive unverified during single-provider acquisition")
     if (provider == "CDEC") {
       if (is.null(fields)) {
         # Retain a fixed diagnostic before observe() can stop the child. Do not
@@ -81,6 +90,14 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory, control = cdec_c
         message("SWE CDEC unverified headers: result=", cause,
                 " header_bytes=", length(info$headers), " status=", status)
       }
+      # The measurement has already been acknowledged. Keep this exact open
+      # ticket and its conservative byte charge for the failed-acquisition ledger.
+      if (is.null(fields) && identical(as.integer(status), 0L) && is.na(measured) &&
+          !kind %in% c("ok", "curl_error_couldnt_connect", "curl_error_couldnt_resolve_host",
+                        "curl_error_filesize_exceeded")) {
+        cdec_interrupted <<- TRUE
+        refuse_interrupted_cdec()
+      }
       control$observe(info, if (inherits(resp, "error")) resp)
     }
     if (!is.na(measured) && measured > allowance) stop_run("Native SWE response exceeded its bound")
@@ -93,5 +110,6 @@ snow_daily_http <- function(transfer = curl::curl_fetch_memory, control = cdec_c
     if (provider == "NRCS") resp$verified_gateway <- status %in% c(502L, 503L) && !is.null(fields) && !length(retry)
     resp
   }
-  list(get = get, check = check, finish_cdec = control$finish)
+  list(get = get, check = check, interrupted = function() cdec_interrupted,
+       finish_cdec = function() if (!cdec_interrupted) control$finish())
 }

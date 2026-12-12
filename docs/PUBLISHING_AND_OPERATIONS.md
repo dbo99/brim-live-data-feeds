@@ -808,6 +808,24 @@ evidence and enforce current restrictions before admitting a later eligible day.
 An unreconciled charge holds acquisition. A fully reconciled failure still
 consumes its original day. Scientific rejection retains the last-good product.
 
+When the SWE supervisor verifies an active CDEC backoff, it can exclude CDEC
+for the entire attempt. The isolated builder can use validated NRCS observations
+and the existing provider-specific carry-forward rule. The supervisor refuses a
+CDEC transfer even if the hold expires during that attempt. An ambiguous owner,
+unverified restriction or unreconciled preceding spend still holds admission.
+
+When CDEC is interrupted after independently valid NRCS observations, the
+supervisor seals its metered transfers and the four candidate hashes. A trusted
+preparation step identifies that receipt before the existing controller records
+it on the exact owned ticket. The protected child retains the bounded normalized
+ledger, original attempt and artifact identity, including measured and reserved
+bytes. Both the preparation and publisher verify controller attestation and
+candidate hashes. The shared publisher reconciles the carried CDEC rows against
+fresh main. A missing confirmation blocks publication and the original day stays
+charged. Later eligible NRCS preparation checks the producer and controller
+job records against durable accounting. CDEC and Reservoirs continue to honor
+the same unresolved restriction until separately authorized exact-ticket recovery.
+
 SWE releases settle the outgoing standing authority against the last terminal
 run, the four-file Git generation and the protected CDEC outcome. Use the
 incumbent release verifier before switching source and recheck the boundary at

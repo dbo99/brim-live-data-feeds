@@ -127,6 +127,8 @@ def options(env, kind):
     if kind in SCRIPTS:
         if kind == "swe":
             values["SNOW_PILLOW_FETCH_END_DATE"] = env["SNOW_PILLOW_FETCH_END_DATE"]
+            check(env["SWE_CDEC_ACTIVITY"] in ("skip", "allowed"), "Missing SWE provider decision")
+            values["SWE_CDEC_ACTIVITY"] = env["SWE_CDEC_ACTIVITY"]
         output = Path(env["CDEC_OUT"]).resolve(strict=True)
         cmd += ["--dir", "/build/data", "--dir", "/build/docs"]
         cmd += ["--ro-bind",str(src/"data/input"),"/build/data/input","--bind",str(output),"/build/docs/data"]

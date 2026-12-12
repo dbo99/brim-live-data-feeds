@@ -585,6 +585,9 @@ class GenerationChain(unittest.TestCase):
                 return dict(total_count=0, workflow_runs=[])
             if path == f"actions/workflows/{gate.SWE_ID}":
                 return dict(state="active")
+            if path == "/".join(("actions/runs/57", "jobs?filter=all&per_page=100")):
+                return dict(total_count=1,jobs=[dict(id=42,run_id=57,run_attempt=1,
+                            head_sha=current["head_sha"],name="prepare-candidate",steps=[])])
             self.fail(f"Unexpected API path {path}")
         with patch.dict(os.environ, env), patch.object(gate, "github", get), \
                 patch.object(gate, "GitRecord") as store, \
@@ -594,7 +597,7 @@ class GenerationChain(unittest.TestCase):
             for path in (gate.PRODUCT[1], gate.PRODUCT[3]):
                 candidate = Path("snow-pillow-candidate/candidate") / path
                 candidate.parent.mkdir(parents=True, exist_ok=True)
-                candidate.write_text(json.dumps({"fetch_end_date": "2026-11-27"}))
+                candidate.write_text(json.dumps({"fetch_end_date": "2026-11-27", "refresh":{"providers":{"cdec_snow_sensor":{"failure_reason":None}}}}))
             for phase in ("start", "acquire", "publish"):
                 gate.main(phase)
             self.assertEqual(Path("runner.env").read_text().splitlines(),
@@ -783,8 +786,10 @@ class FailureAccounting(unittest.TestCase):
         with patch.object(gate,"GitRecord",return_value=reader):
             later=max(state["until"],rec["transfers"][0][4])+1
             gate.spent_failure(run,prep,pub,get,download=lambda i:raw,now=later)
-            with self.assertRaises((ValueError,Hold)):
-                gate.spent_failure(run,prep,pub,get,download=lambda i:raw,now=state["observed"])
+            # Reconcile the original charge even while the CDEC hold is active.
+            gate.spent_failure(run,prep,pub,get,download=lambda i:raw,now=state["observed"])
+            with self.assertRaises(Hold):
+                gate.can_claim(state, state["observed"])
             with patch.dict(signal,digest="sha256:"+"0"*64),self.assertRaises(Hold):
                 gate.spent_failure(run,prep,pub,get,download=lambda i:raw,now=later)
 

@@ -26,6 +26,16 @@ def public_state(value):
         check(set(value) == fields, "Unexpected owner fields")
         return value
     if value["state"] == "unresolved":
+        if "component" in value:
+            fields.add("component")
+            component = value["component"]
+            check(isinstance(component, dict) and set(component) == {"receipt", "artifact", "controller"}
+                  and all(type(component[k]) is int and component[k] > 0 for k in ("artifact", "controller")),
+                  "Invalid protected component custody")
+            component_receipt(component["receipt"], owner, value["ticket"])
+            import hashlib
+            check(hashlib.sha256(encode(component["receipt"])).hexdigest() == value["spent_sha256"],
+                  "Changed protected component receipt")
         check(set(value) == fields | {"ticket","spent_sha256"} and owner["feed"] == "swe"
               and oid(value["ticket"]) and re.fullmatch("[0-9a-f]{64}", value["spent_sha256"]),
               "Unbound failed SWE accounting")
@@ -37,6 +47,38 @@ def public_state(value):
           and timestamp(value["observed"]) and (value["until"] is None or timestamp(value["until"]))
           and type(value["redirected"]) is bool, "Unexpected public hold fields")
     return value
+
+
+def component_receipt(receipt, owner, ticket):
+    """Only bounded public meter rows, Git provenance and product hashes enter custody."""
+    from cdec_session import spend_totals
+    check(isinstance(receipt, dict) and set(receipt) == {"version","owner","ticket","transfers","products"}
+          and type(receipt["version"]) is int and receipt["version"] == 2
+          and receipt["owner"] == owner and owner["feed"] == "swe" and owner["attempt"] == 1
+          and receipt["ticket"] == oid(ticket), "Wrong component identity")
+    validate_owner(owner)
+    validate_owner(receipt["owner"])
+    hashes = receipt["products"]
+    check(type(hashes) is list and len(hashes) == 4 and
+          all(isinstance(x, str) and re.fullmatch("[0-9a-f]{64}", x) for x in hashes),
+          "Invalid component product identity")
+    rows = receipt["transfers"]
+    counts, measured, charged = spend_totals(rows)
+    check(counts["NRCS"] > 0 and counts["CDEC"] > 0
+          and [row[0] for row in rows] == ["NRCS"] * counts["NRCS"] + ["CDEC"] * counts["CDEC"]
+          and any(row[0] == "NRCS" and row[2] == 200 and row[1] > 0 for row in rows),
+          "Unaccounted NRCS component")
+    for _, size, status, kind, directive, headers in rows[:-1]:
+        check(directive == "none" and (
+            (headers and kind == "ok" and status >= 200 and status not in (401,403,429)
+             and not 300 <= status < 400) or
+            (not headers and size == -1 and status == 0
+             and kind in ("curl_error_couldnt_connect", "curl_error_couldnt_resolve_host"))),
+            "Independent provider spending or restriction unresolved")
+    check(rows[-1] in (["CDEC", -1, 0, kind, "unknown", False]
+                        for kind in ("transport_error", "curl_error_operation_timedout")),
+          "Unclassified CDEC component interruption")
+    return counts, measured, charged
 
 
 def export_terminal(record):

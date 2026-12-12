@@ -130,7 +130,7 @@ failed <- snow_daily_http(function(url, handle) {
   class(e) <- c("curl_error_got_nothing", class(e))
   stop(e)
 }, observer)
-evidence <- capture.output(refuses(failed$get(cdec, 1), "unverified response"), type = "message")
+evidence <- capture.output(refuses(failed$get(cdec, 1), "directive is unknown"), type = "message")
 stopifnot(any(grepl("result=curl_error_got_nothing header_bytes=0 status=0", evidence)),
           !any(grepl("private fixture detail", evidence)))
 
@@ -141,3 +141,36 @@ stopifnot(is.null(pt_fetch_text(awdb, "partial headers", attempts = 1L, defer_ga
 daily_http <- budget(raw(), 503L, charToRaw("HTTP/1.1 503 Unavailable\r\nRetry-After: 120\r\n\r\n"))
 refuses(pt_fetch_text(awdb, "provider hold", attempts = 1L, defer_gateway = TRUE), "backoff")
 refuses(daily_http$get(awdb, 1), "backoff")
+
+# A skipped CDEC phase must not turn an unclassified NRCS response into a successful anchor.
+local({
+  prior <- Sys.getenv("SWE_CDEC_ACTIVITY", unset = NA_character_)
+  on.exit(if (is.na(prior)) Sys.unsetenv("SWE_CDEC_ACTIVITY") else Sys.setenv(SWE_CDEC_ACTIVITY = prior))
+  Sys.setenv(SWE_CDEC_ACTIVITY = "skip")
+  h <- budget(charToRaw("0"), 200L, raw())
+  refuses(h$get(awdb, 1), "NRCS response directive unverified")
+  refuses(h$get(awdb, 1), "NRCS response directive unverified")
+})
+
+# The real meter reserves both transfers. A receive failure without headers
+# leaves the CDEC ticket open and cannot trigger a second transfer or a clear.
+local({
+  ledger <- list()
+  cleared <- 0L
+  calls <- 0L
+  ctl <- cdec_control()
+  ctl$account <- function(msg) ledger[[length(ledger) + 1L]] <<- msg
+  ctl$finish <- function() cleared <<- cleared + 1L
+  transfer <- function(url, handle) {
+    calls <<- calls + 1L
+    if (url == awdb) return(list(content = charToRaw("0"), status_code = 200L,
+                                 headers = charToRaw("HTTP/1.1 200 OK\r\n\r\n")))
+    stop(simpleError("fixture interrupted before headers"))
+  }
+  meter <- snow_daily_http(transfer, ctl)
+  stopifnot(rawToChar(meter$get(awdb, 1)$content) == "0")
+  for (i in 1:2) refuses(meter$get(cdec, 1), "directive is unknown")
+  meter$finish_cdec()
+  stopifnot(meter$interrupted(), cleared == 0L, calls == 2L, length(ledger) == 4L,
+            ledger[[4L]]$size == -1L, !ledger[[4L]]$complete_headers)
+})

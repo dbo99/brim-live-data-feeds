@@ -59,6 +59,9 @@ Preserve or deliberately improve all of these:
 The trusted `control` job in `cdec-live-control.yml` may advance
 `refs/heads/ops/cdec-backoff` for separately authorized main-branch SWE and
 reservoir runs. It authenticates the source, owner, parent and receipt.
+For a failed CDEC component of an otherwise valid SWE candidate, this controller
+may append the nonpermissive accounting child. The publisher verifies that
+child and the bound four-file candidate before its ordinary reconciliation.
 For an authenticated failed SWE acquisition, the same job may append its
 nonpermissive accounting receipt and accept an explicitly authorized main-branch
 manual dispatch to reconcile the exact ticket and CDEC restriction while

@@ -57,6 +57,7 @@ class Session:
         self.finished = False
         self.spend = []
         self.accounting_error = False
+        self.component_interrupted = False
 
     def handle(self, request):
         try:
@@ -69,6 +70,7 @@ class Session:
 
     def _handle(self, request):
         check(not self.closed and type(request) is dict, "Closed or invalid CDEC session")
+        check(not self.component_interrupted, "CDEC component already interrupted")
         op = request.get("op")
         if op in ("reserve", "measurement"):
             try:
@@ -78,6 +80,7 @@ class Session:
                 raise
             return
         if op == "begin":
+            check(not getattr(self.store, "cdec_excluded", False), "CDEC excluded for this SWE run")
             route = request.get("route")
             origin = request.get("redirect_origin")
             if "redirect_origin" in request:
@@ -147,6 +150,8 @@ class Session:
         row = [self.spend[-1][0], request["size"], code, request["kind"], backoff, headers]
         spend_totals(self.spend[:-1] + [row])
         self.spend[-1] = row
+        self.component_interrupted = (row[0:3] == ["CDEC", -1, 0] and row[4:] == ["unknown", False]
+                                      and row[3] in ("transport_error", "curl_error_operation_timedout"))
 
     def message(self, raw):
         try:

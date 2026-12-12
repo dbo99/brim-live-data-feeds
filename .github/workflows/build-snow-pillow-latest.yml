@@ -9,6 +9,8 @@ on:
 permissions: {}
 
 env:
+  CDEC_RULESET_ID: ${{ fromJSON(vars.CDEC_LIVE_CONTROL || '{}').ruleset_id }}
+  CDEC_RULESET_VERSION: ${{ fromJSON(vars.CDEC_LIVE_CONTROL || '{}').ruleset_updated_at }}
   SWE410_RELEASE: ${{ fromJSON(vars.CDEC_LIVE_CONTROL || '{}').swe410_release }}
   CDEC_COMPLETIONS: ${{ toJSON(fromJSON(vars.CDEC_LIVE_CONTROL || '{}').completions || fromJSON('{}')) }}
   SWE_CLEARANCE: ${{ vars.SWE_PROVIDER_CLEARANCE }}
@@ -142,8 +144,6 @@ jobs:
         uses: ./.github/actions/cdec-controlled-build
         env:
           GH_TOKEN: ${{ github.token }}
-          CDEC_RULESET_ID: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).ruleset_id }}
-          CDEC_RULESET_VERSION: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).ruleset_updated_at }}
           CDEC_ROOT: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).root }}
           CDEC_QA_WORKFLOW_ID: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_workflow }}
           CDEC_ACCEPTED_PROOF_RUN: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_run }}
@@ -156,6 +156,9 @@ jobs:
 
       - name: Validate and describe Snow Pillow candidate artifact
         if: ${{ steps.gate.outputs.decision == 'acquire' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SWE_COMPONENT_MARKER: ${{ steps.cdec_build.outputs.marker }}
         shell: bash
         run: |
           set -euo pipefail
@@ -164,6 +167,7 @@ jobs:
           candidate_artifact_root="${RUNNER_TEMP}/snow-pillow-candidate"
           candidate_root="${candidate_artifact_root}/candidate"
 
+          python3 -B scripts/snow_pillow_daily_gate.py component
           python3 scripts/snow_pillow_publisher.py validate \
             --root "${build_root}"
 

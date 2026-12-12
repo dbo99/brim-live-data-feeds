@@ -379,7 +379,7 @@ pt_fetch_text <- function(url, label, attempts = PT_FETCH_ATTEMPTS, timeout_sec 
       }
     }, error = function(e) e)
     if (!is.null(daily_http)) daily_http$check()
-    if (inherits(resp, "snow_provider_cap")) stop(resp)
+    if (inherits(resp, c("snow_provider_cap", "snow_cdec_interrupted"))) stop(resp)
     if (gateway_only) {
       gateway_only <- !inherits(resp, "error") && isTRUE(resp$verified_gateway)
     }
@@ -1351,6 +1351,9 @@ message("Provider attempt: cdec_snow_sensor (CDEC sensors #3 and #82).")
 cdec_fetch_started_at_utc <- snow_utc_now()
 cdec_attempt <- tryCatch(
   {
+    if (identical(Sys.getenv("SWE_CDEC_ACTIVITY"), "skip") && !is.null(daily_http)) {
+      stop("CDEC acquisition excluded by authenticated provider hold", call. = FALSE)
+    }
     list(
       completed = TRUE,
       sensor3 = fetch_cdec_swe(
@@ -1380,7 +1383,13 @@ cdec_attempt <- tryCatch(
   }
 )
 if (!is.null(daily_http)) daily_http$check()
-if (!is.null(daily_http)) daily_http$finish_cdec()
+if (!is.null(daily_http)) {
+  daily_http$finish_cdec()
+  if (daily_http$interrupted()) {
+    cdec_attempt$completed <- FALSE
+    cdec_attempt$failure_reason <- "CDEC response directive is unknown"
+  }
+}
 cdec_fetch_completed_at_utc <- snow_utc_now()
 
 awdb_preflight <- awdb_attempt$preflight
@@ -2333,4 +2342,8 @@ message("  ", OUT_LATEST_SUMMARY)
 message("  ", OUT_WY_TRACE_CSV)
 message("  ", OUT_WY_TRACE_SUMRY)
 
+if (!is.null(daily_http) && daily_http$interrupted()) {
+  # The supervisor verifies the independently metered component and staged files.
+  quit(save = "no", status = 74L)
+}
 message("\nDone: snow pillow / SWE latest feed build complete.")

@@ -198,6 +198,198 @@ def retain_failed_swe(env, store, session, rc):
     upload_ready(spend_name(session.owner), env, encode(record), days=35)
 
 
+def product_binding(root, predecessor):
+    from snow_pillow_daily_gate import PRODUCT
+    from snow_pillow_publisher import validate_product
+    product = validate_product(root)
+    check(product.actions == {"nrcs_snotel":"refreshed", "cdec_snow_sensor":"carried_forward"}
+          and product.summary["refresh"]["providers"]["cdec_snow_sensor"]["failure_reason"].startswith(
+              "CDEC response directive is unknown"), "Wrong component publication outcome")
+    prior = validate_product(predecessor)
+    check(product.provider_states["cdec_snow_sensor"] == prior.provider_states["cdec_snow_sensor"],
+          "Partial candidate changed carried CDEC observations")
+    return [hashlib.sha256((root / path).read_bytes()).hexdigest() for path in PRODUCT]
+
+
+def close_component(env, store, session, root):
+    from cdec_live import component_receipt
+    check(session.component_interrupted and session.pending and session.ticket == store.ticket and not (
+        session.failed or session.closed or session.accounting_error or session.finished or store.closed),
+        "Unclosed or ambiguous SWE metering")
+    owner, ticket = session.owner, store.ticket
+    try:
+        receipt = dict(version=2, owner=owner, ticket=ticket, transfers=session.spend,
+                       products=product_binding(root, Path(env["GITHUB_WORKSPACE"])))
+        component_receipt(receipt, owner, ticket)
+    except Exception:
+        retain_failed_swe(env, store, session, 74)
+        raise
+    raw = encode(receipt)
+    digest = hashlib.sha256(raw).hexdigest()
+    upload_ready(spend_name(owner), env, raw, days=35)
+    output("marker", f"component {ticket} {digest}")
+
+
+SWE_BEFORE_BUILD = ("Set up job", "Check out exact source event", "Refuse an expired or unbound slot before setup",
+              "Prefer Canonical Ubuntu APT mirror with Azure fallback", "Set up R", "Install Linux system libraries",
+              "Install R package dependencies", "Prepare isolated Snow Pillow build root",
+              "Check finite slot and shared provider activity", "Bind the isolated CDEC supervisor")
+
+
+def component_marker(job):
+    prefix = "CDEC terminal component "
+    markers = [s for s in job["steps"] if s["name"].startswith(prefix)]
+    if not markers:
+        return None
+    check(len(markers) == 1, "Ambiguous component marker")
+    marker, = markers
+    if marker["status"] != "completed" or marker["conclusion"] != "success":
+        return None
+    builds = [s for s in job["steps"] if s["name"] == BUILD["swe"]]
+    match = re.fullmatch(r"([0-9a-f]{40}) ([0-9a-f]{64})", marker["name"][len(prefix):])
+    check(match and len(builds) == 1 and builds[0]["status"] == "completed"
+          and builds[0]["conclusion"] == "success" and marker["number"] == builds[0]["number"] + 1,
+          "Unbound component close")
+    prefix_steps = [s for s in job["steps"] if s["number"] < builds[0]["number"]]
+    numbers = [s["number"] for s in job["steps"]]
+    check(numbers == sorted(set(numbers)) and [s["name"] for s in prefix_steps] == list(SWE_BEFORE_BUILD)
+          and all(s["status"] == "completed" and s["conclusion"] == "success" for s in prefix_steps),
+          "Unexpected authenticated SWE preparation")
+    return match.groups()
+
+
+def component_jobs(api, env, owner):
+    from snow_pillow_daily_gate import SOURCE
+    run_id, source = owner["run"], owner["source"]
+    base = f"actions/runs/{run_id}/attempts/1"
+    run = api("GET", base)
+    check(run["workflow_id"] == WORKFLOW_IDS["swe"] and run["path"] == PATHS["swe"]
+          and run["id"] == run_id and run["run_attempt"] == owner["attempt"] == 1
+          and run["head_branch"] == "main" and run["head_sha"] == source
+          and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
+          and run["event"] in ("schedule","workflow_dispatch"), "Unbound component producer")
+    if source != env["GITHUB_SHA"]:
+        check(source_identity(api, source, SOURCE) == source_identity(api, env["GITHUB_SHA"], SOURCE),
+              "Unreviewed component source")
+    page = api("GET", base + "/jobs?per_page=100")
+    jobs = page["jobs"]
+    check(len(jobs) == page["total_count"] == len({j["name"] for j in jobs})
+          and {j["name"] for j in jobs} <= {"prepare-candidate","publish-to-main"}
+          and all(j["run_id"] == run_id and j["run_attempt"] == 1 and j["head_sha"] == source
+                  for j in jobs), "Unbound component jobs")
+    prep, = [j for j in jobs if j["name"] == "prepare-candidate"]
+    check(prep["id"] == owner["job"], "Wrong component job")
+    return run, prep, jobs
+
+
+def account_component(store, env, owner, ticket, digest, job, download=None):
+    from cdec_live import component_receipt
+    run, prep, _ = component_jobs(store.api, env, owner)
+    check(prep["id"] == job["id"] and component_marker(prep) == (ticket, digest), "Changed component marker")
+    tip, prior = store.read()
+    _, claimed = store.read_commit(ticket)
+    check(claimed == dict(CLEAR, state="owned", owner=owner), "Wrong component owner")
+    page = store.api("GET", f"actions/runs/{owner['run']}/artifacts?per_page=100")
+    rows = page["artifacts"]
+    check(len(rows) == page["total_count"] == len({a["id"] for a in rows}), "Incomplete component inventory")
+    row, = [a for a in rows if a["name"] == spend_name(owner)]
+    check(not any(a["name"].startswith(end_prefix(owner)) for a in rows), "Conflicting component terminal")
+    wr = row["workflow_run"]
+    build, = [s for s in prep["steps"] if s["name"] == BUILD["swe"]]
+    check(wr["id"] == owner["run"] and wr["repository_id"] == wr["head_repository_id"] == REPO_ID
+          and wr["head_sha"] == owner["source"] and wr["head_branch"] == "main" and row["expired"] is False
+          and type(row["id"]) is int and row["id"] > 0 and 0 < row["size_in_bytes"] <= 32000
+          and utc(build["started_at"]) <= utc(row["created_at"]) <= utc(build["completed_at"])
+          and row["digest"] == "sha256:" + digest, "Unbound component spend artifact")
+    raw = (download or recovery_bytes)(f"actions/artifacts/{row['id']}/zip", row["size_in_bytes"])
+    receipt = json.loads(raw)
+    check(raw == encode(receipt) and len(raw) == row["size_in_bytes"] and hashlib.sha256(raw).hexdigest() == digest,
+          "Changed component ledger")
+    component_receipt(receipt, owner, ticket)
+    state = dict(CLEAR, state="unresolved", owner=owner, ticket=ticket, spent_sha256=digest,
+                 component=dict(receipt=receipt, artifact=row["id"], controller=int(env["GITHUB_RUN_ID"])))
+    public_state(state)
+    if tip != ticket:
+        commit, actual = store.read_commit(tip)
+        check(prior == actual == state and [p["sha"] for p in commit["parents"]] == [ticket]
+              and store.tip() == tip, "Conflicting component accounting")
+        return tip
+    return store.replace(ticket, state)
+
+
+def verify_component_child(store, child, env, *, recovery=False):
+    """Independently authenticate durable custody, original producer and narrow writer attestation."""
+    commit, state = store.read_commit(child)
+    public_state(state)
+    owner, ticket = state["owner"], state["ticket"]
+    check(state["state"] == "unresolved" and [p["sha"] for p in commit["parents"]] == [ticket]
+          and store.read_commit(ticket)[1] == dict(CLEAR, state="owned", owner=owner),
+          "Wrong component ancestry")
+    _, prep, jobs = component_jobs(store.api, env, owner)
+    check(component_marker(prep) == (ticket, state["spent_sha256"]), "Missing original component marker")
+    ident = state["component"]["controller"]
+    base = f"actions/runs/{ident}/attempts/1"
+    run = store.api("GET", base)
+    check(run["id"] == ident and run["workflow_id"] == RECOVERY_ID and run["path"] == RECOVERY_WORKFLOW
+          and run["event"] == "workflow_run" and run["head_branch"] == "main" and run["run_attempt"] == 1
+          and run["head_sha"] == owner["source"] and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID,
+          "Wrong component controller")
+    page = store.api("GET", base + "/jobs?per_page=100")
+    check(page["total_count"] == len(page["jobs"]) == 1, "Ambiguous component controller")
+    job, = page["jobs"]
+    check(job["name"] == "control" and job["run_id"] == ident and job["head_sha"] == owner["source"]
+          and job["run_attempt"] == 1, "Unbound component controller")
+    if run["status"] != "completed":
+        return None
+    if recovery and run["conclusion"] in ("failure", "cancelled"):
+        # Only the separately fenced exact-ticket operation can use interrupted
+        # original writer intent. Normal publication still needs positive attestation.
+        check(job["status"] == "completed" and job["conclusion"] == run["conclusion"],
+              "Ambiguous interrupted component controller")
+        raw = recovery_job_log(job["id"])
+        intents = [json.loads(m[2]) for line in raw.decode("utf-8").splitlines()
+                   if (m := re.fullmatch(r"(\S+Z) CDEC prepared (.+)", line))
+                   and utc(job["started_at"]) <= utc(m[1]) <= utc(job["completed_at"])]
+        check(intents == [dict(parent=ticket, child=child, record_sha256=hashlib.sha256(encode(state)).hexdigest())],
+              "Missing original component write intent")
+        return state
+    check(run["conclusion"] == job["conclusion"] == "success" and job["status"] == "completed"
+          and sum(s["name"] == "Verified CDEC component " + child and s["status"] == "completed"
+                  and s["conclusion"] == "success" for s in job["steps"]) == 1, "Missing component attestation")
+    return state
+
+
+def swe_cdec_activity(reader, env, now):
+    """A verified provider hold can exclude CDEC from this SWE attempt."""
+    tip, state = reader.read()
+    public_state(state)
+    if state["state"] == "unresolved":
+        api = reader.api
+        verify_rules(api, int(env["CDEC_RULESET_ID"]), env["CDEC_RULESET_VERSION"])
+        commit, entry = reader.read_commit(tip)
+        ticket = state["ticket"]
+        _, original = reader.read_commit(ticket)
+        check(entry == state and [p["sha"] for p in commit["parents"]] == [ticket]
+              and original == dict(CLEAR, state="owned", owner=state["owner"]),
+              "Unbound CDEC accounting child")
+        if "component" in state:
+            check(verify_component_child(reader, tip, env) == state, "Incomplete component accounting")
+            check(reader.tip() == tip, "CDEC restriction changed")
+            return "skip"
+        expected, _ = failure_evidence(api, env, state["owner"], ticket)
+        check(expected == state and reader.tip() == tip, "Changed CDEC accounting evidence")
+        return "skip"
+    if state["state"] == "hold":
+        check(state["observed"] <= now, "Future CDEC hold observation")
+        authenticator(reader.api, env)(reader, tip, state)
+        if state["until"] is None or state["until"] > now:
+            check(reader.tip() == tip, "CDEC hold changed during admission")
+            return "skip"
+    from cdec_live import can_claim
+    can_claim(state, now)
+    return "allowed"
+
+
 def build(env):
     kind, _, _ = event_context(env)
     def terminal(raw):
@@ -232,6 +424,8 @@ def build(env):
         child_env["CDEC_OUT"] = str(out)
         if kind == "swe":
             child_env["SNOW_PILLOW_FETCH_END_DATE"] = env["SNOW_PILLOW_FETCH_END_DATE"]
+            child_env["SWE_CDEC_ACTIVITY"] = swe_cdec_activity(store.reader, env, int(time.time()))
+            store.cdec_excluded = child_env["SWE_CDEC_ACTIVITY"] == "skip"
     libs = subprocess.check_output(["Rscript","--vanilla","-e",
             'cat(normalizePath(find.package("jsonlite"),mustWork=TRUE))'], text=True, timeout=15).strip()
     workspace = Path(env["GITHUB_WORKSPACE"]).resolve(strict=True)
@@ -252,7 +446,8 @@ def build(env):
             canary.flush()
             child_env["CDEC_CANARY_PATH"] = canary.name
             rc = run_collector(store, owner, [sys.executable,"-B",str(launcher),kind], child_env,
-                               pipe_group=os.getgid(), failed_exit=(lambda session, rc: retain_failed_swe(
+                               pipe_group=os.getgid(), component_exit=(lambda session: close_component(
+                                   env, store, session, out.parents[1])) if kind == "swe" else None, failed_exit=(lambda session, rc: retain_failed_swe(
                                    env, store, session, rc)) if kind == "swe" else None)
     finally:
         print("::" + stop + "::", flush=True)
@@ -422,7 +617,7 @@ PR107_SOURCE = "5ec9917f29e89133fcdadb7d467e2d866020f9b8"
 PR110_SOURCE = "01222ee49ba53821bc964a7aeaf01c4dce001ed7"
 PR111_SOURCE = "039a283b6b8298f50dbd38a4f74c97d6ea09b9ee"
 PR114_SOURCE = "fc3df14765b748d4cc86787fd932975845bb7cd7"
-TERMINAL_RELEASES = (PR114_SOURCE, "ee8782c136bf46b051120c709846ab1394c66421", PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
+TERMINAL_RELEASES = ("9f5ef518d4c292f4167de08332e781fd122b57c0", PR114_SOURCE, "ee8782c136bf46b051120c709846ab1394c66421", PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
 
 
 def reviewed_terminal_source(api, historical, current, paths):
@@ -632,10 +827,7 @@ def failure_evidence(api, env, owner, ticket, download=None, *, completion_read=
     steps = prep["steps"]
     numbers = [s["number"] for s in steps]
     build, = [s for s in steps if s["name"] == BUILD["swe"]]
-    before = ("Set up job", "Check out exact source event", "Refuse an expired or unbound slot before setup",
-              "Prefer Canonical Ubuntu APT mirror with Azure fallback", "Set up R", "Install Linux system libraries",
-              "Install R package dependencies", "Prepare isolated Snow Pillow build root",
-              "Check finite slot and shared provider activity", "Bind the isolated CDEC supervisor")
+    before = SWE_BEFORE_BUILD
     after = ("CDEC terminal ", "Validate and describe Snow Pillow candidate artifact",
              "Upload validated Snow Pillow publication candidate")
     cleanup = ("Post Bind the isolated CDEC supervisor", "Post Install R package dependencies",
@@ -856,6 +1048,20 @@ def interrupted_decision(store, fields, dispatch):
     return prior["head_sha"]
 
 
+def recovery_ledger(store, env, owner, ticket, expected, completion=False):
+    if expected != ticket:
+        _, state = store.read_commit(expected)
+        if "component" in state:
+            check(verify_component_child(store, expected, env, recovery=True) == state and state["owner"] == owner
+                  and state["ticket"] == ticket, "Wrong recovery component")
+            run, _, jobs = component_jobs(store.api, env, owner)
+            check(run["status"] == "completed" and len(jobs) == 2
+                  and all(j["status"] == "completed" for j in jobs), "Component run still active")
+            witness = state["component"]
+            return state, (witness["artifact"], incident_graph(jobs), witness["receipt"]["transfers"])
+    return failure_evidence(store.api, env, owner, ticket, completion_read=completion)
+
+
 def recover_failed(env, event):
     raw = env["SWE_RECOVERY"]
     check(not env.get("SWE410_APPLY") and event["inputs"] == {"swe410_decision": raw}
@@ -899,8 +1105,8 @@ def recover_failed(env, event):
     if completion:
         evidence_source = recovery_step("original-decision", interrupted_decision, store, fields, dispatch)
     record, (aid, job_graph, rows) = recovery_step(
-        "spending-evidence", failure_evidence, api, {"GITHUB_SHA": evidence_source}, owner, oid(ticket),
-        completion_read=completion)
+        "spending-evidence", recovery_ledger, store, {"GITHUB_SHA": evidence_source}, owner, oid(ticket),
+        oid(expected), completion)
     check(record["spent_sha256"] == digest and aid == int(artifact) and job_graph == graph, "Wrong recovery evidence")
     # This decision covers CDEC only. NRCS gates its own authenticated ledger rows.
     for provider, _, status, _, backoff, _ in rows:
@@ -1009,6 +1215,13 @@ def control(env):
                         owner = current
             else:
                 check(current == owner, "Acquisition owner changed")
+                if kind == "swe":
+                    binding = component_marker(job)
+                    if binding:
+                        check(binding[0] == ticket, "Component ticket differs from controller claim")
+                        child = account_component(store, env, owner, ticket, binding[1], job)
+                        output("accounted", child)
+                        return
                 outcome = phase_receipt(api, kind, owner, ticket, job)
                 if outcome is not None:
                     raw, result = outcome

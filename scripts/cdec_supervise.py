@@ -8,7 +8,7 @@ import tempfile
 from cdec_session import Session
 
 
-def run_collector(store, owner, command, child_env, *, pipe_root=None, pipe_group=None, clock=None, failed_exit=None, **popen):
+def run_collector(store, owner, command, child_env, *, pipe_root=None, pipe_group=None, clock=None, failed_exit=None, component_exit=None, **popen):
     """No credentials are copied from the supervisor environment into the child.
 
     The deployment launcher must separately enforce credential/process isolation.
@@ -49,6 +49,11 @@ def run_collector(store, owner, command, child_env, *, pipe_root=None, pipe_grou
                     os.write(a, session.message(line))
                 unresolved = session.ticket is not None and not session.finished
                 rc = child.returncode or int(session.failed or unresolved)
+                if component_exit and child.returncode == 74:
+                    # The child signals completed scientific staging. Only the supervisor
+                    # can close the metered ledger and bind it to the actual files.
+                    component_exit(session)
+                    return 0
                 if failed_exit and 0 < child.returncode < 128:
                     failed_exit(session, rc)
                 return rc
