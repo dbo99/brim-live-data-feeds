@@ -51,6 +51,41 @@ class FailureRecovery(unittest.TestCase):
             changed.add(gate.WORKFLOW)
             self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
 
+    def test_cancelled_reservoir_requires_matching_phase_and_terminal(self):
+        owner = dict(self.owner, feed="reservoir")
+        run = dict(path=jobs.PATHS["reservoir"], workflow_id=jobs.WORKFLOW_IDS["reservoir"],
+                   repository={"id": jobs.REPO_ID}, head_repository={"id": jobs.REPO_ID},
+                   run_attempt=1, id=owner["run"], head_sha=owner["source"], head_branch="main",
+                   event="schedule", status="completed", conclusion="cancelled")
+        identity = dict(run_id=run["id"], run_attempt=1, head_sha=run["head_sha"], status="completed")
+        step = dict(number=1, name=jobs.BUILD["reservoir"], status="completed", conclusion="cancelled",
+                    started_at="2026-01-02T10:00:00Z", completed_at="2026-01-02T10:20:00Z")
+        mark = dict(number=2, name=f"CDEC terminal {self.ticket} clear", status="completed", conclusion="success")
+        prepare = dict(identity, id=owner["job"], name="prepare-candidate", conclusion="cancelled", steps=[step, mark])
+        publish = dict(identity, id=201, name="publish-to-main", conclusion="skipped", steps=[])
+        binding = dict(id=run["id"], repository_id=jobs.REPO_ID, head_repository_id=jobs.REPO_ID,
+                       head_branch="main", head_sha=owner["source"])
+        signal = dict(id=1, name=jobs.end_prefix(owner) + self.ticket + "_clear", workflow_run=binding,
+                      size_in_bytes=6, digest="sha256:" + jobs.READY_DIGEST, expired=False,
+                      created_at="2026-01-02T10:05:00Z")
+        base = f"actions/runs/{owner['run']}/attempts/1"
+        def outcome(steps, pub, signals):
+            replies = {base: run, base + "/jobs?per_page=100": dict(total_count=2, jobs=[dict(prepare, steps=steps), pub]),
+                       f"actions/runs/{owner['run']}/artifacts?per_page=100": dict(total_count=len(signals), artifacts=signals)}
+            with patch.object(jobs.time, "time", return_value=jobs.utc(step["completed_at"])):
+                return jobs.recorded_outcome(lambda method, path: replies[path],
+                                             {"GITHUB_SHA": owner["source"]}, owner, self.ticket)
+        expected = encode(dict(ticket=self.ticket, record=CLEAR)).decode().strip()
+        self.assertEqual(outcome([step, mark], publish, [signal]), (expected, "phase_complete"))
+        for steps, pub, signals in (
+                ([step], publish, [signal]), ([step, mark], publish, []),
+                ([step, mark], publish, [dict(signal, expired=True)]),
+                ([step, mark], publish, [dict(signal, workflow_run=dict(binding, head_sha="b"*40))]),
+                ([step, mark], publish, [dict(signal, name=signal["name"].replace("_clear", "_hold_G_429_1_None_0"))]),
+                ([step, mark], dict(publish, conclusion="success"), [signal])):
+            with self.subTest(steps=len(steps), pub=pub["conclusion"], signals=signals), self.assertRaises(Hold):
+                outcome(steps, pub, signals)
+
     def test_accounting_child_cannot_grant_access(self):
         state = dict(CLEAR, state="unresolved", owner=self.owner, ticket=self.ticket, spent_sha256="b"*64)
         self.assertEqual(public_state(state), state)

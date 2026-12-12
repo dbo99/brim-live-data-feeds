@@ -421,7 +421,8 @@ PR104_SOURCE = "30fd13f60a5b29bc50997320c60ec0eed0a007df"
 PR107_SOURCE = "5ec9917f29e89133fcdadb7d467e2d866020f9b8"
 PR110_SOURCE = "01222ee49ba53821bc964a7aeaf01c4dce001ed7"
 PR111_SOURCE = "039a283b6b8298f50dbd38a4f74c97d6ea09b9ee"
-TERMINAL_RELEASES = ("ee8782c136bf46b051120c709846ab1394c66421", PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
+PR114_SOURCE = "fc3df14765b748d4cc86787fd932975845bb7cd7"
+TERMINAL_RELEASES = (PR114_SOURCE, "ee8782c136bf46b051120c709846ab1394c66421", PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
 
 
 def reviewed_terminal_source(api, historical, current, paths):
@@ -434,6 +435,57 @@ def reviewed_terminal_source(api, historical, current, paths):
     complete = tuple(dict.fromkeys((*SOURCE, *paths)))
     observed = source_identity(api, historical, complete)
     return any(observed == source_identity(api, release, complete) for release in (current, *TERMINAL_RELEASES))
+
+
+# Reviewed custody of a phase signal verified before its hosted expiry. The
+# trusted controller logged this exact direct child before the build was cancelled.
+# Retire this witness when this child is outside supported predecessor history.
+RESERVOIR_PHASE_CUSTODY = {
+    "6154a0fce7f2e605fb073f54b1ab660246c8f493": (
+        "e714f4a2fd4c36992fd5de33c04ddc2a8a244382",
+        "2026-12-12T11:04:27Z",
+        16514995412,
+        "d1f8112ebe5bcc736743e1587a45cecdc21b6c5c60edab5ed9504465310cdae2",
+        "3caf7134d3d61e37dc91b9512539714b02a67711465b66b6f66428ce413a6d9d",
+        48768446091,
+        "310f9a53bf4f0434506b4581ec612e098b54a3adff01e58a16eedfdddd2128c6",
+    ),
+}
+
+
+def verify_custodied_phase(api, owner, ticket, rows, receipt):
+    child, _, artifact_id, artifact_digest, producer_graph, controller_id, controller_graph = receipt
+    store = GitRecord(api)
+    commit, state = store.read_commit(child)
+    _, claimed = store.read_commit(ticket)
+    check(store.tip() == child and state == CLEAR and [p["sha"] for p in commit["parents"]] == [ticket]
+          and claimed == dict(CLEAR, state="owned", owner=owner) and incident_graph(rows) == producer_graph,
+          "Custodied phase owner, child or producer graph changed")
+    path = f"actions/runs/{controller_id}/attempts/1"
+    run = api("GET", path)
+    check(run["id"] == controller_id and run["run_attempt"] == 1 and run["head_sha"] == owner["source"]
+          and run["head_branch"] == "main" and run["path"] == RECOVERY_WORKFLOW
+          and run["workflow_id"] == RECOVERY_ID and run["event"] == "workflow_run"
+          and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
+          and (run["status"], run["conclusion"]) == ("completed", "success"),
+          "Untrusted custodied phase controller")
+    jobs = api("GET", path + "/jobs?per_page=100")
+    check(len(jobs["jobs"]) == jobs["total_count"] == 1 and incident_graph(jobs["jobs"]) == controller_graph,
+          "Changed custodied phase controller graph")
+    job, = jobs["jobs"]
+    check(job["run_id"] == controller_id and job["run_attempt"] == 1 and job["head_sha"] == owner["source"]
+          and job["status"] == "completed", "Unbound custodied phase controller job")
+    # A deleted expired signal is covered by the reviewed custody record. A
+    # remaining signal must match the original immutable metadata exactly.
+    page = api("GET", f"actions/runs/{owner['run']}/artifacts?per_page=100")
+    items = page["artifacts"]
+    check(page["total_count"] == len(items) == len({r["id"] for r in items}), "Incomplete terminal inventory")
+    signals = [r for r in items if r["id"] == artifact_id or r["name"].startswith(end_prefix(owner))]
+    check(len(signals) <= 1, "Conflicting terminal signals")
+    for row in signals:
+        metadata = [row[k] for k in ("id", "name", "digest", "size_in_bytes", "created_at", "expires_at")]
+        metadata += [row["workflow_run"][k] for k in ("id", "head_branch", "head_sha", "repository_id", "head_repository_id")]
+        check(hashlib.sha256(encode(metadata)).hexdigest() == artifact_digest, "Changed custodied phase signal")
 
 
 def recorded_outcome(api, env, owner, ticket):
@@ -473,6 +525,27 @@ def recorded_outcome(api, env, owner, ticket):
     jobs = [j for j in rows if j["name"] == "prepare-candidate"]
     check(len(jobs) == 1 and jobs[0]["id"] == owner["job"], "Unknown predecessor job")
     evidence = terminal_evidence(kind,owner,ticket,jobs[0])
+    cancelled_reservoir = kind == "reservoir" and any(
+        step["name"] == BUILD[kind] and step["conclusion"] == "cancelled"
+        for step in jobs[0]["steps"]
+    )
+    if cancelled_reservoir:
+        check(evidence is not None and evidence[1] == "cancelled"
+              and json.loads(evidence[0])["record"] == CLEAR,
+              "Missing cancelled Reservoirs clear attestation")
+        check(run["status"] == jobs[0]["status"] == "completed"
+              and run["conclusion"] == jobs[0]["conclusion"] == "cancelled"
+              and any(j["name"] == "publish-to-main" and j["status"] == "completed"
+                      and j["conclusion"] == "skipped" for j in rows),
+              "Cancelled Reservoirs job graph incomplete")
+        custody = RESERVOIR_PHASE_CUSTODY.get(ticket)
+        if custody and time.time() >= utc(custody[1]):
+            verify_custodied_phase(api, owner, ticket, rows, custody)
+            return evidence[0], "phase_complete"
+        phase = phase_receipt(api, kind, owner, ticket, jobs[0])
+        check(phase == (evidence[0], "phase_complete"),
+              "Unconfirmed cancelled Reservoirs phase completion")
+        return phase
     if not evidence:
         # A terminal artifact can be minted only while the reviewed builder was the
         # sole executing job. Once publication starts prefer the bound metadata step.
