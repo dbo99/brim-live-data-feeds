@@ -55,11 +55,12 @@ class GitRecord:
         blob = oid(item["sha"])
         response = self.api("GET", "git/blobs/" + blob)
         check(response["sha"] == blob and response["encoding"] == "base64"
-              and 0 < response["size"] <= 4096, "Invalid control blob")
+              and 0 < response["size"] <= 32768, "Invalid control blob")
         raw = base64.b64decode("".join(response["content"].split()), validate=True)
         check(len(raw) == response["size"] and blob_id(raw) == blob, "Control content mismatch")
         state = json.loads(raw)
-        check(encode(state) == raw, "Noncanonical control record")
+        check(encode(state) == raw and (len(raw) <= 4096 or (state.get("state") == "unresolved"
+              and "component" in state)), "Noncanonical control record")
         return commit, state
 
     def replace(self, expected, record):

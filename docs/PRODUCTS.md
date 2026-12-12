@@ -562,12 +562,19 @@ ownership.
   at queue time. Keep the workflow disabled while reconciling outstanding SWE
   jobs and any already reserved transfers before replacement or re-enablement.
 - **Failed SWE acquisitions:** The supervisor reserves before each transfer.
-  An ordinary nonzero builder exit retains its ordered failure ledger for 35
+  After an incomplete CDEC response, independently valid NRCS data may advance
+  with last-good CDEC observations. The trusted supervisor binds the four
+  candidate hashes to the closed transfer ledger. Before candidate handoff, the
+  controller records unresolved CDEC ownership and the original ledger on the
+  protected ticket. Publication requires independent confirmation of that
+  accounting. Future eligible NRCS-only preparation authenticates the durable
+  record and native job attestations. Covered CDEC transfers remain blocked.
+  An ordinary failed build retains its ordered failure ledger for 35
   days. Incomplete bodies consume the full outstanding allowance. Only the
   independent terminal job graph, immutable artifact and applicable protected
   CDEC disposition can reconcile a spent day. Publication still requires the
   existing four-file validation and generation receipt. Missing evidence or
-  unresolved provider directives hold admission. A retrospective owner decision
+  unresolved provider directives hold affected acquisition. A retrospective owner decision
   for the December 4 incident requires the exact original ownership commit and
   its separately approved, append-only disposition.
 - **Hosted transport:** Per run, allow up to 32 NRCS and 288 CDEC serial GETs,

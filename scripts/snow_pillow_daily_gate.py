@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 from cdec_backoff import CLEAR, validate_owner
-from cdec_live import REPO_ID, can_claim
+from cdec_live import REPO_ID, can_claim, public_state
 from cdec_live_jobs import (SWE410_GRAPH, SWE410_OWNER, available_evidence, incident_graph,
                             incident_release, phase_receipt, recorded_outcome, spend_name, utc,
                             PR104_SOURCE, verify_reviewed_child)
@@ -277,6 +277,68 @@ def reconciled_tip(store, tip, state, terminal, api, now):
                            os.environ.get("SWE410_RELEASE"))
 
 
+def verify_component(get, env, owner, marker):
+    from cdec_live_jobs import verify_component_child
+    api = lambda method, path: get(path)
+    store = GitRecord(api)
+    from cdec_live import verify_rules
+    verify_rules(api, int(env["CDEC_RULESET_ID"]), env["CDEC_RULESET_VERSION"])
+    ticket, digest = marker
+    tip = store.tip()
+    if tip == ticket:
+        return None
+    comparison = get(f"compare/{oid(ticket)}...{oid(tip)}?per_page=1")
+    require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == ticket
+            and len(comparison["commits"]) == 1, "Disconnected component accounting")
+    child = oid(comparison["commits"][0]["sha"])
+    state = verify_component_child(store, child, env)
+    if state is not None:
+        require(state["owner"] == owner and state["ticket"] == ticket
+                and state["spent_sha256"] == digest, "Component does not belong to this producer")
+    return state
+
+
+def check_component_files(root, env, get, *, prepare=False):
+    from cdec_live_jobs import component_marker, product_binding
+    import time as clock
+    run_id = int(env["GITHUB_RUN_ID"])
+    # Every publishing decision uses native step identity independently of candidate metadata.
+    # Non-component preparation has no accounting handoff to wait for.
+    if prepare and not env.get("SWE_COMPONENT_MARKER","").startswith("component "):
+        return
+    run = {"id":run_id, "run_attempt":1, "head_sha":env["GITHUB_SHA"]}
+    limit = clock.monotonic() + 90
+    while True:
+        prep, = [j for j in jobs(run, get) if j["name"] == "prepare-candidate"]
+        marker = component_marker(prep)
+        if marker or not prepare:
+            break
+        require(clock.monotonic() < limit, "Missing native component close")
+        clock.sleep(3)
+    if prepare:
+        require("component " + " ".join(marker) == env["SWE_COMPONENT_MARKER"],
+                "Native component differs from supervisor output")
+    source = json.loads((root / PRODUCT[1]).read_bytes())["refresh"]["providers"]["cdec_snow_sensor"]
+    interrupted = (source.get("failure_reason") or "").startswith("CDEC response directive is unknown")
+    require(bool(marker) == interrupted, "Component marker differs from candidate outcome")
+    if not marker:
+        if not prepare:
+            _, state = GitRecord(lambda method, path: get(path)).read()
+            public_state(state)
+            require(not (state["state"] in ("owned", "unresolved") and state["owner"]["run"] == run_id),
+                    "Unclosed current SWE component")
+        return
+    owner = dict(feed="swe", run=run_id, attempt=1, job=prep["id"], source=env["GITHUB_SHA"])
+    while True:
+        state = verify_component(get, env, owner, marker)
+        if state is not None:
+            require(product_binding(root, Path(env["GITHUB_WORKSPACE"])) == state["component"]["receipt"]["products"],
+                    "Partial product differs from authenticated files")
+            return
+        require(prepare and clock.monotonic() < limit, "Component accounting unconfirmed")
+        clock.sleep(3)
+
+
 def spent_failure(run, prep, pub, get, *, download=None, now=None):
     owner = dict(feed="swe", run=run["id"], attempt=run["run_attempt"],
                  job=prep["id"], source=run["head_sha"])
@@ -326,12 +388,17 @@ def spent_failure(run, prep, pub, get, *, download=None, now=None):
     _, decisions = standing_bindings(os.environ.get("SWE_CLEARANCE", ""))
     spent_digest = hashlib.sha256(raw).hexdigest()
     cdec_unknown = False
+    active_hold = None
     for provider, _, status, kind, hold, headers_complete in transfers:
         if hold == "unknown" and not headers_complete and kind != "no_measurement" and status == 0:
             if provider == "NRCS":
                 require("nrcs=" + spent_digest in decisions, "Unresolved SWE provider directive: NRCS")
             else:
                 cdec_unknown = True
+        elif provider == "CDEC" and headers_complete and status not in (401, 403) and not 300 <= status < 400 and (
+                hold == "indefinite" or (type(hold) is int and hold > now)):
+            require(active_hold is None and rec["disposition"] == "hold", "Unbound active CDEC directive")
+            active_hold = (status, None if hold == "indefinite" else hold)
         else:
             require(status not in (401, 403) and not 300 <= status < 400 and (hold == "none" or (type(hold) is int and hold <= now)),
                     "Unresolved SWE provider directive")
@@ -345,6 +412,17 @@ def spent_failure(run, prep, pub, get, *, download=None, now=None):
         # A failed child with no ordinary end marker needs its own authenticated
         # accounting child and explicit subsequent controller resolution.
         tip, current = store.read()
+        if current["state"] == "unresolved" and cdec_unknown:
+            # Recognize the charge while keeping CDEC inaccessible. The build
+            # supervisor must independently authenticate this same restrictive state.
+            child, value = store.read_commit(tip)
+            _, original = store.read_commit(ticket)
+            require(value == current == dict(scope=CLEAR["scope"], state="unresolved", owner=owner,
+                                             ticket=ticket, spent_sha256=spent_digest)
+                    and [p["sha"] for p in child["parents"]] == [ticket]
+                    and original == dict(CLEAR, state="owned", owner=owner),
+                    "Unbound retained CDEC restriction")
+            return
         comparison = get(f"compare/{ticket}...{tip}?per_page=2")
         commits = comparison["commits"]
         require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == ticket
@@ -371,6 +449,11 @@ def spent_failure(run, prep, pub, get, *, download=None, now=None):
     _, owned = store.read_commit(ticket)
     require([p["sha"] for p in commit["parents"]] == [ticket] and value == state and
             owned == dict(state="owned",scope=CLEAR["scope"],owner=owner), "Wrong durable CDEC outcome")
+    if active_hold is not None:
+        require(tip == commit["sha"] and current == value and value["state"] == "hold"
+                and value["owner"] == owner and (value["http_status"], value["until"]) == active_hold,
+                "Changed active CDEC restriction")
+        return
     can_claim(value, now)
     reconciled_tip(store, tip, current, commit["sha"], api, now)
 
@@ -432,8 +515,25 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
             require(not artifacts, "Conflicting evidence for previous unspent SWE run")
             continue
         require(stamp.astimezone(PACIFIC).date() >= first, "Pre-term SWE spending")
-        if run["conclusion"] == "failure":
-            spent_failure(run, prep, pub, get)
+        from cdec_live_jobs import component_marker
+        marker = component_marker(prep)
+        component = None
+        if marker:
+            owner = dict(feed="swe", run=run["id"], attempt=1, job=prep["id"], source=run["head_sha"])
+            component = verify_component(get, dict(os.environ, GITHUB_SHA=source), owner, marker)
+            require(component is not None, "Unsettled partial component")
+        if run["conclusion"] == "failure" or (component is not None and run["conclusion"] == "cancelled"):
+            if component is None:
+                spent_failure(run, prep, pub, get)
+            else:
+                actual = outcomes(prep, CANDIDATE_STEPS)
+                require([name for name, _ in actual] == list(CANDIDATE_STEPS) and actual[0][1] == "success"
+                        and all(v in ("success","skipped","failure","cancelled") for _, v in actual[1:])
+                        and (actual[1][1] == "success" or actual[2][1] == "skipped")
+                        and ((pub["conclusion"] == "skipped" and not pub["steps"])
+                             or (pub["conclusion"] in ("failure","cancelled")
+                                 and prep["conclusion"] == "success" and actual[2][1] == "success"))
+                        and product_commit(run["head_sha"]) == live_product, "Partial publication outcome uncertain")
             failed_day = stamp.astimezone(PACIFIC).date()
             require(failed_day not in spent_days, "Duplicate failed SWE spending")
             spent_days.add(failed_day)
@@ -508,6 +608,7 @@ def review_checkpoint(get):
     # The CLI is an isolated read-only process. Bind the outgoing verifier to
     # the incumbent source and decisions, regardless of the proposed release.
     os.environ.update(SWE_CLEARANCE=policy, GITHUB_SHA=live,
+                      CDEC_RULESET_ID=str(config["ruleset_id"]), CDEC_RULESET_VERSION=config["ruleset_updated_at"],
                       SWE410_RELEASE=config.get("swe410_release", ""),
                       CDEC_COMPLETIONS=json.dumps(config.get("completions", {})),
                       CDEC_QA_WORKFLOW_ID=str(config["accepted_proof_workflow"]),
@@ -538,6 +639,9 @@ def main(phase):
     env = os.environ
     head = env["GITHUB_SHA"]
     require(git("rev-parse", "HEAD") == head, "Checkout differs from event")
+    if phase == "component":
+        check_component_files(Path(env["RUNNER_TEMP"]) / "snow-pillow-build-root", env, github, prepare=True)
+        return
     if phase == "receipt":
         git("fetch", "--quiet", "--no-tags", "origin", "refs/heads/main")
         commit = product_commit("FETCH_HEAD")
@@ -580,16 +684,18 @@ def main(phase):
         require(phase == "start", f"SWE {phase} refused: {decision}")
     if phase == "acquire":
         nonconflict(run_id, github, source)
-        # Refuse a known blocked combined acquisition before its first NRCS GET.
-        # The controller still authenticates and atomically claims the actual CDEC transfer.
+        # The supervisor authenticates a provider-local hold immediately before
+        # starting the child. An owned or unclassified record still stops preparation.
         _, state = GitRecord(lambda method, path: github(path)).read()
-        can_claim(state, int(datetime.now(timezone.utc).timestamp()))
+        if public_state(state)["state"] not in ("hold", "unresolved"):
+            can_claim(state, int(datetime.now(timezone.utc).timestamp()))
     elif phase == "publish":
         candidate = Path(env["RUNNER_TEMP"]) / "snow-pillow-candidate" / "candidate"
         for path in (PRODUCT[1], PRODUCT[3]):
             summary = json.loads((candidate / path).read_text())
             require(summary["fetch_end_date"] == cutoff.isoformat(),
                     "SWE candidate fetch cutoff differs from admitted slot")
+        check_component_files(candidate, env, github)
     check_enabled(github)
     if decision == "acquire":
         require_headroom(budget_day, phase, datetime.now(timezone.utc))
