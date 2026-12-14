@@ -117,3 +117,23 @@ and native Web Crypto. Use an egress-denied environment. Verify the account's
 [limits](https://developers.cloudflare.com/workers/platform/limits/) and
 [secret bindings](https://developers.cloudflare.com/workers/configuration/secrets/)
 before any separately approved deployment.
+
+## One scheduled diagnostic
+
+The owner can separately authorize [the proof entry](proof.mjs) for one
+UTC minute against the [manual check](../../.github/workflows/qa-external-trigger.yml).
+Use an isolated temporary config on the same Worker, no HTTP routes and
+one day/month UTC cron. Keep the production config off. The proof requires
+a fresh workflow with no runs. Set `PROOF.actor` to the decimal bot user ID
+and `PROOF.window` to the minute's Unix milliseconds, a random 32-character
+lowercase hex nonce and the source SHA-256, separated by slashes. Mirror them
+in `BRIM_TRIGGER_PROOF_ACTOR_ID` and `BRIM_TRIGGER_PROOF_WINDOW` only.
+The fingerprint hashes compact JSON of sorted path, mode and object ID
+triples for all leaves outside `docs/data/`. These identifiers are public.
+
+Allow for cron propagation. Compare logging times with independent native
+run and job times. Check for duplicate invocations and runs even on success.
+Never resend on ambiguity. After the result or expiry, clear cron, restore
+the off entry, verify the live settings and remove both proof variables.
+Retire this diagnostic at the first approved production commissioning or
+standing cutover. It proves no provider delivery or ongoing reliability.

@@ -1,0 +1,69 @@
+name: External trigger proof
+on:
+  workflow_dispatch:
+    inputs:
+      proof:
+        description: One UTC occurrence, nonce and source fingerprint
+        type: string
+        required: true
+
+permissions: {}
+jobs:
+  verify:
+    if: >-
+      github.repository_id == '1247282299' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' && github.run_number == '1' &&
+      vars.BRIM_TRIGGER_PROOF_ACTOR_ID != '' && github.actor_id == vars.BRIM_TRIGGER_PROOF_ACTOR_ID &&
+      vars.BRIM_TRIGGER_PROOF_WINDOW != '' && inputs.proof == vars.BRIM_TRIGGER_PROOF_WINDOW
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Verify scheduled proof identity and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_ACTOR: ${{ vars.BRIM_TRIGGER_PROOF_ACTOR_ID }}
+          EXPECTED_WINDOW: ${{ vars.BRIM_TRIGGER_PROOF_WINDOW }}
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, time
+
+          def require(ok):
+              if not ok:
+                  raise SystemExit("Unbound external trigger proof")
+
+          env = os.environ
+          repo = "dbo99/brim-live-data-feeds"
+          with open(env["GITHUB_EVENT_PATH"]) as f:
+              event = json.load(f)
+          actor = env["EXPECTED_ACTOR"]
+          window = env["EXPECTED_WINDOW"]
+          sha = env["GITHUB_SHA"]
+          require(env["GITHUB_REPOSITORY"] == repo and env["GITHUB_REPOSITORY_ID"] == "1247282299"
+                  and env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_REF"] == "refs/heads/main"
+                  and env["GITHUB_WORKFLOW_REF"] == repo + "/.github/workflows/qa-external-trigger.yml@refs/heads/main"
+                  and env["GITHUB_WORKFLOW_SHA"] == sha and re.fullmatch("[a-f0-9]{40}", sha)
+                  and env["GITHUB_RUN_ATTEMPT"] == env["GITHUB_RUN_NUMBER"] == "1"
+                  and actor == env["GITHUB_ACTOR_ID"] == str(event["sender"]["id"])
+                  and event["sender"]["type"] == "Bot" and event["inputs"] == {"proof": window}
+                  and re.fullmatch("[0-9]{13}/[a-f0-9]{32}/[a-f0-9]{64}", window))
+          epoch, nonce, expected = window.split("/")
+          # One minute to send, two for creation, five for runner start.
+          require(int(epoch) % 60000 == 0 and 0 <= time.time() * 1000 - int(epoch) < 480000)
+
+          def read(path):
+              return json.loads(subprocess.check_output(
+                  ["gh", "api", "repos/" + repo + "/git/" + path], timeout=15))
+
+          # A publication can advance main during cron propagation. Pin every other leaf.
+          commit = read("commits/" + sha)
+          require(commit["sha"] == sha and re.fullmatch("[a-f0-9]{40}", commit["tree"]["sha"]))
+          tree = read("trees/" + commit["tree"]["sha"] + "?recursive=1")
+          require(tree["truncated"] is False and tree["sha"] == commit["tree"]["sha"])
+          leaves = sorted([e["path"], e["mode"], e["sha"]] for e in tree["tree"]
+                          if e["type"] != "tree" and not e["path"].startswith("docs/data/"))
+          require(hashlib.sha256(json.dumps(leaves, separators=(",", ":")).encode()).hexdigest() == expected)
+          print(json.dumps(dict(run=env["GITHUB_RUN_ID"], actor=actor, source=sha, at_ms=int(time.time()*1000),
+                                proof_sha256=hashlib.sha256(window.encode()).hexdigest())))
+          PY

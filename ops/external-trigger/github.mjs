@@ -20,7 +20,7 @@ export async function jwt(env, now) {
 }
 
 // No response body, URL from GitHub, key material or exception text is logged.
-async function request(path, token, body, expected = 200, limit = 1048576) {
+export async function request(path, token, body, expected = 200, limit = 1048576) {
   const response = await fetch('https://api.github.com' + path, {
     method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(8000),
     headers: {Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json',
