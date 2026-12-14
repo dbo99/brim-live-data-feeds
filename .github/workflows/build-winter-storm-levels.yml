@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
     outputs:
       source-sha: ${{ steps.source.outputs.sha }}
       publish: ${{ steps.run-mode.outputs.publish }}
@@ -32,12 +33,22 @@ jobs:
           ref: ${{ github.event_name == 'schedule' && 'main' || github.ref_name }}
           fetch-depth: 0
 
+      - name: Check production opportunity
+        id: trigger
+        if: github.event_name == 'schedule' || endsWith(github.actor, '[bot]') || inputs.publish == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIM_TRIGGER_ACTOR_ID: ${{ vars.BRIM_TRIGGER_ACTOR_ID }}
+        run: node ops/external-trigger/receive.mjs
+
       - name: Record candidate source commit
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         id: source
         shell: bash
         run: echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
 
       - name: Resolve publication mode
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         id: run-mode
         shell: bash
         env:
@@ -67,13 +78,16 @@ jobs:
           echo "preflight_json=${RUNNER_TEMP}/winter-storm-levels-preflight.json" >> "${GITHUB_OUTPUT}"
 
       - name: Prefer Canonical Ubuntu APT mirror with Azure fallback
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         shell: bash
         run: sudo bash scripts/configure_apt_mirror_order.sh
 
       - name: Set up R
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         uses: ./.github/actions/setup-r-hardened
 
       - name: Install lightweight preflight dependencies
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           cache-version: winter-storm-levels-preflight-v1
@@ -82,6 +96,7 @@ jobs:
             any::jsonlite
 
       - name: Run preflight and workflow-safety tests
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         shell: bash
         run: |
           set -euo pipefail
@@ -110,7 +125,7 @@ jobs:
           exit 1
 
       - name: Install geospatial system libraries
-        if: steps.run-mode.outputs.guard_preflight != 'true' || steps.preflight.outputs.outcome == 'NEW_CYCLE'
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true') && (steps.run-mode.outputs.guard_preflight != 'true' || steps.preflight.outputs.outcome == 'NEW_CYCLE')
         shell: bash
         run: |
           sudo apt-get update
@@ -123,7 +138,7 @@ jobs:
             libudunits2-dev
 
       - name: Install R package dependencies
-        if: steps.run-mode.outputs.guard_preflight != 'true' || steps.preflight.outputs.outcome == 'NEW_CYCLE'
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true') && (steps.run-mode.outputs.guard_preflight != 'true' || steps.preflight.outputs.outcome == 'NEW_CYCLE')
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           cache-version: winter-storm-levels-v1
@@ -136,7 +151,7 @@ jobs:
             any::terra
 
       - name: Run Winter Storm Levels unit tests
-        if: steps.run-mode.outputs.guard_preflight != 'true' || steps.preflight.outputs.outcome == 'NEW_CYCLE'
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true') && (steps.run-mode.outputs.guard_preflight != 'true' || steps.preflight.outputs.outcome == 'NEW_CYCLE')
         shell: bash
         run: |
           set -euo pipefail
@@ -144,7 +159,7 @@ jobs:
 
       - name: Build and validate Winter Storm Levels bundle
         id: bundle
-        if: steps.run-mode.outputs.guard_preflight != 'true' || steps.preflight.outputs.outcome == 'NEW_CYCLE'
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true') && (steps.run-mode.outputs.guard_preflight != 'true' || steps.preflight.outputs.outcome == 'NEW_CYCLE')
         shell: bash
         env:
           BRIM_WSL_PUBLISH: "false"
@@ -200,7 +215,7 @@ jobs:
           retention-days: 2
 
       - name: Prepare standalone browser QA artifact
-        if: always() && steps.bundle.outputs.build_started == 'true'
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true') && (always() && steps.bundle.outputs.build_started == 'true')
         shell: bash
         env:
           OUTPUT_ROOT: ${{ steps.run-mode.outputs.output_root }}
@@ -211,7 +226,7 @@ jobs:
 
       - name: Upload dry-run bundle and diagnostics
         id: upload-bundle
-        if: always() && steps.bundle.outputs.build_started == 'true'
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true') && (always() && steps.bundle.outputs.build_started == 'true')
         uses: actions/upload-artifact@v7
         with:
           name: winter-storm-levels-qa
@@ -224,7 +239,7 @@ jobs:
           retention-days: 14
 
       - name: Upload guarded no-op diagnostics
-        if: always() && steps.run-mode.outputs.guard_preflight == 'true' && steps.bundle.outputs.build_started != 'true'
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true') && (always() && steps.run-mode.outputs.guard_preflight == 'true' && steps.bundle.outputs.build_started != 'true')
         uses: actions/upload-artifact@v7
         with:
           name: winter-storm-levels-qa
@@ -233,7 +248,7 @@ jobs:
           retention-days: 14
 
       - name: Write build summary
-        if: always()
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true') && (always())
         shell: bash
         env:
           BUILD_STARTED: ${{ steps.bundle.outputs.build_started || 'false' }}

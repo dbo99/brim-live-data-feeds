@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     outputs:
       publish: ${{ steps.run-mode.outputs.publish }}
       source-sha: ${{ steps.source.outputs.sha }}
@@ -31,12 +32,22 @@ jobs:
           ref: ${{ github.event_name == 'schedule' && 'main' || github.ref_name }}
           fetch-depth: 0
 
+      - name: Check production opportunity
+        id: trigger
+        if: github.event_name == 'schedule' || endsWith(github.actor, '[bot]') || inputs.publish == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIM_TRIGGER_ACTOR_ID: ${{ vars.BRIM_TRIGGER_ACTOR_ID }}
+        run: node ops/external-trigger/receive.mjs
+
       - name: Record candidate source commit
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         id: source
         shell: bash
         run: echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
 
       - name: Resolve publication mode
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         id: run-mode
         shell: bash
         env:
@@ -65,13 +76,16 @@ jobs:
           echo "Publication enabled: ${publish}"
 
       - name: Prefer Canonical Ubuntu APT mirror with Azure fallback
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         shell: bash
         run: sudo bash scripts/configure_apt_mirror_order.sh
 
       - name: Set up R
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         uses: ./.github/actions/setup-r-hardened
 
       - name: Install Linux system libraries
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         shell: bash
         run: |
           sudo apt-get update
@@ -81,6 +95,7 @@ jobs:
             libssl-dev
 
       - name: Install R package dependencies
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           cache-version: cbrfc-major-water-supply-v1
@@ -91,6 +106,7 @@ jobs:
             any::xml2
 
       - name: Seed isolated CBRFC candidate path
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         shell: bash
         env:
           OUTPUT_PATH: ${{ steps.run-mode.outputs.output_path }}
@@ -105,6 +121,7 @@ jobs:
           fi
 
       - name: Build and validate isolated CBRFC candidate
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         shell: Rscript {0}
         env:
           CBRFC_FORECAST_OUTPUT_JSON: ${{ steps.run-mode.outputs.output_path }}
@@ -117,6 +134,7 @@ jobs:
           source("scripts/build_cbrfc_major_water_supply_forecasts.R")
 
       - name: Validate and describe CBRFC candidate artifact
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         shell: bash
         env:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
@@ -141,6 +159,7 @@ jobs:
             --allowlist docs/data/cbrfc_major_water_supply_forecasts.json
 
       - name: Upload validated CBRFC publication candidate
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         uses: actions/upload-artifact@v7
         with:
           name: cbrfc-forecast-candidate-${{ github.run_id }}-${{ github.run_attempt }}
@@ -149,7 +168,7 @@ jobs:
           retention-days: 2
 
       - name: Upload CBRFC run diagnostics
-        if: always()
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true') && (always())
         uses: actions/upload-artifact@v7
         with:
           name: cbrfc-major-water-supply-forecasts-qa

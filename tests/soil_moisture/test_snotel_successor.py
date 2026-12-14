@@ -253,10 +253,36 @@ class SuccessorTests(unittest.TestCase):
     def standing_fixture(self):
         self.term_fixture()
         self.policy.update(version=f.STANDING, first_start_utc='2026-10-03T13:37:00Z')
-        del self.policy['slots']
+        del self.policy['slots'], self.policy['daily_release_utc']
+        self.policy['daily_release_local'] = '00:00'
         self.raw=json.dumps(self.policy,sort_keys=True,separators=(',',':'))
         self.digest=hashlib.sha256(self.raw.encode()).hexdigest()
         self.env.update(NRCS_CLEARANCE='schedule/standing/'+self.digest,SCHEDULE=f.BACKUP_CRON)
+
+    def test_pacific_midnight_is_a_limit_not_a_fresh_allowance(self):
+        self.standing_fixture()
+        # The December 12 event has 154 minutes left at initial admission.
+        self.runs[-1]['created_at'] = '2026-12-13T05:22:09Z'
+        def at(when, phase='prepare'):
+            self.clock = f.utc(when)
+            self.env['SNOTEL_JOB_STARTED'] = str(int(self.clock.timestamp()) - 3)
+            return self.admit(phase)
+        grant = at('2026-12-13T05:25:22Z')
+        self.assertEqual((grant['window_end'], grant['cutoff']), ('2026-12-13T08:00:00Z', '2026-12-11'))
+        self.assertEqual(at('2026-12-13T07:35:00Z','publish'), grant)
+        with self.assertRaisesRegex(ValueError, 'Remaining slot'):
+            at('2026-12-13T07:35:01Z','publish')
+        self.runs[-1]['created_at'] = '2026-12-13T07:32:41Z'
+        with self.assertRaisesRegex(ValueError, 'Remaining slot'):
+            at('2026-12-13T07:35:43Z')
+        with self.assertRaisesRegex(ValueError, 'Outside daily'):
+            at('2026-12-13T08:00:00Z')
+        with self.assertRaisesRegex(ValueError, 'Wrong or late'):
+            at('2026-12-13T13:38:00Z')
+        _, _, end, _ = f.slot(self.policy,self.env,f.utc('2027-06-21T06:20:00Z'))
+        self.assertEqual(end, f.utc('2027-06-21T07:00:00Z'))
+        with patch.dict(self.policy, daily_release_local='01:00'), self.assertRaises(ValueError):
+            f.slot(self.policy,self.env,self.clock)
 
     def test_standing_button_uses_authenticated_slot_and_rejects_overrides(self):
         self.standing_fixture()

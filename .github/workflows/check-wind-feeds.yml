@@ -2,6 +2,11 @@ name: Check BRIM wind feeds
 
 on:
   workflow_dispatch:
+    inputs:
+      wind_subset:
+        description: Automated watchdog subset (ordinary checks leave empty)
+        type: string
+        default: ""
   schedule:
     # Lightweight repair check four times per hour. These minutes fall just
     # after the normal ASOS (:17/:42), HRRR (:33), and GFS (:47) opportunities
@@ -14,7 +19,8 @@ permissions:
 
 concurrency:
   group: wind-feed-watchdog-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   check-feeds:
@@ -27,10 +33,23 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Check production opportunity
+        id: trigger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIM_TRIGGER_ACTOR_ID: ${{ vars.BRIM_TRIGGER_ACTOR_ID }}
+        run: node ops/external-trigger/receive.mjs
+
+      - name: Selected wind targets ${{ steps.trigger.outputs.subset }}
+        if: steps.trigger.outputs.proceed == 'true' && steps.trigger.outputs.subset != ''
+        run: 'true'
+
       - name: Check coverage and dispatch repairs
+        if: steps.trigger.outputs.proceed == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          WATCHDOG_SUBSET: ${{ steps.trigger.outputs.subset }}
           WATCHDOG_REF: ${{ github.ref_name }}
         run: |
           python - <<'PY'
@@ -483,7 +502,10 @@ jobs:
           print(f"Wind watchdog UTC: {NOW.isoformat()}")
           print(f"Repository/ref: {REPOSITORY} @ {REF}")
 
+          subset = os.environ.get("WATCHDOG_SUBSET")
           for check in checks:
+              if subset and check["workflow"] not in subset.split(","):
+                  continue
               name = check["name"]
               workflow = check["workflow"]
               reason = "feed decision did not complete"

@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
     outputs:
       should_publish: ${{ steps.delta_ops_mode.outputs.is_canary != 'true' && steps.delta_ops_precheck.outputs.should_run == 'true' }}
 
@@ -39,7 +40,16 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.gmail_canary == true && github.sha || github.ref }}
           fetch-depth: 0
 
+      - name: Check production opportunity
+        id: trigger
+        if: github.event_name == 'schedule' || endsWith(github.actor, '[bot]') || inputs.gmail_canary != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIM_TRIGGER_ACTOR_ID: ${{ vars.BRIM_TRIGGER_ACTOR_ID }}
+        run: node ops/external-trigger/receive.mjs
+
       - name: Validate Delta mode and immutable canary source
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         id: delta_ops_mode
         shell: bash
         env:
@@ -71,6 +81,7 @@ jobs:
           PYCODE
 
       - name: Log trigger context
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         shell: bash
         run: |
           echo "event_name=${{ github.event_name }}"
@@ -79,10 +90,13 @@ jobs:
           echo "utc_now=$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
 
       - name: Check if Delta Ops feed is already current
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true')
         id: delta_ops_precheck
+        env:
+          AUTOMATIC_DISPATCH: ${{ steps.trigger.outputs.automatic }}
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${AUTOMATIC_DISPATCH:-false}" != true ]; then
             echo "Manual run: bypassing same-date precheck."
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             echo "today=manual" >> "$GITHUB_OUTPUT"
@@ -119,7 +133,7 @@ jobs:
           PY
 
       - name: Skip note
-        if: steps.delta_ops_precheck.outputs.should_run != 'true'
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true') && (steps.delta_ops_precheck.outputs.should_run != 'true')
         shell: bash
         run: |
           echo "Delta Ops feed already has report date ${{ steps.delta_ops_precheck.outputs.existing }} for Pacific date ${{ steps.delta_ops_precheck.outputs.today }}."
@@ -298,7 +312,7 @@ jobs:
           retention-days: 2
 
       - name: Report nonpublishing Gmail canary result
-        if: ${{ always() && steps.delta_ops_mode.outputs.is_canary == 'true' }}
+        if: (steps.trigger.outcome == 'skipped' || steps.trigger.outputs.proceed == 'true') && (always() && steps.delta_ops_mode.outputs.is_canary == 'true')
         shell: bash
         env:
           CANARY_SOURCE_SHA: ${{ inputs.canary_source_sha }}

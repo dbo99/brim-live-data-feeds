@@ -69,7 +69,9 @@ jobs:
 
     steps:
       - name: Check out source event
-        timeout-minutes: 5
+        id: source_checkout
+        # Full ancestry is required for standing evidence and publication lineage.
+        timeout-minutes: 8
         uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
@@ -200,7 +202,7 @@ jobs:
           SCAN_METADATA
 
       - name: Record fixed-label SCAN outcome
-        if: ${{ always() && inputs.acquire_only != true && steps.admission.outputs.no_work != 'true' }}
+        if: ${{ always() && steps.source_checkout.outcome == 'success' && inputs.acquire_only != true && steps.admission.outputs.no_work != 'true' }}
         timeout-minutes: 1
         env:
           SCAN_BUILD_OUTCOME: ${{ steps.build.outcome }}
@@ -221,7 +223,7 @@ jobs:
 
 
       - name: Retain bounded SCAN control and accounting receipts
-        if: ${{ always() && inputs.acquire_only != true }}
+        if: ${{ always() && steps.source_checkout.outcome == 'success' && inputs.acquire_only != true }}
         uses: actions/upload-artifact@v7
         with:
           name: scan-control-${{ github.run_id }}-${{ github.run_attempt }}

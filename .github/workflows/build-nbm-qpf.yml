@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
     outputs:
       source-sha: ${{ steps.source.outputs.sha }}
       should_build: ${{ steps.decision.outputs.should_build }}
@@ -34,19 +35,30 @@ jobs:
           ref: ${{ github.event_name == 'schedule' && 'main' || github.ref_name }}
           fetch-depth: 0
 
+      - name: Check production opportunity
+        id: trigger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIM_TRIGGER_ACTOR_ID: ${{ vars.BRIM_TRIGGER_ACTOR_ID }}
+        run: node ops/external-trigger/receive.mjs
+
       - name: Record candidate source commit
+        if: steps.trigger.outputs.proceed == 'true'
         id: source
         shell: bash
         run: echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
 
       - name: Prefer Canonical Ubuntu APT mirror with Azure fallback
+        if: steps.trigger.outputs.proceed == 'true'
         shell: bash
         run: sudo bash scripts/configure_apt_mirror_order.sh
 
       - name: Set up R
+        if: steps.trigger.outputs.proceed == 'true'
         uses: ./.github/actions/setup-r-hardened
 
       - name: Install lightweight preflight dependencies
+        if: steps.trigger.outputs.proceed == 'true'
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           cache-version: nbm-qpf-preflight-v1
@@ -55,6 +67,7 @@ jobs:
             any::httr2
 
       - name: Discover one complete NBM QPF cycle
+        if: steps.trigger.outputs.proceed == 'true'
         id: preflight
         shell: Rscript {0}
         env:
@@ -73,6 +86,7 @@ jobs:
           )
 
       - name: Compare preflight cycle with branch-tip canonical state
+        if: steps.trigger.outputs.proceed == 'true'
         id: decision
         shell: bash
         env:
@@ -175,7 +189,7 @@ jobs:
           retention-days: 2
 
       - name: Upload QPF producer diagnostics
-        if: always() && steps.decision.outputs.should_build == 'true'
+        if: steps.trigger.outputs.proceed == 'true' && (always() && steps.decision.outputs.should_build == 'true')
         uses: actions/upload-artifact@v7
         with:
           name: nbm-qpf-qa-${{ github.run_id }}-${{ github.run_attempt }}
