@@ -766,7 +766,7 @@ class StandingTests(unittest.TestCase):
     def test_undelivered_cutoff_requires_open_event_day(self):
         self.current["created_at"] = "2026-12-05T18:00:00Z"
         for first, clock in (("2026-12-06", "2026-12-05T18:10:00Z"),
-                             ("2026-12-05", "2026-12-06T05:15:00Z"),
+                             ("2026-12-05", "2026-12-06T07:15:00Z"),
                              ("2026-12-05", "2026-12-06T08:00:00Z")):
             with self.subTest(first=first, clock=clock), patch.dict(self.policy, first_day=first), \
                     patch.object(g, "shared_provider_available") as peers:
@@ -888,7 +888,7 @@ class StandingTests(unittest.TestCase):
     def test_delayed_backup_missed_days_revocation_and_source(self):
         receipt = self.admit()
         self.assertEqual((receipt["predecessor_commit"],receipt["source_cutoff_date"]),(self.base,"2026-12-04"))
-        self.assertEqual(receipt["release_not_after_utc"],"2026-12-06T06:00:00Z")
+        self.assertEqual(receipt["release_not_after_utc"],"2026-12-06T08:00:00Z")
         for env in ({"SCAN_PROVIDER_HOLD":"true"},{"SCAN_NRCS_CLEARANCE":""},{"SCAN_SCHEDULE":"unknown"}):
             with self.assertRaises(g.Refused): self.admit(**env)
         self.workflow_state="disabled_manually"
@@ -952,6 +952,59 @@ class StandingTests(unittest.TestCase):
                 prove()
         with patch.dict(prior, policy_sha256="f"*64), self.assertRaisesRegex(g.Refused, "UNBOUND_PRODUCT"):
             prove()
+
+    def test_late_same_day_retains_budget_and_publication_reserve(self):
+        self.current["created_at"] = "2026-12-13T05:41:24Z"
+        now = g.stamp("2026-12-13T05:45:05Z")
+        receipt = self.admit(now)
+        self.assertEqual(receipt["source_cutoff_date"], "2026-12-11")
+        self.assertEqual(receipt["not_after_utc"], "2026-12-13T07:15:00Z")
+        self.assertEqual(receipt["release_not_after_utc"], "2026-12-13T08:00:00Z")
+        self.assertGreater(g.stamp(receipt["release_not_after_utc"]) - now, dt.timedelta(minutes=125))
+        self.current["created_at"] = "2027-05-01T04:05:00Z"
+        self.assertEqual(self.admit()["release_not_after_utc"], "2027-05-01T07:00:00Z")
+
+    def test_checkout_requires_positive_graph_and_empty_inventory(self):
+        failed = self.run_row(2, "2026-12-03", "schedule", self.base)
+        failed["conclusion"] = "failure"
+        jobs = self.make_jobs(failed)
+        jobs[0]["conclusion"] = "failure"
+        jobs[2].update(steps=[], conclusion="skipped")
+        self.jobs[failed["id"]] = jobs
+        prefix = ["success","failure"] + ["skipped"] * 10
+        steps = jobs[0]["steps"]
+        def graph(results):
+            for step, result in zip(steps, results):
+                step["conclusion"] = result
+        reviewed = self.base
+        def check(prior=None):
+            return g.verify_standing_history(self.root, failed, reviewed, self.source, None, prior_admission=prior)
+        graph(prefix + ["skipped"]*3 + ["success"]*2)
+        self.assertIsNone(check())
+        for ix in (2,8,9,12,13,14,16):
+            with patch.dict(steps[ix], conclusion="failure"), self.assertRaises(g.Refused):
+                check()
+        with patch.dict(steps[5],name="different"), self.assertRaises(g.Refused):
+            check()
+        self.control = {"id":1,"unexpected":True}
+        with self.assertRaises(g.Refused):
+            check()
+        self.control = None
+        graph(prefix + ["failure","skipped"] + ["success"]*3)
+        with self.assertRaises(g.Refused):
+            check()
+        prior = dict(reviewed_source=self.source,policy_sha256="a"*64)
+        with self.assertRaises(g.Refused):
+            check(prior)
+        workflow = self.root / g.WORKFLOW
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("new checkout graph")
+        reviewed = self.commit("Reviewed checkout transition")
+        self.assertIsNone(check(prior))
+        with patch.dict(failed,run_attempt=2), self.assertRaises(g.Refused):
+            check(prior)
+        with patch.dict(steps[8],conclusion="success"), self.assertRaises(g.Refused):
+            check(prior)
 
     def test_unspent_prefix_artifact_and_uncertain_reservation(self):
         failed=self.run_row(2,"2026-12-03","schedule",self.base)

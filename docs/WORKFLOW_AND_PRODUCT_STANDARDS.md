@@ -18,6 +18,14 @@ Publication/governance reconciliation: 2026-09-09 UTC against `febf1cae`
 
 ## Scope of operational controls
 
+The [optional external trigger](../ops/external-trigger/README.md) is
+inactive by default. Explicit enrollment changes who offers a start.
+GitHub creation time, authenticated source and per-product gates still
+control the work. Preserve native crons, manual preview defaults, separate
+canaries, wind repair ownership, independent preparation and the shared
+publisher. Require a receiving-side duplicate check before external
+enrollment. A successful POST alone proves neither spending nor freshness.
+
 Approved autonomous acquisition, validation and publication are the default for
 established feeds. Keep proven components and repair demonstrated defects in the
 path that owns them. Justify replacement work with a measurable benefit.

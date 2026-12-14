@@ -479,7 +479,7 @@ def renewable_slot(policy, env, now, current, history, *, root, manual, predeces
     return cutoff.isoformat(), end, release
 
 
-STANDING = "scan-standing-1"
+STANDING = "scan-standing-2"
 RECENT = f"actions/workflows/{WORKFLOW_ID}/runs?per_page=100"
 WORKFLOW_STATE = f"actions/workflows/{WORKFLOW_ID}"
 TRIGGERS = ("30 14 * * *", "43 19 * * *")
@@ -641,23 +641,43 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *
     if transition and not current_code and closure_matches(root, run["head_sha"], transition["reviewed_source"]):
         ancestor(root, transition["reviewed_source"], run["head_sha"])
         prior_code = True
+    # An admission source may be newer than the last delivered generation.
+    # Its closure proves only pre-spend history, never a replacement anchor.
+    prior_gate = prior_admission and closure_matches(root, run["head_sha"], prior_admission["reviewed_source"])
+    if prior_gate:
+        ancestor(root, prior_admission["reviewed_source"], run["head_sha"])
+        ancestor(root, prior_admission["reviewed_source"], reviewed)
     jobs = terminal_jobs(run)
     prepare, publish = jobs["prepare-candidate"], jobs["publish-to-main"]
     refusal = jobs["refuse-private-acquisition"]
+    if (skipped_job(refusal) and skipped_job(publish)
+            and run["conclusion"] == prepare["conclusion"] == "failure"
+            and len(prepare["steps"]) >= 2 and prepare["steps"][1]["conclusion"] == "failure"):
+        # Nothing from the checkout may be invoked as evidence for its own failure.
+        # Older graphs attempted finalization and uploaded no files. New ones
+        # skip both steps. In either case require the entire native graph.
+        outcomes = steps_for(prepare, PREP_STEPS)
+        prefix = ["success", "failure"] + ["skipped"] * 10
+        if current_code:
+            ancestor(root, reviewed, run["head_sha"])
+        require((current_code and outcomes == prefix + ["skipped"] * 3 + ["success"] * 2)
+                or (prior_gate and not current_code and outcomes == prefix + ["failure", "skipped"] + ["success"] * 3),
+                "UNPROVED_CHECKOUT_FAILURE")
+        artifacts = complete_history(github(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
+        require(not artifacts, "UNEXPECTED_CHECKOUT_ARTIFACT")
+        return
     if (skipped_job(refusal) and skipped_job(publish) and run["conclusion"] == prepare["conclusion"] == "failure"
             and steps_for(prepare, PREP_STEPS) == ["success"]*8 + ["failure"] + ["skipped"]*3
                 + ["failure", "skipped"] + ["success"]*3):
         digests = set()
         if current_code and policy_digest and git_text(root, "merge-base", reviewed, run["head_sha"]) == reviewed:
             digests.add(policy_digest)
-        if prior_admission and closure_matches(root, run["head_sha"], prior_admission["reviewed_source"]):
-            ancestor(root, prior_admission["reviewed_source"], run["head_sha"])
-            ancestor(root, prior_admission["reviewed_source"], reviewed)
+        if prior_gate:
             digests.add(prior_admission["policy_sha256"])
         require(digests, "UNKNOWN_RUNTIME_REFUSAL_SOURCE")
         verify_runtime_refusal(run, digests)
         return
-    require(current_code or prior_code or closure_matches(root, run["head_sha"], bootstrap_source), "UNKNOWN_PRIOR_CODE")
+    require(current_code or prior_code or prior_gate or closure_matches(root, run["head_sha"], bootstrap_source), "UNKNOWN_PRIOR_CODE")
     if not skipped_job(refusal):
         require((current_code or prior_code) and run["event"] == "workflow_dispatch"
                 and run["conclusion"] == refusal["conclusion"] == "failure"
@@ -812,7 +832,9 @@ def standing_slot(policy, env, now, current, history, root):
     require(all(re.fullmatch("[0-9a-f]{40}", policy[k]) for k in ("reviewed_source", "predecessor_source", "predecessor_commit"))
             and type(policy["predecessor_run_id"]) is int and policy["predecessor_run_id"] > 0, "UNBOUND_STANDING_SOURCE")
     day = operating_day(current)
-    release = dt.datetime.combine(day, dt.time(22), PACIFIC)
+    # Keep the event's Pacific budget day, even if GitHub queued the job.
+    # The 45-minute reserve and actual phase-fit checks still apply.
+    release = dt.datetime.combine(day + dt.timedelta(days=1), dt.time.min, PACIFIC)
     end = release - dt.timedelta(minutes=45)
     first_day = date_value(policy["first_day"])
     require(stamp(current["created_at"]) <= now, "DAILY_WINDOW_CLOSED")

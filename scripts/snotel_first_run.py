@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import time
+from zoneinfo import ZoneInfo
 
 REPO = 'dbo99/brim-live-data-feeds'
 WORKFLOW = '.github/workflows/build-snotel-sms-current-wy.yml'
@@ -40,7 +41,8 @@ SHARED_WORKFLOWS = {OPERATING_WORKFLOW_ID, 287560809, 288862661}
 SLOT_LENGTH = timedelta(hours=3)
 DAILY_CRON = '11 18 * * *'
 TERM_VERSION = 'snotel-successor-2'
-STANDING = 'snotel-standing-1'
+STANDING = 'snotel-standing-2'
+PACIFIC = ZoneInfo('America/Los_Angeles')
 BACKUP_CRON = '37 13 * * *'
 # The acknowledged manual predecessor and the closed commissioning slots.
 COMMISSIONING_WORKFLOW = 'f15565d1c62dcc576e82c2d0c06182f9850c8683'
@@ -100,7 +102,7 @@ def slot(policy, env, clock):
     standing = policy.get('version') == STANDING
     term = standing or policy.get('version') == TERM_VERSION
     if term:
-        fields = (fields - {'first_run'}) | {'daily_release_utc'}
+        fields = (fields - {'first_run'}) | {'daily_release_local' if standing else 'daily_release_utc'}
     if standing:
         fields.remove('slots')
         for field in ('prior_gate_source', 'prior_qualification_source'):
@@ -151,7 +153,10 @@ def slot(policy, env, clock):
                 'Scheduled slot')
     if term:
         require(event == 'schedule', 'Scheduled term only')
-        require(re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', policy['daily_release_utc']), 'Daily release')
+        if standing:
+            require(policy['daily_release_local'] == '00:00', 'Standing release must be Pacific midnight')
+        else:
+            require(re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', policy['daily_release_utc']), 'Daily release')
         first = (start - timedelta(hours=8, days=1)).date()
         year = first.year + (first.month >= 10)
         index = (clock - start).days
@@ -160,6 +165,13 @@ def slot(policy, env, clock):
         require(last_day.year + (last_day.month >= 10) == year, 'Annual preservation required')
         require(standing or index < policy['slots'], 'Outside authorized term')
         start += timedelta(days=index)
+        if standing:
+            # Midnight is a calendar boundary, not a fixed UTC offset. The
+            # authenticated creation time must also fit this slot in term_deliveries.
+            tomorrow = start.astimezone(PACIFIC).date() + timedelta(days=1)
+            end = datetime.combine(tomorrow, datetime.min.time(), PACIFIC).astimezone(timezone.utc)
+            require(start <= clock < end, 'Outside daily release window')
+            return index, start, end, first + timedelta(days=index)
         hour, minute = map(int, policy['daily_release_utc'].split(':'))
         end = start.replace(hour=hour, minute=minute)
         if end <= start:

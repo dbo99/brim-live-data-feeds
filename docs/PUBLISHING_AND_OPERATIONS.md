@@ -165,6 +165,27 @@ hosted canary described by the change. Do not change workflows back to
 
 ## Scheduled and manual execution
 
+The optional [external trigger](../ops/external-trigger/README.md) uses
+ordinary main dispatch. Its checked-in configuration is inactive. Native
+schedules remain enabled. A signal creates no extra daily allowance or
+entitlement to republish. For non-daily producers, the main preparation
+step reconciles overlapping automated requests before setup. A skipped
+opportunity is not a successful source check. The wind watchdog remains the
+only external entry for wind repair and queues checks without cancellation.
+
+The standing SNOTEL SMS policy `snotel-standing-2` uses
+`daily_release_local` set to Pacific midnight (`00:00`) instead of a fixed
+UTC close. Keep the 13:37 UTC opening, the authenticated creation day,
+preceding completed source day, 90-minute preparation and 25-minute
+publication margins, and actual job reserves. A queued event cannot cross
+into a new slot. Finite terms keep their original explicit release clocks.
+A source transition must retain the predecessor binding and any verified
+`prior_gate_source` required for provider-free refusal history.
+
+SWE already closes at Pacific midnight with strict 80, 50 and 20 minute
+start, acquisition and publication margins. External automation targets
+only 22:20 UTC. The earlier scheduled backup retains its deferral rule.
+
 Schedules are owned by the workflow files and summarized in
 [PRODUCTS.md](PRODUCTS.md). Treat cron as an opportunity. Measure actual event
 creation, runner start and remaining time for collection, validation, publication
@@ -840,7 +861,7 @@ publisher remain part of ordinary operation.
 
 #### Routine SCAN operation
 
-The independently revocable standing policy serves scheduled and manual refreshes. It uses `scan-standing-1` in
+The independently revocable standing policy serves scheduled and manual refreshes. It uses `scan-standing-2` in
 `SCAN_DAILY_PILOT_JSON` and matching `SCAN_NRCS_CLEARANCE` with value
 `schedule/standing/<policy-sha256>`. The owner approves the merged source,
 all 22 pins, exact manual predecessor run, source
@@ -874,8 +895,22 @@ published generation and intervening history. If that cutoff is already
 delivered, the event skips setup, reservation, acquisition and publication,
 even before the first acquisition day or after the acquisition window closes.
 New acquisition requires admission on the event’s own eligible Pacific day,
-before 21:15 with both headroom checks satisfied and release by 22:00. Missed triggers create no spend. A subsequent successful
+with more than 125 minutes before the next Pacific midnight at initial
+admission. Reservation needs more than 65 minutes before release and more
+than 20 minutes 30 seconds before acquisition closes at 23:15. Publication
+requires more than 30 minutes before midnight and the original predecessor.
+Missed triggers create no spend. A subsequent successful
 full-WY acquisition may supply genuine observations for earlier gaps.
+
+Preparation retains full history with an eight-minute checkout bound.
+Finalization and control upload require successful checkout. An earlier
+failed checkout can be recognized without a control archive only with its
+trusted execution closure, complete first-attempt job and step graph,
+skipped admission, reservation, collection and publication, and confirmed
+empty artifact inventory. For an earlier reviewed graph that also attempted
+finalization, authenticate the matching `prior_admission` closure separately
+from the last delivered generation. Never extend this rule to missing
+accounting after checkout.
 
 A manual private-custody refusal leaves the daily allowance available only
 when its trusted workflow and first-attempt jobs prove that preparation and

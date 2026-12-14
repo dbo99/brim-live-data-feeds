@@ -15,7 +15,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
 
+    outputs:
+      proceed: ${{ steps.trigger.outputs.proceed }}
     steps:
       - name: Check out latest branch tip
         uses: actions/checkout@v6
@@ -23,14 +26,24 @@ jobs:
           ref: ${{ github.ref }}
           fetch-depth: 0
 
+      - name: Check production opportunity
+        id: trigger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIM_TRIGGER_ACTOR_ID: ${{ vars.BRIM_TRIGGER_ACTOR_ID }}
+        run: node ops/external-trigger/receive.mjs
+
       - name: Prefer Canonical Ubuntu APT mirror with Azure fallback
+        if: steps.trigger.outputs.proceed == 'true'
         shell: bash
         run: sudo bash scripts/configure_apt_mirror_order.sh
 
       - name: Set up R
+        if: steps.trigger.outputs.proceed == 'true'
         uses: ./.github/actions/setup-r-hardened
 
       - name: Install Linux system libraries
+        if: steps.trigger.outputs.proceed == 'true'
         shell: bash
         run: |
           sudo apt-get update
@@ -40,6 +53,7 @@ jobs:
             libxml2-dev
 
       - name: Install R packages
+        if: steps.trigger.outputs.proceed == 'true'
         shell: Rscript {0}
         run: |
           install.packages(
@@ -48,6 +62,7 @@ jobs:
           )
 
       - name: Build isolated CoCoRaHS candidate
+        if: steps.trigger.outputs.proceed == 'true'
         shell: Rscript {0}
         env:
           COCORAHS_CA_DAILY_PRECIP_GEOJSON: ${{ runner.temp }}/cocorahs-candidate/candidate/docs/data/cocorahs_daily_precip_ca_latest.geojson
@@ -58,6 +73,7 @@ jobs:
           source("scripts/build_cocorahs_daily_precip_latest.R")
 
       - name: Validate and describe CoCoRaHS candidate artifact
+        if: steps.trigger.outputs.proceed == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -84,6 +100,7 @@ jobs:
             --allowlist docs/data/cocorahs_daily_precip_conus_latest_summary.json
 
       - name: Upload validated CoCoRaHS publication candidate
+        if: steps.trigger.outputs.proceed == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: cocorahs-candidate-${{ github.run_id }}-${{ github.run_attempt }}
@@ -92,7 +109,7 @@ jobs:
           retention-days: 2
 
   publish-to-main:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' && needs.prepare-candidate.outputs.proceed == 'true' }}
     needs: prepare-candidate
     runs-on: ubuntu-latest
     timeout-minutes: 15
