@@ -1,14 +1,17 @@
 {
   "layer": "Snow pillows / SWE current water-year trace",
-  "build_time_local": "2026-12-13 01:49 AM PST",
-  "build_date_local": "2026-12-13",
+  "build_time_local": "2026-12-14 02:08 AM PST",
+  "build_date_local": "2026-12-14",
   "local_time_zone": "America/Los_Angeles",
   "current_water_year": 2027,
   "fetch_start_date": "2026-10-01",
-  "fetch_end_date": "2026-12-12",
-  "current_wy_trace_rows": 20652,
+  "fetch_end_date": "2026-12-13",
+  "current_wy_trace_rows": 20812,
   "stations_with_trace_rows": 288,
-  "providers": ["cdec_snow_sensor", "nrcs_snotel"],
+  "providers": [
+    "cdec_snow_sensor",
+    "nrcs_snotel"
+  ],
   "cdec_raw_tail_days": 21,
   "cdec_trace_source_counts": [
     {
@@ -28,19 +31,19 @@
     }
   ],
   "refresh": {
-    "mode": "full",
-    "build_time_utc": "2026-12-13T09:49:53Z",
-    "last_known_good_provider_data_preserved": false,
+    "mode": "partial",
+    "build_time_utc": "2026-12-14T10:08:24Z",
+    "last_known_good_provider_data_preserved": true,
     "providers": {
       "nrcs_snotel": {
         "fetch_status": "success",
         "qa_status": "passed",
         "publication_action": "refreshed",
-        "fetch_started_at_utc": "2026-12-13T09:46:42Z",
-        "fetch_completed_at_utc": "2026-12-13T09:47:00Z",
-        "result_built_at_utc": "2026-12-13T09:49:52Z",
+        "fetch_started_at_utc": "2026-12-14T10:06:49Z",
+        "fetch_completed_at_utc": "2026-12-14T10:07:13Z",
+        "result_built_at_utc": "2026-12-14T10:08:22Z",
         "fresh_latest_rows": 175,
-        "fresh_trace_rows": 12023,
+        "fresh_trace_rows": 12183,
         "fresh_site_count": 165,
         "carried_forward_latest_rows": 0,
         "carried_forward_trace_rows": 0,
@@ -49,20 +52,20 @@
         "failure_reason": null
       },
       "cdec_snow_sensor": {
-        "fetch_status": "success",
-        "qa_status": "passed",
-        "publication_action": "refreshed",
-        "fetch_started_at_utc": "2026-12-13T09:47:00Z",
-        "fetch_completed_at_utc": "2026-12-13T09:49:51Z",
-        "result_built_at_utc": "2026-12-13T09:49:52Z",
-        "fresh_latest_rows": 129,
-        "fresh_trace_rows": 8629,
-        "fresh_site_count": 123,
-        "carried_forward_latest_rows": 0,
-        "carried_forward_trace_rows": 0,
-        "carried_forward_site_count": 0,
-        "last_successful_data_preserved": false,
-        "failure_reason": null
+        "fetch_status": "failed",
+        "qa_status": "not_run",
+        "publication_action": "carried_forward",
+        "fetch_started_at_utc": "2026-12-14T10:07:13Z",
+        "fetch_completed_at_utc": "2026-12-14T10:08:22Z",
+        "result_built_at_utc": "2026-12-14T10:08:22Z",
+        "fresh_latest_rows": 0,
+        "fresh_trace_rows": 0,
+        "fresh_site_count": 0,
+        "carried_forward_latest_rows": 129,
+        "carried_forward_trace_rows": 8629,
+        "carried_forward_site_count": 123,
+        "last_successful_data_preserved": true,
+        "failure_reason": "CDEC response directive is unknown; rows too low: 0 < 8115; sites too low: 0 < 119"
       }
     }
   }
