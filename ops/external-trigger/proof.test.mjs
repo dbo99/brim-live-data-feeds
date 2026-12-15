@@ -35,7 +35,7 @@ function fixture(options = {}) {
     const dst = new URL(url);
     calls.push(dst.pathname);
     assert.equal(dst.origin, 'https://api.github.com');
-    assert.equal(req.redirect, 'error');
+    assert.equal(req.redirect, 'manual');
     if (dst.pathname === '/app/installations/6/access_tokens') {
       assert.deepEqual(JSON.parse(req.body), {repository_ids:[repoId], permissions:{actions:'write'}});
       return Response.json({token:'private-fixture', expires_at:new Date(start+3600000).toISOString(),

@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {due, opportunity, feeds, repo, repoId, watchdog} from './registry.mjs';
-import {jwt, history, dispatch} from './github.mjs';
+import {jwt, installation, history, dispatch} from './github.mjs';
 import {decide} from './receive.mjs';
 
 const originalClock = Date.now;
@@ -16,7 +16,7 @@ const result = body => Response.json(body);
 let respond;
 globalThis.fetch = async (url, options) => {
   assert.equal(new URL(url).origin, 'https://api.github.com');
-  assert.equal(options.redirect, 'error');
+  assert.equal(options.redirect, 'manual');
   assert.equal(options.headers['X-GitHub-Api-Version'], '2026-03-10');
   assert.ok(options.signal instanceof AbortSignal);
   records.push([options.method, new URL(url).pathname]);
@@ -213,6 +213,15 @@ test('Pacific local clocks including DST and year crossing, UTC forecast opportu
   assert.equal(opportunity(feeds.cbrfc, Date.parse('2026-11-01T16:13Z')), Date.parse('2026-10-31T15:14Z'));
   for (const stamp of ['2026-09-30T20:18Z','2026-09-30T21:10Z','2026-10-01T02:18Z']) {
     assert.equal(due(config(['qpf']),Date.parse(stamp)).length,1);
+  }
+});
+
+test('installation requests never follow a redirect or issue a second request', async () => {
+  for (const status of [301,302,303,307,308]) {
+    records.length = 0;
+    respond = () => new Response(null, {status, headers:{Location:'https://redirect.invalid/never'}});
+    await assert.rejects(installation(env, now), /unexpected response/);
+    assert.deepEqual(records, [['POST','/app/installations/654/access_tokens']]);
   }
 });
 
