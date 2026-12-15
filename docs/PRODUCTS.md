@@ -553,8 +553,11 @@ ownership.
   continuity and an explicitly false `SCAN_PROVIDER_HOLD` before spending.
 - **Coordination and revocation:** Serialize SWE preparation. Before acquisition,
   inspect actual SWE, SCAN, SNOTEL SMS and CDEC reservoir preparation jobs.
-  A completed preparation may publish independently. An incomplete inventory
-  or unknown competing preparation blocks acquisition. A reservoir run on the
+  A completed preparation may publish independently. If an active-run listing
+  has inconsistent counts or moving rows, SWE may repeat the entire check once
+  within 45 seconds and only with sufficient job and release time. An incomplete
+  second inventory, excessive page, failed read or competing preparation blocks
+  acquisition. This does not retry spending or history reads. A reservoir run on the
   reviewed transport can prepare independently. Both feeds claim the protected
   CDEC control record immediately before their first covered transfer.
   Disable SWE and clear the term to revoke it. Jobs recheck workflow enablement

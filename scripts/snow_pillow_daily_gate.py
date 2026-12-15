@@ -2,11 +2,13 @@
 from datetime import date, datetime, time, timedelta, timezone
 from itertools import product
 from pathlib import Path
+from time import sleep
 from zoneinfo import ZoneInfo
 import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 
@@ -167,20 +169,47 @@ def controlled_reservoir(run, source):
                    "scripts/build_cdec_reservoir_latest.R", *SOURCE)
 
 
+class MovingInventory(ValueError):
+    """Only inconsistent active-run listings can justify a fresh sweep."""
+
+
 def nonconflict(run_id, get, source=None):
-    seen = set()
+    seen = {}
+    peer_reads = 0  # At most ten job inventories beyond the 20 run listings.
+
     states = ("queued", "in_progress", "requested", "waiting", "pending")
     for workflow, status in product(sorted(SHARED), states):
         path = f"actions/workflows/{workflow}/runs?per_page=100&status={status}"
-        for run in complete(get(path), "workflow_runs"):
-            require(run["workflow_id"] == workflow and run["status"] == status
-                    and run["id"] not in seen, "Inconsistent shared workflow inventory")
-            seen.add(run["id"])
+        label = f"workflow={workflow} status={status}"
+        page = get(path)
+        require(isinstance(page, dict), f"Incomplete GitHub inventory: malformed {label}")
+        rows, total = page.get("workflow_runs"), page.get("total_count")
+        require(isinstance(rows, list) and type(total) is int and total >= 0
+                and all(isinstance(r, dict) and type(r.get("id")) is int and r["id"] > 0
+                        for r in rows), f"Incomplete GitHub inventory: malformed {label}")
+        unique = len({r["id"] for r in rows})
+        counts = f"{label} returned={len(rows)} unique={unique} expected={total}"
+        require(max(total, len(rows)) <= 100, f"Incomplete GitHub inventory: excessive {counts}")
+        mismatch = None
+        if not unique == len(rows) == total:
+            mismatch = f"Incomplete GitHub inventory: {counts}"
+        # Never discard a known competitor just because its page was inconsistent.
+        for run in rows:
+            identity = (workflow, run.get("head_sha"), run.get("run_attempt"))
+            require(run.get("workflow_id") == workflow and run.get("status") in states
+                    and (run["id"] != run_id or workflow == SWE_ID)
+                    and seen.get(run["id"], identity) == identity,
+                    f"Inconsistent shared workflow identity: {counts}")
+            if run["status"] != status or run["id"] in seen:
+                mismatch = mismatch or f"Inconsistent shared status or repeated run: {counts}"
+            seen[run["id"]] = identity
             if run["id"] == run_id or controlled_reservoir(run, source):
                 continue
-            if status != "in_progress" and queued_under_lock(run, source):
+            if run["status"] != "in_progress" and queued_under_lock(run, source):
                 continue
             # Unknown workflow versions need positive job-level release evidence.
+            peer_reads += 1
+            require(peer_reads <= 10, f"Shared inventory read limit: {label}")
             peer_jobs = jobs(run, get)
             prep = [j for j in peer_jobs if j["name"] == "prepare-candidate"]
             if (len(prep) == 1 and prep[0]["status"] in ("pending", "waiting", "queued")
@@ -194,7 +223,39 @@ def nonconflict(run_id, get, source=None):
                     and prep[0]["conclusion"] in {"success", "skipped"}
                     and all(j["status"] == "completed" or j["name"] == "publish-to-main"
                             for j in peer_jobs),
-                    "Competing or unknown provider preparation")
+                    f"Competing or unknown provider preparation: {label}")
+        if mismatch:
+            raise MovingInventory(mismatch)
+
+
+def check_shared_activity(current, get, source, day):
+    try:
+        return nonconflict(current["id"], get, source)
+    except MovingInventory as error:
+        print(f"SWE active inventory changed: {error}", file=sys.stderr)
+
+    # One independent sweep, including its job-budget check, in the Linux gate
+    # process. Bound the entire extension, even during a slow gh or git call.
+    def expired(*_):
+        raise TimeoutError("SWE active inventory refresh expired")
+
+    seconds = 45
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.alarm(seconds)
+    try:
+        end = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+        require_headroom(day, "acquire", end)
+        prep, = [j for j in jobs(current, get) if j["name"] == "prepare-candidate"]
+        # Leave 25 minutes for the build and five for binding and validation.
+        started = utc(prep["started_at"])
+        require(prep["status"] == "in_progress" and started <= datetime.now(timezone.utc).timestamp()
+                and end.timestamp() < started + 30 * 60,
+                "Insufficient SWE preparation headroom for inventory refresh")
+        sleep(1)
+        nonconflict(current["id"], get, source)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def waiting_for_swe_lock(run, get, source):
@@ -687,7 +748,7 @@ def main(phase):
     else:
         require(phase == "start", f"SWE {phase} refused: {decision}")
     if phase == "acquire":
-        nonconflict(run_id, github, source)
+        check_shared_activity(current, github, source, budget_day)
         # The supervisor authenticates a provider-local hold immediately before
         # starting the child. An owned or unclassified record still stops preparation.
         _, state = GitRecord(lambda method, path: github(path)).read()

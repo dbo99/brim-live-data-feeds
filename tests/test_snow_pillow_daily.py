@@ -237,6 +237,115 @@ class DailySlot(unittest.TestCase):
                 gate.nonconflict(13, get)
 
 
+class ActiveInventory(unittest.TestCase):
+    def setUp(self):
+        self.current = dict(id=13, head_sha="a"*40, run_attempt=1)
+        self.now = datetime(2026, 12, 15, 22, 25, tzinfo=timezone.utc)
+        self.day = self.now.date()
+        self.prep = dict(id=14, run_id=13, head_sha="a"*40, run_attempt=1,
+                         name="prepare-candidate", status="in_progress", started_at=self.now.isoformat())
+        self.prefix = f"actions/workflows/{gate.SWE_ID}/runs?per_page=100&status="
+        self.run = dict(self.current, workflow_id=gate.SWE_ID, status="queued")
+        self.reads = []
+        self.empty = dict(total_count=0, workflow_runs=[])
+        self.bad = dict(total_count=1, workflow_runs=[])
+
+    def check(self, *pages):
+        self.reads.clear()
+
+        def get(path):
+            self.reads.append(path)
+            if path == "actions/runs/13/jobs?filter=all&per_page=100":
+                return dict(total_count=1, jobs=[self.prep])
+            if path == self.prefix + "queued":
+                return pages[self.reads.count(path) - 1]
+            if path == self.prefix + "in_progress" and len(pages) == 3:
+                return pages[2]
+            return self.empty
+
+        with patch.object(gate, "datetime", wraps=datetime) as clock, patch.object(gate, "sleep"):
+            clock.now.return_value = self.now
+            gate.check_shared_activity(self.current, get, None, self.day)
+
+    def test_one_fresh_sweep_after_moving_inventory(self):
+        self.check(self.empty)
+        baseline = self.reads.copy()
+        self.assertEqual(len(baseline), 20)
+        one = dict(total_count=1, workflow_runs=[self.run])
+        moving = dict(total_count=1, workflow_runs=[dict(self.run, status="in_progress")])
+        for pages in [(self.bad, self.empty), (dict(total_count=2, workflow_runs=[self.run]*2), one),
+                      (one, self.empty, moving), (moving, one)]:
+            with self.subTest(first=pages[0]):
+                self.check(*pages)
+                self.assertEqual(self.reads[-20:], baseline)
+                self.assertEqual(self.reads.count(baseline[0]), 2)
+
+    def test_persistent_mismatch_and_fixed_limits(self):
+        with self.assertRaisesRegex(ValueError, "workflow=288862661 status=queued returned=0 unique=0 expected=1"):
+            self.check(self.bad, self.bad)
+        self.assertEqual(self.reads.count(self.prefix + "queued"), 2)
+        with self.assertRaisesRegex(ValueError, "excessive"):
+            self.check(dict(total_count=101, workflow_runs=[]))
+        self.assertEqual(self.reads.count(self.prefix + "queued"), 1)
+        for offset, reason in ((timedelta(minutes=30), "preparation"), (timedelta(), "acquire")):
+            self.prep["started_at"] = (self.now - offset).isoformat()
+            if not offset:
+                self.now += timedelta(hours=23, minutes=4, seconds=30)
+            with self.assertRaisesRegex(ValueError, reason):
+                self.check(self.bad)
+
+    def test_no_refresh_for_conflict_or_read_refusal(self):
+        for count in (1, 2):
+            peer = dict(self.run, id=22, status="in_progress")
+            job = dict(self.prep, run_id=22)
+            def get(path):
+                if "/jobs?" in path:
+                    self.assertIn("runs/22/", path)
+                    return dict(total_count=1, jobs=[job])
+                if path == self.prefix + "in_progress":
+                    return dict(total_count=count, workflow_runs=[peer])
+                return self.empty
+            with self.assertRaisesRegex(ValueError, "Competing"):
+                gate.check_shared_activity(self.current, get, None, self.day)
+        for error in (subprocess.CalledProcessError(1, "gh"), subprocess.TimeoutExpired("gh", 15)):
+            with patch.object(gate, "github", side_effect=error) as get:
+                with self.assertRaises(type(error)):
+                    gate.check_shared_activity(self.current, get, None, self.day)
+                get.assert_called_once()
+
+    def test_peer_reads_are_bounded_and_no_history_retry(self):
+        peers = [dict(self.run, id=i, status="in_progress") for i in range(20, 31)]
+
+        def get(path):
+            self.reads.append(path)
+            if "/jobs?" in path:
+                job = dict(self.prep, run_id=int(path.split("/")[2]), status="completed", conclusion="success")
+                return dict(total_count=1, jobs=[job])
+            if path == self.prefix + "in_progress":
+                return dict(total_count=len(peers), workflow_runs=peers)
+            return self.empty
+
+        with self.assertRaisesRegex(ValueError, "Shared inventory read limit"):
+            gate.check_shared_activity(self.current, get, None, self.day)
+        self.assertEqual(sum("/jobs?" in p for p in self.reads), 10)
+        with self.assertRaisesRegex(ValueError, "Incomplete GitHub inventory") as failure:
+            gate.complete(dict(total_count=1, artifacts=[]), "artifacts")
+        self.assertNotIsInstance(failure.exception, gate.MovingInventory)
+
+    def test_refresh_deadline_covers_job_read_and_restores_handler(self):
+        previous = gate.signal.getsignal(gate.signal.SIGALRM)
+        def get(path):
+            if "/jobs?" in path:
+                gate.signal.raise_signal(gate.signal.SIGALRM)
+            return self.bad
+        with patch.object(gate, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = self.now
+            with self.assertRaisesRegex(TimeoutError, "refresh expired"):
+                gate.check_shared_activity(self.current, get, None, self.day)
+        self.assertEqual(gate.signal.getsignal(gate.signal.SIGALRM), previous)
+        self.assertEqual(gate.signal.alarm(0), 0)
+
+
 class GenerationChain(unittest.TestCase):
     def setUp(self):
         area = tempfile.TemporaryDirectory()
