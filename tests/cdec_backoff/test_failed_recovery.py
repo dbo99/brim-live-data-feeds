@@ -40,6 +40,11 @@ class FailureRecovery(unittest.TestCase):
                     changed.add(path)
                     self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
                     changed.clear()
+            release = jobs.PR122_SOURCE
+            self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
+            changed.add("scripts/snow_pillow_daily_gate.py")
+            self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
+            changed.clear()
             release = jobs.PR107_SOURCE
             self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
             release = jobs.PR104_SOURCE
