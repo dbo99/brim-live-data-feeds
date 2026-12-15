@@ -15,7 +15,10 @@ export async function prove(event, env) {
   const start = Number(config.window.slice(0, 13));
   const d = new Date(start);
   const cron = `${d.getUTCMinutes()} ${d.getUTCHours()} ${d.getUTCDate()} ${d.getUTCMonth()+1} *`;
-  if (start % 60000 || start !== event.scheduledTime || cron !== event.cron
+  // Cloudflare can timestamp a tick partway through its UTC minute.
+  // Only normalize the event for matching. Both deadlines stay anchored to start.
+  if (start % 60000 || !Number.isSafeInteger(event.scheduledTime)
+      || Math.floor(event.scheduledTime / 60000) * 60000 !== start || cron !== event.cron
       || invoked < start || invoked >= start + 60000) return result;
 
   try {

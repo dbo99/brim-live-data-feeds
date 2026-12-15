@@ -8,8 +8,8 @@ import {feeds, repo, repoId} from './registry.mjs';
 
 const file = 'qa-external-trigger.yml';
 const path = '.github/workflows/' + file;
-const start = Date.UTC(2027, 0, 4, 2, 3);
-const event = {scheduledTime: start, cron: '3 2 4 1 *'};
+const start = Date.UTC(2026, 11, 15);
+const event = {scheduledTime: start, cron: '0 0 15 12 *'};
 const sha = 'a'.repeat(40);
 const leaves = [[path, '100644', sha]];
 const source = createHash('sha256').update(JSON.stringify(leaves)).digest('hex');
@@ -58,6 +58,45 @@ function fixture(options = {}) {
   };
   return calls;
 }
+
+test('scheduled entry keeps the raw event and invocation clocks inside the same UTC minute', async () => {
+  for (const [offset, arrival] of [[0, 100], [48000, 48783], [48774, 48783], [59999, 59999]]) {
+    const calls = fixture();
+    Date.now = () => start + arrival;
+    let result, disabled = false;
+    console.log = line => { result = JSON.parse(line); };
+    await handler.scheduled({...event, scheduledTime:start + offset, noRetry(){ disabled = true; }}, env);
+    assert.equal(disabled, true);
+    assert.equal(result.status, 'created');
+    assert.equal(result.scheduled, start + offset);
+    assert.equal(result.invoked, start + arrival);
+    assert.equal(result.sent, start + arrival);
+    assert.deepEqual(calls.filter(p => p.endsWith('/dispatches')),
+      ['/repos/' + repo + '/actions/workflows/' + file + '/dispatches']);
+  }
+});
+
+test('invalid and out-of-minute timestamps never reach authentication', async () => {
+  const calls = fixture();
+  for (const scheduledTime of [undefined, null, String(start), NaN, Infinity, -Infinity,
+    start + 0.5, start - 1, start + 60000, Date.UTC(2027, 11, 15)]) {
+    assert.equal((await prove({...event, scheduledTime}, env)).status, 'inactive');
+  }
+  assert.equal((await prove({cron:event.cron}, env)).status, 'inactive');
+  assert.equal(calls.length, 0);
+});
+
+test('a sub-minute event cannot shift the entry or pre-POST deadline', async () => {
+  const late = {...event, scheduledTime:start + 48000};
+  const calls = fixture({slow:true});
+  Date.now = () => start + 60000;
+  assert.equal((await prove(late, env)).status, 'inactive');
+  assert.equal(calls.length, 0);
+  Date.now = () => start + 48783;
+  assert.equal((await prove(late, env)).status, 'expired');
+  assert.equal(calls.length, 2);
+  assert.ok(!calls.some(p => p.endsWith('/dispatches')));
+});
 
 test('inactive, wrong occurrence, wrong target and expired never mint', async () => {
   const calls = fixture();
