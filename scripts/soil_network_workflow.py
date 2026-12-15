@@ -409,9 +409,19 @@ def _snotel_finish(root, destination, groups, plan, captures, prior, trust, sour
     return d
 
 
+def snotel_query_clock(started, slot_start, window_end):
+    """A delayed child's retrieval time cannot move the admitted fixed-PST cutoff."""
+    if slot_start is None:
+        return started
+    start, now, end = map(ops.time, (slot_start, started, window_end))
+    ops.require(start <= now < end and (end-start).total_seconds() <= 86400
+                and slot_start.endswith('T13:37:00Z'), 'Invalid standing query clock')
+    return slot_start if now.date() > start.date() and now.hour >= 8 else started
+
+
 def snotel_prepare(reader, root, *, source_sha, prior_commit, catalog_sha256, roster_sha256,
                    acquire=False, publish=False, bootstrap=False, release_approved=False,
-                   budget=None, window_end=None, clock=snotel_now, monotonic=time.monotonic,
+                   budget=None, window_end=None, slot_start=None, clock=snotel_now, monotonic=time.monotonic,
                    opener=None, transport_wall=time.time):
     """Only the injected opener seam permits synthetic execution; CLI has no such switch.
 
@@ -444,7 +454,9 @@ def snotel_prepare(reader, root, *, source_sha, prior_commit, catalog_sha256, ro
         source_pins = reader.source(source_sha)
         prior, trust = reader.product(prior_commit, bootstrap=bootstrap)
         groups = snotel_catalog(reader, source_sha, catalog_sha256, roster_sha256, synthetic=synthetic)
-        plan = ss.plan_current_wy(started, groups, expected_roster_sha256=roster_sha256)
+        as_of = snotel_query_clock(started, slot_start, window_end)
+        plan = ss.plan_current_wy(as_of, groups, expected_roster_sha256=roster_sha256)
+        ss.check_run_year(plan, started)
         bound = dict(version=SNOTEL_RUN_VERSION, source_sha=source_sha, source_pins=source_pins,
             prior_commit=prior_commit, prior_binding=trust, bootstrap=bootstrap, synthetic=synthetic,
             catalog_sha256=catalog_sha256, roster_sha256=roster_sha256, limits=budget, plan=plan)
@@ -668,7 +680,7 @@ def main():
         a.add_argument('--'+name,required=True)
     for name in ('acquire','publish','bootstrap','release-approved'):
         a.add_argument('--'+name,action='store_true')
-    a.add_argument('--budget-json');a.add_argument('--window-end')
+    a.add_argument('--budget-json');a.add_argument('--window-end');a.add_argument('--slot-start')
     a=s.add_parser('snotel-rebuild', help='Saved complete lanes only; never resumes acquisition')
     for name in ('repo','root','destination','run-sha256','capture-manifest-sha256'):a.add_argument('--'+name,required=True)
     a=s.add_parser('snotel-acknowledge')
@@ -700,7 +712,7 @@ def main():
         r=snotel_prepare(reader,a.root,source_sha=a.source_sha,prior_commit=a.prior_commit,
             catalog_sha256=a.catalog_sha256,roster_sha256=a.roster_sha256,acquire=a.acquire,
             publish=a.publish,bootstrap=a.bootstrap,release_approved=a.release_approved,
-            budget=json.loads(a.budget_json) if a.budget_json else None,window_end=a.window_end)
+            budget=json.loads(a.budget_json) if a.budget_json else None,window_end=a.window_end,slot_start=a.slot_start)
         # A public log contains only this positive summary, never requests/metadata/errors.
         print(json.dumps({k:r[k] for k in ('status','candidate_ready','synthetic','attempts')}))
         return 2 if r['status']=='HELD' else 0

@@ -479,7 +479,7 @@ def renewable_slot(policy, env, now, current, history, *, root, manual, predeces
     return cutoff.isoformat(), end, release
 
 
-STANDING = "scan-standing-2"
+STANDING = "scan-standing-3"
 RECENT = f"actions/workflows/{WORKFLOW_ID}/runs?per_page=100"
 WORKFLOW_STATE = f"actions/workflows/{WORKFLOW_ID}"
 TRIGGERS = ("30 14 * * *", "43 19 * * *")
@@ -834,7 +834,10 @@ def standing_slot(policy, env, now, current, history, root):
     day = operating_day(current)
     # Keep the event's Pacific budget day, even if GitHub queued the job.
     # The 45-minute reserve and actual phase-fit checks still apply.
-    release = dt.datetime.combine(day + dt.timedelta(days=1), dt.time.min, PACIFIC)
+    # The next primary supersedes this day. Do not carry a WY across October 1.
+    release = dt.datetime.combine(day + DAY, dt.time(14, 30), dt.timezone.utc)
+    if (day.month, day.day) == (9, 30):
+        release = dt.datetime.combine(day + DAY, dt.time.min, PACIFIC)
     end = release - dt.timedelta(minutes=45)
     first_day = date_value(policy["first_day"])
     require(stamp(current["created_at"]) <= now, "DAILY_WINDOW_CLOSED")
@@ -878,7 +881,7 @@ def standing_slot(policy, env, now, current, history, root):
                    not_after_utc=end.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                    release_not_after_utc=release.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), budgets=BUDGETS)
     if delivered < cutoff:
-        require(first_day <= day == now.astimezone(PACIFIC).date() and now < end, "DAILY_WINDOW_CLOSED")
+        require(first_day <= day and now < end, "DAILY_WINDOW_CLOSED")
         shared_provider_available(root, policy["reviewed_source"])
     return receipt
 

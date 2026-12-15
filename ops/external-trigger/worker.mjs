@@ -16,12 +16,14 @@ function visible(rows, route) {
   });
 }
 
-async function wake(route, token, limit) {
+async function wake(route, token, limit, clocks) {
   const rows = await history(route.workflow, token, route.slot);
   if (visible(rows, route)) return 'existing-run';
-  if (Date.now() >= limit) return 'expired-tick';
+  const send = Date.now();
+  if (send < clocks.scheduled || send >= limit) return 'expired-tick';
   let id;
   try {
+    clocks.request = send;
     id = await dispatch(route, token);
   } catch {
     // The server may have accepted a POST whose response was lost.
@@ -33,17 +35,19 @@ async function wake(route, token, limit) {
   if (created.id !== id || created.path !== '.github/workflows/' + route.workflow
       || created.head_branch !== 'main' || created.event !== 'workflow_dispatch'
       || created.repository?.id !== repoId || created.actor?.type !== 'Bot'
-      || created.run_attempt !== 1) return 'accepted-unconfirmed';
+      || (route.actor && created.actor.id !== route.actor) || created.run_attempt !== 1) return 'accepted-unconfirmed';
   return 'created-' + id;
 }
 
 export async function tick(time, env, log = console.log) {
+  if (!Number.isSafeInteger(time) || time <= 0) return;
   const start = Math.floor(time / minute) * minute;
   const now = Date.now();
-  if (!Number.isFinite(start) || start > now || now - start >= minute) return;
+  if (time > now) return;
+  const limit = route => route.until ?? start + minute;
   let routes;
   try {
-    routes = due(env.TRIGGERS, start);
+    routes = due(env.TRIGGERS, start).filter(route => now < limit(route));
   } catch {
     log('invalid-trigger-config');
     return;
@@ -57,15 +61,21 @@ export async function tick(time, env, log = console.log) {
     return;
   }
   await Promise.all(routes.map(async route => {
+    const clocks = {scheduled: time, invoked: now};
     let status;
     try {
-      status = await wake(route, token, start + minute);
+      status = await wake(route, token, limit(route), clocks);
     } catch {
       status = 'read-or-confirmation-deferred';
     }
-    log(route.workflow, route.slot, status);
+    log(route.workflow, route.slot, clocks, status);
   }));
 }
 
 // No HTTP endpoint, alarm, queue consumer, mutable worker state or timer.
-export default {scheduled(event, env) { return tick(event.scheduledTime, env); }};
+export default {
+  scheduled(event, env) {
+    event.noRetry?.();
+    return tick(event.scheduledTime, env);
+  },
+};
