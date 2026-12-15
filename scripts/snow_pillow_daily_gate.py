@@ -123,10 +123,14 @@ def slot(env, now, created):
 
 
 def require_headroom(day, phase, now):
-    release = datetime.combine(day + timedelta(days=1), time.min, PACIFIC)
+    # The authenticated creation day owns every phase, including queued publication.
+    tomorrow = day + timedelta(days=1)
+    release = datetime.combine(tomorrow, time(22, 20), timezone.utc)
+    if (tomorrow.month, tomorrow.day) == (10, 1):
+        release = datetime.combine(tomorrow, time.min, PACIFIC)
     require(now + timedelta(minutes={
         "start": 80, "acquire": 50, "publish": 20
-    }[phase]) < release, f"Insufficient SWE {phase} headroom before Pacific midnight for {day}")
+    }[phase]) < release, f"Insufficient SWE {phase} headroom before release for {day}")
 
 
 def github(endpoint):

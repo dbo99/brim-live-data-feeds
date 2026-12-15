@@ -9,7 +9,12 @@ The checked-in Wrangler configuration has no cron, no enrollment and a default o
 
 Treat `wrangler.json` as the sole deployment configuration. One UTC
 `* * * * *` trigger covers all opportunities in [the registry](registry.mjs).
-Each minute checks only the slots due now. A tick a minute late is discarded.
+Select only the original scheduled UTC minute. Never scan for missed ticks.
+For SNOTEL, SCAN and SWE, a late invocation remains usable until that feed's
+next external opportunity, checked again after history and before sending.
+The seven-minute native lead shifts both edges. Other routes expire at the
+end of their scheduled minute. The Worker logs scheduled, invocation and
+request times in Unix milliseconds, and checks the returned run's bot ID.
 Declare production names in `vars.TRIGGERS.enroll`. Set `default` and
 `overrides` there. Enrollment is required even when the default is on.
 
@@ -24,12 +29,21 @@ and credential review would replace the corresponding Wrangler sections with
 {
   "triggers": {"crons": ["* * * * *"]},
   "vars": {"TRIGGERS": {
-    "default": "cloudflare_primary",
-    "enroll": ["scan", "snotel", "swe", "reservoirs"],
-    "overrides": {}
+    "default": "off",
+    "actor": 12345,
+    "enroll": ["snotel", "scan", "swe"],
+    "overrides": {"snotel": "cloudflare_primary", "scan": "cloudflare_primary", "swe": "cloudflare_primary"}
   }}
 }
 ```
+
+Replace the illustrative actor with the verified App bot user ID.
+Native, App and operator starts share one allowance. SCAN and SWE retain
+the Pacific creation day and its cutoff through the next day's primary
+(14:30 and 22:20 UTC respectively). SNOTEL uses the 13:37 UTC slot containing
+creation. Its query stays on that slot's original completed source date even
+after fixed-PST midnight. Actual phase reserves, job limits, publication
+checks and water-year boundaries still apply. No external early SWE route.
 
 Omit Reservoirs until the existing controller authenticates the previous owner
 against the integrated source. A previous Reservoirs terminal record checks
@@ -90,8 +104,10 @@ mandatory Metadata read. Actions write is broader than dispatch. Grant no
 Contents write, administration or provider permissions. Keep the numeric
 App ID, installation ID and unencrypted PKCS#8 PEM **only** in encrypted
 Worker secret bindings `APP_ID`, `INSTALLATION_ID`, `APP_KEY`. Never
-commit a local secret file. Pin the separate numeric bot user ID in GitHub
-repository variable `BRIM_TRIGGER_ACTOR_ID` before enabling the Worker.
+commit a local secret file. For the standing-only group pin the bot ID in
+`vars.TRIGGERS.actor`. Leave `BRIM_TRIGGER_ACTOR_ID` absent. That repository
+variable activates the generic receiver on unrelated native routes and
+requires separate review before any generic enrollment.
 Confirm the real actor and job-token read permissions under hosted execution.
 The receiver uses only the existing GitHub job token for its narrow reads.
 
@@ -117,23 +133,3 @@ and native Web Crypto. Use an egress-denied environment. Verify the account's
 [limits](https://developers.cloudflare.com/workers/platform/limits/) and
 [secret bindings](https://developers.cloudflare.com/workers/configuration/secrets/)
 before any separately approved deployment.
-
-## One scheduled diagnostic
-
-The owner can separately authorize [the proof entry](proof.mjs) for one
-UTC minute against the [manual check](../../.github/workflows/qa-external-trigger.yml).
-Use an isolated temporary config on the same Worker, no HTTP routes and
-one day/month UTC cron. Keep the production config off. The proof requires
-a fresh workflow with no runs. Set `PROOF.actor` to the decimal bot user ID
-and `PROOF.window` to the minute's Unix milliseconds, a random 32-character
-lowercase hex nonce and the source SHA-256, separated by slashes. Mirror them
-in `BRIM_TRIGGER_PROOF_ACTOR_ID` and `BRIM_TRIGGER_PROOF_WINDOW` only.
-The fingerprint hashes compact JSON of sorted path, mode and object ID
-triples for all leaves outside `docs/data/`. These identifiers are public.
-
-Allow for cron propagation. Compare logging times with independent native
-run and job times. Check for duplicate invocations and runs even on success.
-Never resend on ambiguity. After the result or expiry, clear cron, restore
-the off entry, verify the live settings and remove both proof variables.
-Retire this diagnostic at the first approved production commissioning or
-standing cutover. It proves no provider delivery or ongoing reliability.

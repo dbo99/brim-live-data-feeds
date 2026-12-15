@@ -766,8 +766,8 @@ class StandingTests(unittest.TestCase):
     def test_undelivered_cutoff_requires_open_event_day(self):
         self.current["created_at"] = "2026-12-05T18:00:00Z"
         for first, clock in (("2026-12-06", "2026-12-05T18:10:00Z"),
-                             ("2026-12-05", "2026-12-06T07:15:00Z"),
-                             ("2026-12-05", "2026-12-06T08:00:00Z")):
+                             ("2026-12-05", "2026-12-06T13:45:00Z"),
+                             ("2026-12-05", "2026-12-06T14:30:00Z")):
             with self.subTest(first=first, clock=clock), patch.dict(self.policy, first_day=first), \
                     patch.object(g, "shared_provider_available") as peers:
                 with self.assertRaisesRegex(g.Refused, "DAILY_WINDOW_CLOSED"):
@@ -888,7 +888,7 @@ class StandingTests(unittest.TestCase):
     def test_delayed_backup_missed_days_revocation_and_source(self):
         receipt = self.admit()
         self.assertEqual((receipt["predecessor_commit"],receipt["source_cutoff_date"]),(self.base,"2026-12-04"))
-        self.assertEqual(receipt["release_not_after_utc"],"2026-12-06T08:00:00Z")
+        self.assertEqual(receipt["release_not_after_utc"],"2026-12-06T14:30:00Z")
         for env in ({"SCAN_PROVIDER_HOLD":"true"},{"SCAN_NRCS_CLEARANCE":""},{"SCAN_SCHEDULE":"unknown"}):
             with self.assertRaises(g.Refused): self.admit(**env)
         self.workflow_state="disabled_manually"
@@ -953,16 +953,66 @@ class StandingTests(unittest.TestCase):
         with patch.dict(prior, policy_sha256="f"*64), self.assertRaisesRegex(g.Refused, "UNBOUND_PRODUCT"):
             prove()
 
+    def test_creation_day_survives_midnight_and_dst_without_renewal(self):
+        for day, hour in (("2026-12-13", 6), ("2027-03-14", 6), ("2027-11-07", 5)):
+            start = g.stamp(day + f"T{hour:02}:00:00Z")
+            self.current["created_at"] = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+            with patch.dict(self.current, event="workflow_dispatch"):
+                grant = self.admit(start + dt.timedelta(hours=4), GITHUB_EVENT_NAME="workflow_dispatch",
+                                   SCAN_SCHEDULE="", SCAN_REQUESTED_CUTOFF="")
+            self.assertEqual(grant["release_not_after_utc"], day+"T14:30:00Z")
+            self.assertEqual(grant["source_cutoff_date"], str(start.date()-2*g.DAY))
+            self.current["created_at"] = day + "T10:00:00Z"
+            self.assertEqual(self.admit()["source_cutoff_date"], str(start.date()-g.DAY))
+        self.current["created_at"] = "2027-10-01T05:00:00Z"
+        with self.assertRaisesRegex(g.Refused, "DAILY_WINDOW_CLOSED"):
+            self.admit(g.stamp("2027-10-01T07:01:00Z"))
+        self.current["created_at"] = "2027-10-01T07:01:00Z"
+        with self.assertRaisesRegex(g.Refused, "CUTOFF_PRECEDES_CURRENT_WY"):
+            self.admit()
+
+    def test_overnight_publication_checks_original_cutoff_and_actual_reserve(self):
+        from contextlib import chdir
+        from scan_soil_moisture_publisher import SUMMARY_PATH, TRACE_SUMMARY_PATH
+        self.current["created_at"] = "2026-12-13T06:00:00Z"
+        grant = self.admit(g.stamp("2026-12-13T10:00:00Z"))
+        folder = self.root/"scan-soil-moisture-candidate"
+        for path in (SUMMARY_PATH, TRACE_SUMMARY_PATH):
+            target = folder/"candidate"/path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps({"source_cutoff_date":"2026-12-11"}))
+        (folder/"candidate-metadata.json").write_text(json.dumps({
+            "files":[{"path":str(p),"sha256":"c"*64} for p in self.paths]}))
+        env = dict(self.standing_env(), RUNNER_TEMP=str(self.root), SCAN_ADMITTED_DIGEST=self.digest,
+                   SCAN_ADMITTED_PREDECESSOR=self.base, SCAN_ADMITTED_CUTOFF=grant["source_cutoff_date"],
+                   SCAN_RELEASE_NOT_AFTER=grant["release_not_after_utc"])
+        block = (ROOT/g.WORKFLOW).read_text().split("<<'PYDEADLINE'")[1].split("PYDEADLINE")[0]
+        import textwrap
+        class Clock(dt.datetime):
+            instant = g.stamp("2026-12-13T10:20:00Z")
+            @classmethod
+            def now(cls, tz=None):
+                return cls.instant
+        with chdir(self.root), patch.dict(os.environ, env), patch.object(dt, "datetime", Clock), \
+                patch.object(sys, "argv", ["guard", "publication"]):
+            exec(textwrap.dedent(block), {})
+            g.main()
+            Clock.instant = g.stamp("2026-12-13T14:00:00Z")
+            with self.assertRaisesRegex(AssertionError, "fit unavailable"):
+                exec(textwrap.dedent(block), {})
+        receipt = json.loads((self.root/"scan-control/approval-publication.json").read_text())
+        self.assertEqual(receipt["status"], "PUBLICATION_VERIFIED")
+
     def test_late_same_day_retains_budget_and_publication_reserve(self):
         self.current["created_at"] = "2026-12-13T05:41:24Z"
         now = g.stamp("2026-12-13T05:45:05Z")
         receipt = self.admit(now)
         self.assertEqual(receipt["source_cutoff_date"], "2026-12-11")
-        self.assertEqual(receipt["not_after_utc"], "2026-12-13T07:15:00Z")
-        self.assertEqual(receipt["release_not_after_utc"], "2026-12-13T08:00:00Z")
+        self.assertEqual(receipt["not_after_utc"], "2026-12-13T13:45:00Z")
+        self.assertEqual(receipt["release_not_after_utc"], "2026-12-13T14:30:00Z")
         self.assertGreater(g.stamp(receipt["release_not_after_utc"]) - now, dt.timedelta(minutes=125))
         self.current["created_at"] = "2027-05-01T04:05:00Z"
-        self.assertEqual(self.admit()["release_not_after_utc"], "2027-05-01T07:00:00Z")
+        self.assertEqual(self.admit()["release_not_after_utc"], "2027-05-01T14:30:00Z")
 
     def test_checkout_requires_positive_graph_and_empty_inventory(self):
         failed = self.run_row(2, "2026-12-03", "schedule", self.base)

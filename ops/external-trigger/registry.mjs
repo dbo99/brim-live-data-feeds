@@ -70,7 +70,7 @@ export function due(config, tick) {
   const {enroll, overrides} = config;
   if (!modes.has(config.default) || !Array.isArray(enroll) || !overrides || Array.isArray(overrides)
       || typeof overrides !== 'object' || new Set(enroll).size !== enroll.length
-      || Object.keys(config).some(k => !['default', 'enroll', 'overrides'].includes(k))
+      || Object.keys(config).some(k => !['default', 'enroll', 'overrides', 'actor'].includes(k))
       || enroll.some(k => typeof k !== 'string' || !Object.hasOwn(feeds,k))
       || Object.keys(overrides).some(k => !enroll.includes(k) || !modes.has(overrides[k]))) {
     throw Error('invalid configuration');
@@ -84,6 +84,14 @@ export function due(config, tick) {
     const slot = tick - (mode === 'github_primary' ? graceMinutes : 0) * 60000;
     if (!feed.times.includes(minute(feed.zone, slot))) continue;
     const route = routes.get(feed.workflow) ?? {...feed, names: [], slot};
+    if (['snotel', 'scan', 'swe'].includes(name)) {
+      if (!Number.isSafeInteger(config.actor) || config.actor < 1) throw Error('missing bot identity');
+      route.actor = config.actor;
+      // Sorted UTC opportunities. The native lead shifts both edges equally.
+      const current = minute(feed.zone, slot);
+      const next = feed.times.find(t => t > current) ?? feed.times[0] + 1440;
+      route.until = tick + (next - current) * 60000;
+    }
     route.names.push(name);
     routes.set(feed.workflow, route);
   }

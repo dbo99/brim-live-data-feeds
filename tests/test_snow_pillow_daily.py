@@ -35,7 +35,7 @@ class DailySlot(unittest.TestCase):
         day = gate.slot(env, later, later)[-1]
         self.assertEqual(day, later.astimezone(gate.PACIFIC).date())
         with self.assertRaisesRegex(ValueError, "headroom"):
-            gate.require_headroom(day, "acquire", later.replace(hour=7, minute=15))
+            gate.require_headroom(day, "acquire", later.replace(hour=21, minute=30))
         with self.assertRaisesRegex(ValueError, "Outside"):
             gate.slot(env, later.replace(year=2028), later.replace(year=2028))
 
@@ -82,7 +82,7 @@ class DailySlot(unittest.TestCase):
             self.assertEqual(day, date(2026, 12, 4))
             self.assertEqual(gate.fetch_cutoff(created), date(2026, 12, 3))
             with self.assertRaisesRegex(ValueError, "publish headroom"):
-                gate.require_headroom(day, "publish", created.replace(day=5, hour=8))
+                gate.require_headroom(day, "publish", created.replace(day=5, hour=22))
         nominal = created.replace(hour=22, minute=20)
         self.assertEqual(gate.fetch_cutoff(nominal), date(2026, 12, 4))
 
@@ -149,16 +149,27 @@ class DailySlot(unittest.TestCase):
         with patch.object(gate, "git", return_value=row["path"]):
             self.assertFalse(gate.controlled_reservoir(row, "b"*40))
 
+    def test_early_manual_creation_and_water_year_barrier(self):
+        for stamp in ("2027-03-14T10:00:00+00:00", "2027-06-05T09:00:00+00:00"):
+            created = datetime.fromisoformat(stamp)
+            env = dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch")
+            day = gate.slot(env, created, created)[-1]
+            self.assertEqual(day, created.date())
+            self.assertEqual(gate.fetch_cutoff(created), day-timedelta(days=1))
+        with self.assertRaisesRegex(ValueError, "publish headroom"):
+            gate.require_headroom(date(2027, 9, 30), "publish",
+                                  datetime(2027, 10, 1, 7, tzinfo=timezone.utc))
+
     def test_headroom_and_stale_day(self):
-        midnight = self.created.replace(hour=8, minute=0)
+        release = self.created.replace(hour=22, minute=20)
         day = gate.slot(self.env, self.created, self.created)[-1]
         for phase, minutes in (("start", 80), ("acquire", 50), ("publish", 20)):
-            boundary = midnight - timedelta(minutes=minutes)
+            boundary = release - timedelta(minutes=minutes)
             gate.require_headroom(day, phase, boundary - timedelta(seconds=1))
             with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, phase + " headroom"):
                 gate.require_headroom(day, phase, boundary)
         with self.assertRaisesRegex(ValueError, "acquire headroom"):
-            gate.require_headroom(day, "acquire", midnight + timedelta(hours=17))
+            gate.require_headroom(day, "acquire", release + timedelta(hours=17))
 
     def test_expiry_identity_and_holds(self):
         for key, value in dict(SWE_CLEARANCE="", SWE_CRON="other", NRCS_HOLD="true",
@@ -544,9 +555,7 @@ class GenerationChain(unittest.TestCase):
         after_midnight = "2026-11-27T08:01:43+00:00"
         self.assertEqual(self.start_at(early, after_midnight, gate.EARLY_CRON), "decision=already_delivered")
         self.assertEqual(self.start_at(primary, after_midnight, None, spent=True), "decision=budget_day_spent")
-        with self.assertRaisesRegex(ValueError, "start headroom.*2026-11-26"):
-            self.start_at(primary, after_midnight, "20 22 * * *")
-        self.assertEqual(Path("runner.out").read_text(), "")
+        self.assertEqual(self.start_at(primary, after_midnight, "20 22 * * *"), "decision=acquire")
         # A late no-op still fails on a changed working product.
         Path(gate.PRODUCT[0]).write_text("unverified product")
         with self.assertRaises(subprocess.CalledProcessError):
@@ -556,8 +565,8 @@ class GenerationChain(unittest.TestCase):
     def test_fresh_headroom_and_water_year_refusals_produce_no_grant(self):
         primary = "2026-11-27T22:20:00+00:00"
         with self.assertRaisesRegex(ValueError, "start headroom"):
-            self.start_at(primary, "2026-11-28T06:39:59+00:00", "20 22 * * *",
-                          final_now="2026-11-28T06:40:00+00:00")
+            self.start_at(primary, "2026-11-28T20:59:59+00:00", "20 22 * * *",
+                          final_now="2026-11-28T21:00:00+00:00")
         oct_first = "2027-10-01T19:47:00+00:00"
         with self.assertRaisesRegex(ValueError, "Outside standing SWE water year"):
             self.start_at(oct_first, oct_first, gate.EARLY_CRON)
@@ -566,8 +575,8 @@ class GenerationChain(unittest.TestCase):
         self.assertEqual(Path("runner.out").read_text(), "")
 
     def test_normal_entry_points_with_late_event(self):
-        now = datetime(2026, 11, 28, 2, 15, tzinfo=timezone.utc)
-        current = dict(self.current, run_number=408)
+        now = datetime(2026, 11, 28, 10, 0, tzinfo=timezone.utc)
+        current = dict(self.current, run_number=408, created_at="2026-11-28T06:00:00Z")
         env = dict(GITHUB_SHA=self.anchor, GITHUB_RUN_ID=str(current["id"]),
                    SWE_CLEARANCE=f"standing/2026-11-27/{self.anchor}/{self.anchor}/after-31",
                    GITHUB_EVENT_NAME="schedule", SWE_CRON="20 22 * * *",

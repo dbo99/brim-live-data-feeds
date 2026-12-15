@@ -10,7 +10,7 @@ import {decide} from './receive.mjs';
 const originalClock = Date.now;
 const now = Date.parse('2026-12-13T13:41:00Z');
 const route = feeds.groundwater;
-const config = (enroll, mode = 'cloudflare_primary', overrides = {}) => ({enroll, default: mode, overrides});
+const config = (enroll, mode = 'cloudflare_primary', overrides = {}) => ({enroll, default: mode, overrides, actor:99});
 const records = [];
 const result = body => Response.json(body);
 let respond;
@@ -176,6 +176,62 @@ test('overrides, native head start, early SWE deferral and no replay', () => {
   assert.equal(due(env.TRIGGERS,now).length,1);
   assert.equal(due(config(['swe']),Date.parse('2026-12-13T19:47:00Z')).length,0);
   assert.equal(due(config(['swe']),Date.parse('2026-12-13T22:20:00Z')).length,1);
+});
+
+test('only the genuine scheduled minute can carry into the next slot', async () => {
+  const t = Date.parse('2026-12-13T13:37Z');
+  const active = {...env,TRIGGERS:config(['snotel'])};
+  const end = Date.parse('2026-12-13T18:11Z');
+  assert.equal(due(active.TRIGGERS,t)[0].until,end);
+  assert.equal(due(config(['snotel'],'github_primary'),t+420000)[0].until,end+420000);
+  assert.throws(()=>due({...active.TRIGGERS,actor:undefined},t));
+  Date.now = () => t + 5;
+  for (const bad of [undefined,null,NaN,t+6,t+0.1,String(t),t-60000]) await tick(bad,active);
+  Date.now = () => end;
+  await tick(t,active);
+  await tick(end-60000,active);
+  assert.deepEqual(records,[]);
+  let noRetry = 0;
+  await worker.scheduled({scheduledTime:end-60000,noRetry(){ noRetry++; }},active);
+  assert.equal(noRetry,1);
+  await worker.scheduled({scheduledTime:end-60000},active);
+  assert.deepEqual(records,[]);
+});
+
+test('clock crossing during history, late delivery, actor and final expiry', async () => {
+  for (const [name,stamp,entry,send,expected] of [
+    ['snotel','13:37',59549,61000,'created-1002'],
+    ['scan','19:43',14*3600000,14*3600000+100,'created-1002'],
+    ['swe','22:20',12*3600000,12*3600000+100,'created-1002'],
+    ['scan','14:30',1000,2000,'accepted-unconfirmed'],
+    ['snotel','13:37',1000,274*60000,'expired-tick'],
+  ]) {
+    const t = Date.parse('2026-12-13T'+stamp+'Z');
+    let clock = t+entry;
+    Date.now = () => clock;
+    const rows = [{...row(1,1440,true,feeds[name]),status:'completed'}];
+    let posts = 0;
+    simulate(rows, options => {
+      assert.deepEqual(JSON.parse(options.body), {ref:'main', inputs:feeds[name].inputs});
+      posts++;
+      const created = row(2,0,true,feeds[name]);
+      if (expected === 'accepted-unconfirmed') created.actor.id++;
+      rows.unshift(created);
+      return result({workflow_run_id:1002});
+    });
+    const base = respond;
+    respond = (url,options) => {
+      if (url.includes('/runs?')) clock = t+send;
+      return base(url,options);
+    };
+    const log = [];
+    await tick(t+5,{...env,TRIGGERS:config([name])},(...args)=>log.push(args));
+    assert.equal(log[0][3],expected);
+    assert.equal(log[0][2].scheduled,t+5);
+    assert.equal(log[0][2].invoked,t+entry);
+    assert.equal(posts,expected === 'expired-tick' ? 0 : 1);
+    assert.equal(log[0][2].request,posts ? t+send : undefined);
+  }
 });
 
 test('one watchdog, no direct wind targets, opt-out preserved', async () => {
@@ -468,7 +524,7 @@ test('one failed route cannot block a concurrent independent tick decision', asy
     if (url.includes(watchdog)) throw Error('mock transport');
     return base(url,options);
   };
-  await tick(t,{...env,TRIGGERS:config(['swe','gfs'])},(file,slot,status)=>events.push([file,status]));
+  await tick(t,{...env,TRIGGERS:config(['swe','gfs'])},(file,slot,clocks,status)=>events.push([file,status]));
   assert.equal(events.length,2);
   assert.ok(events.some(([f,s])=>f===watchdog && s==='read-or-confirmation-deferred'));
   assert.ok(events.some(([f,s])=>f===feeds.swe.workflow && s==='ambiguous-defer'));

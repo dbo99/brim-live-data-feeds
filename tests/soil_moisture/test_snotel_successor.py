@@ -253,36 +253,50 @@ class SuccessorTests(unittest.TestCase):
     def standing_fixture(self):
         self.term_fixture()
         self.policy.update(version=f.STANDING, first_start_utc='2026-10-03T13:37:00Z')
-        del self.policy['slots'], self.policy['daily_release_utc']
-        self.policy['daily_release_local'] = '00:00'
+        del self.policy['slots']
+        self.policy['daily_release_utc'] = '13:37'
         self.raw=json.dumps(self.policy,sort_keys=True,separators=(',',':'))
         self.digest=hashlib.sha256(self.raw.encode()).hexdigest()
         self.env.update(NRCS_CLEARANCE='schedule/standing/'+self.digest,SCHEDULE=f.BACKUP_CRON)
 
-    def test_pacific_midnight_is_a_limit_not_a_fresh_allowance(self):
+    def test_next_primary_bounds_the_original_standing_slot(self):
         self.standing_fixture()
-        # The December 12 event has 154 minutes left at initial admission.
-        self.runs[-1]['created_at'] = '2026-12-13T05:22:09Z'
+        self.runs[-1]['created_at'] = '2026-12-13T06:00:00Z'
         def at(when, phase='prepare'):
             self.clock = f.utc(when)
             self.env['SNOTEL_JOB_STARTED'] = str(int(self.clock.timestamp()) - 3)
             return self.admit(phase)
-        grant = at('2026-12-13T05:25:22Z')
-        self.assertEqual((grant['window_end'], grant['cutoff']), ('2026-12-13T08:00:00Z', '2026-12-11'))
-        self.assertEqual(at('2026-12-13T07:35:00Z','publish'), grant)
+        grant = at('2026-12-13T10:00:00Z')
+        self.assertEqual((grant['window_end'], grant['cutoff']), ('2026-12-13T13:37:00Z', '2026-12-11'))
+        self.assertEqual(at('2026-12-13T13:12:00Z','publish'), grant)
         with self.assertRaisesRegex(ValueError, 'Remaining slot'):
-            at('2026-12-13T07:35:01Z','publish')
-        self.runs[-1]['created_at'] = '2026-12-13T07:32:41Z'
+            at('2026-12-13T13:12:01Z','publish')
+        self.runs[-1]['created_at'] = '2026-12-13T09:32:41Z'
+        self.assertEqual(at('2026-12-13T12:07:00Z'), grant)
         with self.assertRaisesRegex(ValueError, 'Remaining slot'):
-            at('2026-12-13T07:35:43Z')
-        with self.assertRaisesRegex(ValueError, 'Outside daily'):
-            at('2026-12-13T08:00:00Z')
+            at('2026-12-13T12:07:01Z')
         with self.assertRaisesRegex(ValueError, 'Wrong or late'):
             at('2026-12-13T13:38:00Z')
         _, _, end, _ = f.slot(self.policy,self.env,f.utc('2027-06-21T06:20:00Z'))
-        self.assertEqual(end, f.utc('2027-06-21T07:00:00Z'))
-        with patch.dict(self.policy, daily_release_local='01:00'), self.assertRaises(ValueError):
+        self.assertEqual(end, f.utc('2027-06-21T13:37:00Z'))
+        with patch.dict(self.policy, daily_release_utc='01:00'), self.assertRaises(ValueError):
             f.slot(self.policy,self.env,self.clock)
+
+    def test_standing_query_clock_preserves_native_plan_on_both_sides_of_fixed_midnight(self):
+        self.standing_fixture()
+        groups, _ = fixture()
+        pin = w.ss.h.sha256(w.ss.h.canonical(w.ss.roster_binding(groups)))
+        for day in ('2026-11-01','2027-03-14','2027-06-21'):
+            for hour in ('07:59:59','08:00:00','10:00:00'):
+                stamp = day+'T'+hour+'Z'
+                _, start, end, cutoff = f.slot(self.policy,self.env,f.utc(stamp))
+                query = w.snotel_query_clock(stamp, start.strftime('%Y-%m-%dT%H:%M:%SZ'), day+'T13:37:00Z')
+                plan = w.ss.plan_current_wy(query, groups, expected_roster_sha256=pin)
+                w.ss.check_run_year(plan, stamp)
+                self.assertEqual(plan['end'], str(cutoff))
+                self.assertEqual(f.standing_day({'created_at':stamp}), start.date())
+        with self.assertRaisesRegex(ValueError, 'Outside daily'):
+            f.slot(self.policy,self.env,f.utc('2027-10-01T07:30:00Z'))
 
     def test_standing_button_uses_authenticated_slot_and_rejects_overrides(self):
         self.standing_fixture()
@@ -357,6 +371,8 @@ class SuccessorTests(unittest.TestCase):
                 for historical_event in ('schedule','workflow_dispatch'):
                     with patch.dict(prior,event=historical_event):
                         self.assertEqual(self.admit()['cutoff'],'2026-10-04')
+        with patch.dict(prior,created_at='2026-10-05T10:00:00Z'):
+            self.assertEqual(self.admit()['cutoff'],'2026-10-04')
         with patch.dict(prior,created_at='2026-10-05T17:30:00Z'),self.assertRaisesRegex(ValueError,'budget day spent'):
             self.admit()
         for changes in (dict(bytes=14),dict(policy='0'*64),dict(source='0'*40),dict(attempt=True),

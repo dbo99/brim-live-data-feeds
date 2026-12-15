@@ -41,7 +41,7 @@ SHARED_WORKFLOWS = {OPERATING_WORKFLOW_ID, 287560809, 288862661}
 SLOT_LENGTH = timedelta(hours=3)
 DAILY_CRON = '11 18 * * *'
 TERM_VERSION = 'snotel-successor-2'
-STANDING = 'snotel-standing-2'
+STANDING = 'snotel-standing-3'
 PACIFIC = ZoneInfo('America/Los_Angeles')
 BACKUP_CRON = '37 13 * * *'
 # The acknowledged manual predecessor and the closed commissioning slots.
@@ -102,7 +102,7 @@ def slot(policy, env, clock):
     standing = policy.get('version') == STANDING
     term = standing or policy.get('version') == TERM_VERSION
     if term:
-        fields = (fields - {'first_run'}) | {'daily_release_local' if standing else 'daily_release_utc'}
+        fields = (fields - {'first_run'}) | {'daily_release_utc'}
     if standing:
         fields.remove('slots')
         for field in ('prior_gate_source', 'prior_qualification_source'):
@@ -154,7 +154,7 @@ def slot(policy, env, clock):
     if term:
         require(event == 'schedule', 'Scheduled term only')
         if standing:
-            require(policy['daily_release_local'] == '00:00', 'Standing release must be Pacific midnight')
+            require(policy['daily_release_utc'] == '13:37', 'Standing release must be next primary')
         else:
             require(re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', policy['daily_release_utc']), 'Daily release')
         first = (start - timedelta(hours=8, days=1)).date()
@@ -166,10 +166,10 @@ def slot(policy, env, clock):
         require(standing or index < policy['slots'], 'Outside authorized term')
         start += timedelta(days=index)
         if standing:
-            # Midnight is a calendar boundary, not a fixed UTC offset. The
-            # authenticated creation time must also fit this slot in term_deliveries.
-            tomorrow = start.astimezone(PACIFIC).date() + timedelta(days=1)
-            end = datetime.combine(tomorrow, datetime.min.time(), PACIFIC).astimezone(timezone.utc)
+            # term_deliveries also requires creation in this exact slot.
+            end = start + timedelta(days=1)
+            if (end.month, end.day) == (10, 1):
+                end = datetime.combine(end.date(), datetime.min.time(), PACIFIC).astimezone(timezone.utc)
             require(start <= clock < end, 'Outside daily release window')
             return index, start, end, first + timedelta(days=index)
         hour, minute = map(int, policy['daily_release_utc'].split(':'))
@@ -433,12 +433,17 @@ def terminal_record(result, grant, run_id):
                 bytes=measured, observed=observed, outcome='ready' if result['candidate_ready'] else 'held')
 
 
+def standing_day(run):
+    # Slot identity follows the UTC primary. NRCS source dates still use fixed PST.
+    return (utc(run['created_at']) - timedelta(hours=13, minutes=37)).date()
+
+
 def accounted_failure(log, run, policy_digest, start):
     require(isinstance(log, bytes), 'Missing authenticated preparation log')
     lines = [line.split(b' ', 1)[1] for line in log.splitlines()
              if re.match(rb'^\d{4}-\d\d-\d\dT[0-9:.]+Z ', line)]
-    day = (utc(run['created_at']) - timedelta(hours=8)).date()
-    require(day < (start - timedelta(hours=8)).date(), 'SNOTEL budget day spent')
+    day = standing_day(run)
+    require(day < start.date(), 'SNOTEL budget day spent')
     records = [strict_object(x[len(TERMINAL):].decode(), 8192) for x in lines if x.startswith(TERMINAL.encode())]
     require(len(records) == 1, 'Missing or conflicting terminal spending receipt')
     rec = records[0]
@@ -612,7 +617,9 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
         require(graph(prep, expected, outcomes) and graph(pub, pub_names, ['success']*len(pub_names)),
                 'Incomplete acknowledged delivery')
         published = next(s for s in pub['steps'] if s['name'] == 'Publish through the unchanged shared owner')
-        day = (utc(run['created_at']) - timedelta(hours=8, days=1)).date()
+        # A settled predecessor retains its original fixed-PST interpretation.
+        day = (standing_day(run) - timedelta(days=1) if standing_delivery and not settled else
+               (utc(run['created_at']) - timedelta(hours=8, days=1)).date())
         if run['id'] != anchor['id']:
             require((run['event'] == 'schedule' or policy['version'] == STANDING) and incumbent, 'Unapproved term acquisition')
             reader.git(['diff','--quiet',policy['reviewed_head'],source,'--',*paths])
@@ -999,6 +1006,11 @@ def main():
                 '--prior-commit', grant['source_sha'], '--catalog-sha256', grant['catalog_sha256'],
                 '--roster-sha256', grant['roster_sha256'], '--window-end', grant['window_end'],
                 '--budget-json', json.dumps(LIMITS), '--acquire', '--publish', '--release-approved']
+        if read_policy(raw)['version'] == STANDING:
+            # Pass the same authenticated reference clock even if the child starts after 08 UTC.
+            _, start, end, cutoff = slot(read_policy(raw), os.environ, current)
+            require(utc(grant['window_end']) == end and str(cutoff) == grant['cutoff'], 'Changed query slot')
+            argv.extend(['--slot-start', start.strftime('%Y-%m-%dT%H:%M:%SZ')])
         receipt = supervise(argv, root)
         result = json.loads((root/'result.json').read_bytes()) if (root/'result.json').is_file() else {}
         summary = {k: result.get(k) for k in ('status', 'candidate_ready', 'synthetic', 'attempts',
