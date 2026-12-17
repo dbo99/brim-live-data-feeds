@@ -2,6 +2,16 @@ name: Build snow pillow SWE latest feed
 
 on:
   workflow_dispatch:
+    inputs:
+      release_mode:
+        description: "Ordinary refresh or separately approved record-only certification"
+        type: choice
+        options: [refresh, certify-existing]
+        default: refresh
+      certification_approval:
+        description: "Owner only. Leave empty for refresh. Certification requires exact source, anchor and core inventory JSON."
+        type: string
+        default: ""
   schedule:
     - cron: "20 22 * * *"
     - cron: "47 19 * * *"
@@ -19,7 +29,7 @@ env:
 
 jobs:
   prepare-candidate:
-    if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.SWE_PROVIDER_CLEARANCE != '' && (github.event_name != 'schedule' || github.event.schedule == '20 22 * * *' || startsWith(vars.SWE_PROVIDER_CLEARANCE, 'standing/')) }}
+    if: ${{ (inputs.release_mode == '' || inputs.release_mode == 'refresh') && inputs.certification_approval == '' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.SWE_PROVIDER_CLEARANCE != '' && (github.event_name != 'schedule' || github.event.schedule == '20 22 * * *' || startsWith(vars.SWE_PROVIDER_CLEARANCE, 'standing/')) }}
     runs-on: ubuntu-24.04
     concurrency:
       group: nrcs-provider-preparation
@@ -212,7 +222,12 @@ jobs:
           retention-days: 2
 
   publish-to-main:
-    if: ${{ github.ref == 'refs/heads/main' && needs.prepare-candidate.outputs.decision == 'acquire' }}
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+        ((needs.prepare-candidate.result == 'success' && needs.prepare-candidate.outputs.decision == 'acquire') ||
+        (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'certify-existing' &&
+         inputs.certification_approval != '' && github.actor == github.repository_owner &&
+         github.run_attempt == '1' && needs.prepare-candidate.result == 'skipped')) }}
     needs: prepare-candidate
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -232,26 +247,36 @@ jobs:
           fetch-depth: 0
 
       - name: Download validated Snow Pillow publication candidate
+        if: ${{ inputs.release_mode != 'certify-existing' }}
         uses: actions/download-artifact@v8
         with:
           name: snow-pillow-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/snow-pillow-candidate
 
       - name: Verify SWE term and predecessor before publication
+        if: ${{ inputs.release_mode != 'certify-existing' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/snow_pillow_daily_gate.py publish
 
       - name: Reconcile and publish Snow Pillow candidate onto current main
+        id: final_product
         shell: bash
         env:
           BRIM_LIVE_MAIN_PUBLISH: "true"
+          CERTIFY_EXISTING: ${{ inputs.release_mode == 'certify-existing' }}
         run: |
           set -euo pipefail
+
+          if [[ "$CERTIFY_EXISTING" == "true" ]]; then
+            exec python3 -B scripts/main_publisher.py certify-existing \
+              --product-id snow-pillow-latest --release-record docs/data/snow_pillow_release.json
+          fi
 
           candidate_artifact_root="${RUNNER_TEMP}/snow-pillow-candidate"
 
           python3 scripts/main_publisher.py publish \
+            --release-record docs/data/snow_pillow_release.json \
             --repo . \
             --candidate-root "${candidate_artifact_root}/candidate" \
             --metadata "${candidate_artifact_root}/candidate-metadata.json" \
@@ -267,13 +292,21 @@ jobs:
             --staged-validator scripts/snow_pillow_publisher.py
 
       - name: Read back the published generation
+        if: ${{ inputs.release_mode != 'certify-existing' }}
         id: readback
         run: python3 -B scripts/snow_pillow_daily_gate.py receipt
 
       - name: ${{ steps.readback.outputs.receipt_step || 'Retain the verified generation for successor admission' }}
+        if: ${{ inputs.release_mode != 'certify-existing' }}
         uses: actions/upload-artifact@v7
         with:
           name: snow-pillow-generation-${{ steps.readback.outputs.generation }}
           path: ${{ runner.temp }}/swe-generation.txt
           if-no-files-found: error
           retention-days: 35
+
+      - name: ${{ steps.final_product.outputs.pages_check || 'Check Pages certification' }}
+        if: ${{ inputs.release_mode == 'certify-existing' }}
+        env:
+          PAGES_CHECK: ${{ steps.final_product.outputs.pages_check }}
+        run: test -n "$PAGES_CHECK"

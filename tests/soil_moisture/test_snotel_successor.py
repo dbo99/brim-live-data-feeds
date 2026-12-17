@@ -385,6 +385,62 @@ class SuccessorTests(unittest.TestCase):
         with patch.dict(record,rows=[[429,13,True,'retry_after',1]]):
             self.assertEqual(self.admit()['cutoff'],'2026-10-04')
 
+    def test_settled_suffix_authenticates_old_publisher_and_original_terminal_policy(self):
+        self.standing_fixture()
+        duplicate, failed = self.runs[1:3]
+        old = self.anchor['head_sha']
+        self.proofs[self.anchor['id']]['jobs'][0]['steps'][4]['conclusion'] = 'success'
+        duplicate.update(event='workflow_dispatch', created_at='2026-10-02T20:15:00Z')
+        for run, outcome, build in [(duplicate, 'success', 'skipped'), (failed, 'failure', 'failure')]:
+            run['conclusion'] = outcome
+            prep = self.proofs[run['id']]['jobs'][0]
+            prep.update(conclusion=outcome, steps=[dict(s) for s in self.refusal_steps])
+            prep['steps'][4]['conclusion'] = 'success'
+            prep['steps'][5]['conclusion'] = build
+        publisher = self.repo/'scripts/main_publisher.py'
+        publisher.parent.mkdir(exist_ok=True)
+        publisher.write_text('# new publisher')
+        self.git('add', 'scripts/main_publisher.py')
+        self.git('commit', '-qm', 'New publisher')
+        reviewed = self.git('rev-parse','HEAD')
+        self.env['GITHUB_SHA'] = self.runs[-1]['head_sha'] = reviewed
+        policy = dict(self.policy, predecessor_source=old, predecessor_policy_sha256=self.digest,
+                      reviewed_head=reviewed, first_start_utc='2026-10-05T13:37:00Z', first_cutoff='2026-10-04')
+        record = dict(run=failed['id'], attempt=1, source=failed['head_sha'], policy=self.digest,
+                      cutoff='2026-10-03', outcome='held', bytes=13, observed=13,
+                      rows=[[504,13,True,'http_failure',None]])
+        artifacts = dict(total_count=0, artifacts=[])
+        def get(path):
+            if path == f"actions/jobs/{prep['id']}/logs":
+                return b'2026-10-05T01:30:00Z '+f.TERMINAL.encode()+json.dumps(record).encode()
+            if path.endswith('/artifacts?per_page=100'):
+                return artifacts
+            return self.get(path)
+        reader = w.SnotelGitReader(self.repo)
+        real = reader.git
+        def read(args):
+            if args == ['show','-s','--format=%s',self.parent]:
+                return f"Update SNOTEL current-WY SMS product (run {self.anchor['id']}) {self.digest}".encode()
+            return real(args)
+        reader.git = read
+        def check():
+            return f.term_deliveries(reader, policy, self.env, self.anchor, self.runs,
+                                     f.utc(policy['first_start_utc']), f.utc('2026-10-06T13:37:00Z'),
+                                     get, policy_digest='e'*64)
+        self.assertEqual(len(check()), 1)
+        for obj, change in [(policy, dict(predecessor_policy_sha256='e'*64)), (policy, dict(predecessor_source=reviewed)),
+                            (record, dict(policy='e'*64)), (record, dict(bytes=0)),
+                            (record, dict(rows=[[503,13,False,'incomplete',None]])),
+                            (artifacts, dict(total_count=1, artifacts=[dict(id=44)])),
+                            (self.proofs[duplicate['id']]['jobs'][0]['steps'][5], dict(conclusion='success'))]:
+            with self.subTest(change=change), patch.dict(obj, change), self.assertRaises(ValueError):
+                check()
+        # A matching workflow and an ancestral commit alone cannot attest a changed publisher.
+        with patch.dict(failed, head_sha=reviewed), patch.dict(record, source=reviewed), \
+             patch.dict(prep, head_sha=reviewed), patch.dict(self.proofs[failed['id']]['jobs'][1], head_sha=reviewed), \
+             self.assertRaisesRegex(ValueError, 'terminal source'):
+            check()
+
     def test_settled_manual_delivery_requires_bound_source_subject_and_full_graph(self):
         self.standing_fixture()
         run = self.anchor

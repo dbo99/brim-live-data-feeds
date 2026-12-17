@@ -255,6 +255,16 @@ def validate_product(root: Path) -> Tuple[str, int]:
     return str(build_time), len(features)
 
 
+def release_fields(root: Path):
+    """Read only the validated final generation, including its retained-date ceiling."""
+    validate_product(root)
+    summary = _read_json(root / SUMMARY_PATH)
+    if summary.get("source_cutoff_date") != _read_json(root / TRACE_SUMMARY_PATH).get("source_cutoff_date"):
+        raise ProductError("SCAN release cutoff disagrees across summaries")
+    return {key: summary[key] for key in ("current_water_year", "current_wy_start_date",
+                                          "source_cutoff_date", "feed_build_time_utc")}, None
+
+
 def _write_result(path: Path, *, decision: str, state: str, reason: str) -> None:
     path.write_text(
         json.dumps(

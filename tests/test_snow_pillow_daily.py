@@ -771,8 +771,9 @@ class FailureAccounting(unittest.TestCase):
         self.assertEqual(gate.QUEUED_WORKFLOWS[gate.SWE_ID], gate.WORKFLOW)
         skipped = dict(conclusion="skipped",steps=[])
         for overall in ("skipped","success"):
-            self.assertTrue(gate.skipped_acquisition(dict(conclusion=overall),skipped,skipped))
-        self.assertFalse(gate.skipped_acquisition(dict(conclusion="cancelled"),skipped,skipped))
+            self.assertTrue(gate.skipped_acquisition(dict(conclusion=overall, event="schedule"),skipped,skipped))
+            self.assertFalse(gate.skipped_acquisition(dict(conclusion=overall, event="workflow_dispatch"),skipped,skipped))
+        self.assertFalse(gate.skipped_acquisition(dict(conclusion="cancelled", event="schedule"),skipped,skipped))
         self.assertFalse(gate.skipped_acquisition(dict(conclusion="success"),skipped,
                                                    dict(conclusion="success",steps=[])))
 

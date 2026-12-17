@@ -494,29 +494,106 @@ def _remove_transaction_worktree(repo: Path, worktree: Path, container: Path) ->
     shutil.rmtree(container, ignore_errors=True)
 
 
+def _certification(product, source_sha: str) -> dict:
+    """Only an explicit first-attempt owner dispatch on the reviewed main source."""
+    import pages_release_record as pages
+
+    env = os.environ
+    repository = "dbo99/brim-live-data-feeds"
+    workflow = ".github/workflows/build-" + product.PRODUCT_ID + ".yml"
+    required = {
+        "GITHUB_REPOSITORY": repository, "GITHUB_JOB": "publish-to-main",
+        "GITHUB_WORKFLOW_SHA": source_sha,
+        "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_ACTOR": "dbo99", "GITHUB_TRIGGERING_ACTOR": "dbo99",
+        "GITHUB_WORKFLOW_REF": f"{repository}/{workflow}@{MAIN_REF}",
+    }
+    if any(env.get(k) != v for k, v in required.items()):
+        raise PublisherError("certification requires a first-attempt owner dispatch on main")
+    event = _read_metadata(Path(env["GITHUB_EVENT_PATH"]))
+    inputs = event["inputs"]
+    allowed = {"release_mode", "certification_approval"}
+    if product.PRODUCT_ID == pages.SCAN:
+        allowed.update(("acquire_only", "source_cutoff_date"))
+    if set(inputs) - allowed or not env.get("GITHUB_OUTPUT"):
+        raise PublisherError("unexpected certification inputs or missing native output")
+    pages.pattern(env["GITHUB_RUN_ID"], r"[1-9][0-9]{0,19}", "certification run")
+    if (event["sender"]["login"] != env["GITHUB_ACTOR"] or
+            event["repository"]["full_name"] != repository or
+            inputs.get("release_mode") != "certify-existing" or
+            (inputs.get("acquire_only", "false") != "false" and inputs.get("acquire_only") is not False) or
+            inputs.get("source_cutoff_date", "") != ""):
+        raise PublisherError("not an isolated certification request")
+
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise PublisherError("duplicate certification field")
+        return obj
+
+    approval = json.loads(inputs["certification_approval"], object_pairs_hook=unique)
+    pages.keys(approval, "product_id", "release_source_sha", "certified_data_sha", "files")
+    if approval["product_id"] != product.PRODUCT_ID or approval["release_source_sha"] != source_sha:
+        raise PublisherError("certification product or release source mismatch")
+    pages.pattern(approval["certified_data_sha"], r"[0-9a-f]{40}", "certification anchor")
+    pages.check_files(product, approval["files"])
+    return approval
+
+
+def _verify_certification(worktree, product, approval, base):
+    """Recheck the accepted main-history anchor and all core bytes on every attempt."""
+    import pages_release_record as pages
+
+    anchor = approval["certified_data_sha"]
+    source = approval["release_source_sha"]
+    pages.certification_target(worktree, product, anchor, source, base)
+    if pages.inventory(product, worktree) != approval["files"]:
+        raise PublisherError("certification core inventory differs from approval")
+
+
+def _certification_output(approval, action, revision):
+    import pages_release_record as pages
+
+    name = pages.certification_label(approval, os.environ["GITHUB_RUN_ID"], action, revision)
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print("pages_check=" + name, file=output)
+
+
+def _verify_index_bytes(worktree, paths):
+    # A clean Git diff alone cannot exclude clean filters or EOL conversion.
+    indexed = _run(["git", "ls-files", "--stage", "-z", "--", *paths], cwd=worktree).stdout
+    blobs = _run(["git", "hash-object", "--no-filters", "--", *sorted(paths)], cwd=worktree)
+    expected = [f"100644 {oid} 0\t{path}" for path, oid in zip(sorted(paths), blobs.stdout.splitlines())]
+    if len(expected) != len(paths) or indexed.split("\0") != expected + [""]:
+        raise PublisherError("release files differ from the exact Git index bytes")
+
+
 def _publish_attempt(
     *,
     repo: Path,
-    candidate_root: Path,
-    metadata_path: Path,
+    candidate_root: Path | None,
+    metadata_path: Path | None,
     product_id: str,
     allowlist: Sequence[str],
     owned_roots: Sequence[str],
     source_sha: str,
+    release_record: str | None,
+    certification: dict | None,
     candidate_validator: Path,
     reconcile_callback: Path,
     staged_validator: Path,
     commit_subject: str,
     attempt: int,
 ) -> str:
-    validate_candidate_metadata(
-        root=candidate_root,
-        metadata_path=metadata_path,
-        product_id=product_id,
-        allowlist=allowlist,
-        owned_roots=owned_roots,
-        expected_source_sha=source_sha,
-    )
+    if certification is None:
+        validate_candidate_metadata(
+            root=candidate_root,
+            metadata_path=metadata_path,
+            product_id=product_id,
+            allowlist=allowlist,
+            owned_roots=owned_roots,
+            expected_source_sha=source_sha,
+        )
 
     _run(
         [
@@ -553,7 +630,24 @@ def _publish_attempt(
             ],
             cwd=worktree,
         )
-        _ensure_ownership_tree_safe(worktree, allowlist, owned_roots)
+        final_paths = [*allowlist, release_record] if release_record else allowlist
+        _ensure_ownership_tree_safe(worktree, final_paths, owned_roots)
+        if release_record:
+            import pages_release_record as pages
+
+            product = pages.select(product_id, release_record)
+            base = _run(["git", "rev-parse", "HEAD"], cwd=worktree).stdout.strip()
+            record_path = worktree / release_record
+            if certification is not None:
+                _verify_certification(worktree, product, certification, base)
+                _verify_index_bytes(worktree, allowlist)
+            if record_path.exists():
+                _verify_index_bytes(worktree, final_paths)
+                pages.verify(product, worktree, record_path.read_bytes())
+                if certification is not None:
+                    _certification_output(certification, "matched", base)
+                    print(f"Publisher no-op for {product_id}: matching release already present.")
+                    return "no-op"
 
         callback_environment = dict(os.environ)
         callback_environment.update(
@@ -569,67 +663,79 @@ def _publish_attempt(
             }
         )
 
-        candidate_env = dict(callback_environment)
-        candidate_env["BRIM_PUBLISH_PHASE"] = "validate-candidate"
-        _run_callback(
-            candidate_validator,
-            cwd=repo,
-            environment=candidate_env,
-            label="candidate validation",
-        )
-        if _unstaged_and_untracked_paths(worktree) or _staged_paths(worktree):
-            raise PublisherError("candidate validator modified the publication worktree")
-
-        reconcile_env = dict(callback_environment)
-        reconcile_env["BRIM_PUBLISH_PHASE"] = "reconcile"
-        _run_callback(
-            reconcile_callback,
-            cwd=repo,
-            environment=reconcile_env,
-            label="product reconciliation",
-        )
-        if not result_path.is_file() or result_path.is_symlink():
-            raise PublisherError("product reconciliation did not write a result object")
-        try:
-            reconciliation = json.loads(result_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise PublisherError(f"invalid product reconciliation result: {exc}") from exc
-        if not isinstance(reconciliation, dict):
-            raise PublisherError("product reconciliation result must be an object")
-        decision = reconciliation.get("decision")
-        candidate_state = reconciliation.get("candidate_state")
-        if decision not in {"publish", "no-op"}:
-            raise PublisherError("product reconciliation decision must be publish or no-op")
-        if candidate_state not in {"new", "same", "stale"}:
-            raise PublisherError("product reconciliation must classify new/same/stale")
-
-        allowed = set(allowlist)
-        changed = _unstaged_and_untracked_paths(worktree) | _staged_paths(worktree)
-        _ensure_ownership_tree_safe(worktree, allowlist, owned_roots)
-        _require_owned(changed, allowed, owned_roots, "reconciliation")
-        if decision == "no-op":
-            if changed:
-                raise PublisherError("no-op reconciliation modified product paths")
-            print(
-                f"Publisher no-op for {product_id}: candidate is {candidate_state}; "
-                f"reason={reconciliation.get('reason', 'not supplied')}"
+        if certification is None:
+            candidate_env = dict(callback_environment)
+            candidate_env["BRIM_PUBLISH_PHASE"] = "validate-candidate"
+            _run_callback(
+                candidate_validator,
+                cwd=repo,
+                environment=candidate_env,
+                label="candidate validation",
             )
-            return "no-op"
+            if _unstaged_and_untracked_paths(worktree) or _staged_paths(worktree):
+                raise PublisherError("candidate validator modified the publication worktree")
 
-        if candidate_state != "new":
-            raise PublisherError("only a product-classified new candidate may be published")
-        if not changed:
-            print(f"Publisher no-op for {product_id}: candidate produced an empty diff")
-            return "no-op"
+            reconcile_env = dict(callback_environment)
+            reconcile_env["BRIM_PUBLISH_PHASE"] = "reconcile"
+            _run_callback(
+                reconcile_callback,
+                cwd=repo,
+                environment=reconcile_env,
+                label="product reconciliation",
+            )
+            if not result_path.is_file() or result_path.is_symlink():
+                raise PublisherError("product reconciliation did not write a result object")
+            try:
+                reconciliation = json.loads(result_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise PublisherError(f"invalid product reconciliation result: {exc}") from exc
+            if not isinstance(reconciliation, dict):
+                raise PublisherError("product reconciliation result must be an object")
+            decision = reconciliation.get("decision")
+            candidate_state = reconciliation.get("candidate_state")
+            if decision not in {"publish", "no-op"}:
+                raise PublisherError("product reconciliation decision must be publish or no-op")
+            if candidate_state not in {"new", "same", "stale"}:
+                raise PublisherError("product reconciliation must classify new/same/stale")
 
+            allowed = set(allowlist)
+            changed = _unstaged_and_untracked_paths(worktree) | _staged_paths(worktree)
+            _ensure_ownership_tree_safe(worktree, allowlist, owned_roots)
+            _require_owned(changed, allowed, owned_roots, "reconciliation")
+            if decision == "no-op":
+                if changed:
+                    raise PublisherError("no-op reconciliation modified product paths")
+                print(
+                    f"Publisher no-op for {product_id}: candidate is {candidate_state}; "
+                    f"reason={reconciliation.get('reason', 'not supplied')}"
+                )
+                return "no-op"
+
+            if candidate_state != "new":
+                raise PublisherError("only a product-classified new candidate may be published")
+            if not changed:
+                print(f"Publisher no-op for {product_id}: candidate produced an empty diff")
+                return "no-op"
+
+        # Only the final transaction owns the record. Candidate classification,
+        # provider reconciliation and the candidate allowlist remain core-only.
+        if release_record:
+            certified = certification["certified_data_sha"] if certification is not None else None
+            provenance = pages.provenance(base, source_sha, os.environ, certified)
+            record_path.write_bytes(pages.record(product, worktree, provenance))
+        stage_paths = [release_record] if certification is not None else final_paths
+        allowed = set(stage_paths)
         _run(
-            ["git", "add", "-A", "--", *allowlist, *owned_roots],
+            ["git", "add", "-A", "--", *stage_paths, *owned_roots],
             cwd=worktree,
         )
         staged = _staged_paths(worktree)
         _require_owned(staged, allowed, owned_roots, "staging")
         if _unstaged_and_untracked_paths(worktree):
             raise PublisherError("reconciliation left unstaged or untracked changes")
+        if release_record:
+            if release_record not in staged or (certification is None and not staged.intersection(allowlist)):
+                raise PublisherError("release requires a matching record and the intended product delta")
         if not staged:
             print(f"Publisher no-op for {product_id}: allowlisted staged diff is empty")
             return "no-op"
@@ -645,8 +751,11 @@ def _publish_attempt(
         staged_after = _staged_paths(worktree)
         if staged_after != staged or _unstaged_and_untracked_paths(worktree):
             raise PublisherError("staged validator modified the publication transaction")
-        _ensure_ownership_tree_safe(worktree, allowlist, owned_roots)
+        _ensure_ownership_tree_safe(worktree, final_paths, owned_roots)
         _require_owned(staged_after, allowed, owned_roots, "post-validation staging")
+        if release_record:
+            _verify_index_bytes(worktree, final_paths)
+            pages.verify(product, worktree, record_path.read_bytes(), provenance)
 
         _run(["git", "commit", "-m", commit_subject], cwd=worktree)
         push = _run(
@@ -655,6 +764,9 @@ def _publish_attempt(
             check=False,
         )
         if push.returncode == 0:
+            if certification is not None:
+                revision = _run(["git", "rev-parse", "HEAD"], cwd=worktree).stdout.strip()
+                _certification_output(certification, "certified", revision)
             print(f"Published {product_id} to main on attempt {attempt}.")
             return "published"
         if _is_non_fast_forward(push):
@@ -673,21 +785,39 @@ def _publish_attempt(
 def publish(args: argparse.Namespace) -> int:
     source_sha = _verify_main_authorization(args.target_ref)
     product_id = _validate_product_id(args.product_id)
-    allowlist = _normalize_allowlist(args.allowlist)
-    owned_roots = _normalize_owned_roots(
-        getattr(args, "owned_root", None) or (), fixed_paths=allowlist
-    )
-    if not args.commit_subject.strip() or "\n" in args.commit_subject:
-        raise PublisherError("commit subject must be one nonempty line")
-
     repo = Path(args.repo).resolve()
-    candidate_root = Path(args.candidate_root).resolve()
-    metadata_path = Path(args.metadata).resolve()
-    callbacks = [
-        Path(args.candidate_validator).resolve(),
-        Path(args.reconcile_callback).resolve(),
-        Path(args.staged_validator).resolve(),
-    ]
+    release_record = getattr(args, "release_record", None)
+    certification = None
+    if release_record is not None:
+        import pages_release_record as pages
+
+        product = pages.select(product_id, release_record)
+        core = [str(path) for path in product.ALLOWLIST]
+        callback = Path(product.__file__).resolve()
+
+    if getattr(args, "command", None) == "certify-existing":
+        certification = _certification(product, source_sha)
+        allowlist, owned_roots = core, []
+        callbacks = [callback] * 3
+        candidate_root = metadata_path = None
+        subject = f"Certify existing {product_id} Pages release"
+    else:
+        allowlist = _normalize_allowlist(args.allowlist)
+        owned_roots = _normalize_owned_roots(
+            getattr(args, "owned_root", None) or (), fixed_paths=allowlist
+        )
+        subject = args.commit_subject
+        if not subject.strip() or "\n" in subject:
+            raise PublisherError("commit subject must be one nonempty line")
+        candidate_root = Path(args.candidate_root).resolve()
+        metadata_path = Path(args.metadata).resolve()
+        callbacks = [
+            Path(args.candidate_validator).resolve(),
+            Path(args.reconcile_callback).resolve(),
+            Path(args.staged_validator).resolve(),
+        ]
+        if release_record and (owned_roots or set(core) != set(allowlist) or callbacks != [callback] * 3):
+            raise PublisherError("release requires the exact core paths and product callbacks")
     if _run(["git", "rev-parse", "--show-toplevel"], cwd=repo).stdout.strip() != str(
         repo
     ):
@@ -695,7 +825,7 @@ def publish(args: argparse.Namespace) -> int:
     if _run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip().lower() != source_sha:
         raise PublisherError("publisher checkout HEAD does not match the source event SHA")
     _ensure_clean_checkout(repo)
-    for artifact_path in (candidate_root, metadata_path):
+    for artifact_path in (() if certification is not None else (candidate_root, metadata_path)):
         try:
             artifact_path.relative_to(repo)
         except ValueError:
@@ -724,7 +854,9 @@ def publish(args: argparse.Namespace) -> int:
             candidate_validator=callbacks[0],
             reconcile_callback=callbacks[1],
             staged_validator=callbacks[2],
-            commit_subject=args.commit_subject,
+            commit_subject=subject,
+            release_record=release_record,
+            certification=certification,
             attempt=attempt,
         )
         if outcome in {"published", "no-op"}:
@@ -769,7 +901,14 @@ def build_parser() -> argparse.ArgumentParser:
     publish_parser.add_argument("--candidate-validator", required=True)
     publish_parser.add_argument("--reconcile-callback", required=True)
     publish_parser.add_argument("--staged-validator", required=True)
+    publish_parser.add_argument("--release-record")
     publish_parser.set_defaults(handler=publish)
+
+    certify = subparsers.add_parser("certify-existing", help="certify an owner-approved main generation")
+    certify.add_argument("--repo", default=".")
+    certify.add_argument("--product-id", required=True)
+    certify.add_argument("--release-record", required=True)
+    certify.set_defaults(handler=publish, target_ref=MAIN_REF)
     return parser
 
 
@@ -779,6 +918,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(args.handler(args))
     except PublisherError as exc:
         print(f"MAIN_PUBLISHER_REJECTED: {exc}", file=sys.stderr)
+        return 1
+    except (KeyError, ValueError, TypeError, RuntimeError, OSError) as exc:
+        if not getattr(args, "release_record", None):
+            raise
+        print(f"MAIN_PUBLISHER_REJECTED: Pages release {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
 

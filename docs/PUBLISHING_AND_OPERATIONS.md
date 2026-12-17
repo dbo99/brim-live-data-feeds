@@ -31,6 +31,50 @@ A successful product commit and a successful Pages deployment are related but
 not the same event. During a Pages delay or failure, Git `main` may contain a
 newer product than the hosted site.
 
+### SCAN and SWE Pages records
+
+Only these two workflows opt into `--release-record` with their fixed
+[product paths](PRODUCTS.md). Preparation and acquisition receipts still
+cover five SCAN or four SWE files. The shared publisher validates fresh
+main, reconciles the candidate, validates the final product, then stages
+and verifies the record with the core changes in one commit. A push race
+permits one fresh reconciliation and regeneration. Same or stale inputs
+leave every byte alone even if the initial record is missing. Investigate
+a malformed or mismatching record before proceeding.
+
+New ordinary commits require at least one changed core file plus exactly
+the matching record. Immediate SWE readback and successor admission check
+the committed blobs, generation, provider state, event, run, attempt and
+transaction parent. SCAN authenticates these at its rolling anchor. Both
+retain core-only generation discovery and old receipt meanings. Bind the
+helper in the new execution sources and settle the three standing feeds
+before switching versions. Historical CDEC evidence requires the exact
+reviewed closure for its era, including evidence of any absent helper.
+
+Prefer the next ordinary new publication for first
+availability. Check the Pages deployment and compare served bytes with
+the accepted commit before claiming delivery.
+
+The optional record-only route requires separate owner approval for each
+target. Only a first-attempt owner dispatch on main may select
+`release_mode=certify-existing`. Supply `certification_approval` as JSON
+with exactly `product_id`, `release_source_sha`, `certified_data_sha`
+and the complete ordered `files` inventory of path, bytes and SHA-256.
+Leave acquisition inputs at defaults. The source must be the event commit
+and the accepted data revision must be on its first-parent main history.
+The shared publication job skips acquisition and candidate transfer. It
+verifies the core bytes and lineage again on every attempt, then publishes
+only the missing record. An equivalent record is a no-op. Stop on changed
+core history or bindings. Retain the approval and job identity privately.
+Acquisition run fields are null and all spending and restrictions persist.
+
+The successful publisher step records a digest of the verified request,
+run and outcome in the following step name, along with the approved anchor
+and resulting or matching commit. History replay checks that native step,
+owner, source, skipped preparation, empty artifact inventory and exact Git
+bytes. Missing or ambiguous evidence stops recognition. A record-only
+commit never moves the product anchor or restores a charged allowance.
+
 ## Branch-safe writer behavior
 
 The scheduled production writers share these publication controls:
@@ -173,14 +217,22 @@ step reconciles overlapping automated requests before setup. A skipped
 opportunity is not a successful source check. The wind watchdog remains the
 only external entry for wind repair and queues checks without cancellation.
 
-The standing SNOTEL SMS policy `snotel-standing-2` uses
-`daily_release_local` set to Pacific midnight (`00:00`) instead of a fixed
-UTC close. Keep the 13:37 UTC opening, the authenticated creation day,
+The standing SNOTEL SMS policy `snotel-standing-3` uses
+`daily_release_utc` set to the next primary (`13:37`), capped at Pacific
+midnight at the water-year boundary. Keep the 13:37 UTC opening, the authenticated slot day,
 preceding completed source day, 90-minute preparation and 25-minute
 publication margins, and actual job reserves. A queued event cannot cross
 into a new slot. Finite terms keep their original explicit release clocks.
 A source transition must retain the predecessor binding and any verified
 `prior_gate_source` required for provider-free refusal history.
+
+For a settled standing rebind, set the first start after the outgoing
+opportunities. Verify the predecessor source and policy digest against
+the delivering run and publication subject. A pre-start duplicate must
+match that entire operating source, the delivered slot and the skipped
+build and publication graph, with no artifacts. A failed build requires
+its original policy-bound terminal log and empty artifact inventory.
+Charge its original day. Neither outcome advances the predecessor.
 
 SWE already closes at Pacific midnight with strict 80, 50 and 20 minute
 start, acquisition and publication margins. External automation targets
@@ -861,10 +913,10 @@ publisher remain part of ordinary operation.
 
 #### Routine SCAN operation
 
-The independently revocable standing policy serves scheduled and manual refreshes. It uses `scan-standing-2` in
+The independently revocable standing policy serves scheduled and manual refreshes. It uses `scan-standing-3` in
 `SCAN_DAILY_PILOT_JSON` and matching `SCAN_NRCS_CLEARANCE` with value
 `schedule/standing/<policy-sha256>`. The owner approves the merged source,
-all 22 pins, exact manual predecessor run, source
+all 23 pins including the Pages helper, exact predecessor run, source
 and five-file publication, first Pacific operating date and unchanged budgets.
 Activation requires separate standing shared-NRCS coordination. Install the
 policy first and the matching clearance last. The manual variable may stay
@@ -884,6 +936,12 @@ and absence of reservation/account files. During a source transition, optional
 check. Keep `prior_standing` bound to the published generation. Missing or
 inconsistent evidence holds admission. Remove the prior admission binding
 once a verified successor places the event behind the rolling product anchor.
+
+A prior standing duplicate can originate from either trigger. Retain its
+single original control ZIP. It must contain only the initial
+`ALREADY_DELIVERED` receipt for the old policy, generation, cutoff and
+run. Verify that the job skipped reservation through candidate upload
+and skipped publication. Failed accounting still blocks settlement.
 
 The 14:30 and 19:43 UTC triggers share the non-cancelling NRCS preparation
 queue with SNOTEL SMS and SWE. For an ordinary manual refresh on main, leave
@@ -927,8 +985,21 @@ digest, prior product commit and a digest of the five candidate file hashes.
 The publisher checks the predecessor under the shared publication lock.
 Unrelated publications can advance main. A pre-reservation failure requires
 the trusted skipped spending path and original control-artifact receipt.
-A fully accounted failed acquisition remains charged to its original day.
-A later eligible day can proceed after the guard verifies the terminal accounting.
+A fully accounted failed acquisition remains charged to its original Pacific day.
+For a complete initial GET 504 or a complete plan with a successful GET and
+canary followed by station 5xx responses among otherwise successful requests,
+the finalizer can confirm spending even though the build failed. Validation,
+candidate upload and publication remain skipped. The predecessor stays in place.
+
+Before a later acquisition the guard verifies the original source and policy,
+terminal steps, single control archive, approvals, runtime, reservation and
+every ordered receipt. An earlier failed accounting step with the matching
+station-status rejection requires the same independent recount. The prior
+standing binding must name the unchanged generation and outgoing authority
+when crossing a source release. Keep the original failure and full charge.
+A measured response cannot waive a provider stop. The verified transport
+latches directives including Retry-After even on complete responses. Fatal
+or ambiguous evidence blocks admission, as does any current provider hold.
 Uncertain spending, incomplete history or missing required evidence holds acquisition.
 No automatic spending retry follows. Older generations remain in main history.
 
@@ -1111,6 +1182,8 @@ cannot become `VALIDATED_CANDIDATE`. A filesystem failure can prevent a receipt
 write, and runner loss can prevent even the finalizer from executing. Such
 absence remains unverified, not successful. Only this exact additional safe
 JSON path is uploaded; local bounded directories and raw logs remain excluded.
+The fixed outcomes `ACCOUNTED_ENDPOINT_504` and `ACCOUNTED_STATION_HTTP_FAILURE`
+confirm the debit only. The original R refusal remains in the summary.
 The finalizer cannot clear a failed step or authorize publication. Private
 acquire-only mode remains excluded from preparation and all these uploads.
 

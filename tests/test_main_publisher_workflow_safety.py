@@ -470,7 +470,7 @@ class MainPublisherWorkflowSafetyTests(unittest.TestCase):
             self.assertNotRegex(text, r"(?m)^concurrency:\s*$", workflow.name)
             self.assertEqual(text.count("\n  publish-to-main:\n"), 1, workflow.name)
             self.assertEqual(text.count("group: brim-live-main-publish"), 1, workflow.name)
-            expected_queues = 2 if workflow == SNOW_PILLOW else 1
+            expected_queues = 2 if workflow in (SCAN, SNOW_PILLOW) else 1
             self.assertEqual(text.count("cancel-in-progress: false"), expected_queues, workflow.name)
             self.assertEqual(text.count("queue: max"), expected_queues, workflow.name)
 
@@ -518,15 +518,28 @@ class MainPublisherWorkflowSafetyTests(unittest.TestCase):
             self.assertEqual(len(set(callbacks)), 1, workflow.name)
 
         cdec_text = CDEC.read_text(encoding="utf-8")
-        self.assertIn('source("scripts/build_cdec_reservoir_latest.R")', cdec_text)
-        self.assertIn("CDEC_RESERVOIR_GEOJSON:", cdec_text)
-        self.assertIn("CDEC_RESERVOIR_SUMMARY_JSON:", cdec_text)
+        self.assertIn("uses: ./.github/actions/cdec-controlled-build", cdec_text)
+        self.assertIn("CDEC_WORKFLOW: reservoir", cdec_text)
+        self.assertIn('"reservoir":"build_cdec_reservoir_latest.R"',
+                      (REPO / "scripts/cdec_linux_child.py").read_text())
+        for filename in ("cdec_reservoir_latest.geojson", "cdec_reservoir_latest_summary.json"):
+            self.assertEqual(cdec_text.count("--allowlist docs/data/" + filename), 2)
 
     def test_migrated_writers_declare_only_exact_product_paths(self) -> None:
         for workflow, expected_paths in PRODUCT_PATHS.items():
             text = workflow.read_text(encoding="utf-8")
             paths = set(re.findall(r"docs/data/[A-Za-z0-9_./-]+", text))
-            self.assertEqual(paths, expected_paths, workflow.name)
+            records = {SCAN: "docs/data/scan_soil_moisture_release.json",
+                       SNOW_PILLOW: "docs/data/snow_pillow_release.json"}
+            extra = {records[workflow]} if workflow in records else set()
+            self.assertEqual(paths, expected_paths | extra, workflow.name)
+            prepare, publish = text.split("  publish-to-main:", 1)
+            self.assertNotIn("--release-record", prepare)
+            self.assertEqual(re.findall(r"--release-record (\S+)", publish),
+                             [records[workflow]] * 2 if extra else [])
+            for record in extra:
+                self.assertNotIn(record, prepare)
+                self.assertNotIn("--allowlist " + record, publish)
             self.assertIn("scripts/main_publisher.py prepare", text, workflow.name)
             self.assertIn("scripts/main_publisher.py publish", text, workflow.name)
             for path in expected_paths:
