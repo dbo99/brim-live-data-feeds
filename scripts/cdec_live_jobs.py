@@ -258,7 +258,7 @@ def component_marker(job):
     return match.groups()
 
 
-def component_jobs(api, env, owner):
+def component_jobs(api, env, owner, *, readback=False):
     from snow_pillow_daily_gate import SOURCE
     run_id, source = owner["run"], owner["source"]
     base = f"actions/runs/{run_id}/attempts/1"
@@ -269,7 +269,10 @@ def component_jobs(api, env, owner):
           and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
           and run["event"] in ("schedule","workflow_dispatch"), "Unbound component producer")
     if source != env["GITHUB_SHA"]:
-        check(source_identity(api, source, SOURCE) == source_identity(api, env["GITHUB_SHA"], SOURCE),
+        # A retained pre-Pages child may still restrict CDEC. Never authorize
+        # creation of a new accounting child under a superseded source.
+        previous = (PR123_SOURCE,) if readback and run["status"] == "completed" else ()
+        check(reviewed_terminal_source(api, source, env["GITHUB_SHA"], SOURCE, releases=previous),
               "Unreviewed component source")
     page = api("GET", base + "/jobs?per_page=100")
     jobs = page["jobs"]
@@ -325,7 +328,7 @@ def verify_component_child(store, child, env, *, recovery=False):
     check(state["state"] == "unresolved" and [p["sha"] for p in commit["parents"]] == [ticket]
           and store.read_commit(ticket)[1] == dict(CLEAR, state="owned", owner=owner),
           "Wrong component ancestry")
-    _, prep, jobs = component_jobs(store.api, env, owner)
+    _, prep, jobs = component_jobs(store.api, env, owner, readback=True)
     check(component_marker(prep) == (ticket, state["spent_sha256"]), "Missing original component marker")
     ident = state["component"]["controller"]
     base = f"actions/runs/{ident}/attempts/1"
@@ -594,6 +597,11 @@ def source_identity(api, source, paths):
                 check(tree["sha"] == current and tree["truncated"] is False, "Incomplete source tree")
                 cache[current] = {i["path"]:i for i in tree["tree"]}
                 check(len(cache[current]) == len(tree["tree"]), "Ambiguous source path")
+            # A complete, nontruncated scripts tree proves absence on the
+            # original releases. A failed tree read never proves absence.
+            if path == PAGES_HELPER and index == len(parts)-1 and part not in cache[current]:
+                current = None
+                break
             item = cache[current][part]
             final = index == len(parts)-1
             folder = not final or path in (".github/actions/cdec-controlled-build", ".github/actions/setup-r-hardened")
@@ -619,10 +627,12 @@ PR111_SOURCE = "039a283b6b8298f50dbd38a4f74c97d6ea09b9ee"
 PR114_SOURCE = "fc3df14765b748d4cc86787fd932975845bb7cd7"
 PR121_SOURCE = "ed5fd758a5cdb187dcd33abe48057be1421b5b8f"
 PR122_SOURCE = "f5c2772bc26682c72106b140ffa05dd514e51407"
-TERMINAL_RELEASES = (PR122_SOURCE, PR121_SOURCE, "9f5ef518d4c292f4167de08332e781fd122b57c0", PR114_SOURCE, "ee8782c136bf46b051120c709846ab1394c66421", PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
+PR123_SOURCE = "90cad69e65b91275e28248ee5c3cbf18382b15d5"
+PAGES_HELPER = "scripts/pages_release_record.py"
+TERMINAL_RELEASES = (PR123_SOURCE, PR122_SOURCE, PR121_SOURCE, "9f5ef518d4c292f4167de08332e781fd122b57c0", PR114_SOURCE, "ee8782c136bf46b051120c709846ab1394c66421", PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
 
 
-def reviewed_terminal_source(api, historical, current, paths):
+def reviewed_terminal_source(api, historical, current, paths, *, releases=TERMINAL_RELEASES):
     if oid(historical) == oid(current):
         return True
 
@@ -631,7 +641,11 @@ def reviewed_terminal_source(api, historical, current, paths):
     from snow_pillow_daily_gate import SOURCE
     complete = tuple(dict.fromkeys((*SOURCE, *paths)))
     observed = source_identity(api, historical, complete)
-    return any(observed == source_identity(api, release, complete) for release in (current, *TERMINAL_RELEASES))
+    if observed[PAGES_HELPER] is not None:
+        return observed == source_identity(api, current, complete)
+    # Only pinned pre-Pages witnesses can match an absent helper. Compare
+    # every original path, including any additional Reservoirs dependencies.
+    return any(observed == source_identity(api, release, complete) for release in releases)
 
 
 # Reviewed custody of a phase signal verified before its hosted expiry. The
@@ -813,9 +827,9 @@ def failure_evidence(api, env, owner, ticket, download=None, *, completion_read=
           and run["run_attempt"] == 1
           and run["status"] == "completed" and run["conclusion"] == "failure", "Incomplete failed SWE attempt")
     if owner["source"] != env["GITHUB_SHA"]:
-        closure = source_identity(api, owner["source"], SOURCE)
-        check(closure == source_identity(api, env["GITHUB_SHA"], SOURCE) or
-              (run["event"] == "schedule" and closure == source_identity(api, PREVIOUS_SPEND_SOURCE, SOURCE)), "Unreviewed failure supervisor")
+        previous = (PR123_SOURCE,) + ((PREVIOUS_SPEND_SOURCE,) if run["event"] == "schedule" else ())
+        check(reviewed_terminal_source(api, owner["source"], env["GITHUB_SHA"], SOURCE, releases=previous),
+              "Unreviewed failure supervisor")
     page = api("GET", base + "/jobs?per_page=100")
     jobs = {j["name"]: j for j in page["jobs"]}
     check(len(jobs) == len(page["jobs"]) == page["total_count"] == 2

@@ -63,10 +63,17 @@ class ScanCommissioningTests(unittest.TestCase):
         # success, as do the unconditioned production steps.
         if expression is None:
             return success
-        code = expression.removeprefix('${{').removesuffix('}}').strip()
+        code = " ".join(expression.removeprefix('${{').removesuffix('}}').split())
         explicit_status = 'always()' in code or 'success()' in code
         code = code.replace("steps.admission.outputs.no_work != 'true'", repr(not duplicate))
         code = code.replace('always()', 'True').replace('success()', repr(success))
+        code = code.replace('!cancelled()', 'True').replace('||', ' or ')
+        code = code.replace("steps.source_checkout.outcome == 'success'", "True")
+        code = code.replace("needs.prepare-candidate.result", repr('success' if success else 'failure'))
+        for field in ('release_mode', 'certification_approval', 'source_cutoff_date'):
+            code = code.replace('inputs.' + field, "''")
+        for field in ('event_name', 'run_attempt', 'actor', 'repository_owner'):
+            code = code.replace('github.' + field, "''")
         code = code.replace('inputs.acquire_only', repr(mode)).replace('true', 'True').replace('&&', ' and ')
         value = eval(code, {'__builtins__': {}}, {})
         return bool(value) and (explicit_status or success)
@@ -110,7 +117,7 @@ class ScanCommissioningTests(unittest.TestCase):
         for step in prepare['steps']:
             if not step.get('uses', '').startswith('actions/upload-artifact@'):
                 if step['name']=='Record fixed-label SCAN outcome':
-                    self.assertEqual(step['if'], "${{ always() && inputs.acquire_only != true && steps.admission.outputs.no_work != 'true' }}")
+                    self.assertEqual(step['if'], "${{ always() && steps.source_checkout.outcome == 'success' && inputs.acquire_only != true && steps.admission.outputs.no_work != 'true' }}")
                     self.assertIn('run_scan_operational.py finalize',step['run'])
                 elif step['name'] in ('Check out source event', 'Require finite manual or scheduled admission'):
                     self.assertNotIn('if', step)
@@ -159,6 +166,7 @@ class ScanCommissioningTests(unittest.TestCase):
                 self.assertEqual(self.condition(receipts['if'], mode, success), mode is not True)
                 self.assertFalse(self.condition(candidate['if'], mode, success, duplicate=True))
                 self.assertEqual(self.condition(receipts['if'], mode, success, duplicate=True), mode is not True)
+        self.assertIn("steps.source_checkout.outcome == 'success'", receipts['if'])
         # Paths are literal workflow-owned constants, not a user-supplied escape.
         # The offline contract refuses a synthetic broad-path regression.
         altered = copy.deepcopy(self.workflow)

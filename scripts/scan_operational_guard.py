@@ -34,7 +34,8 @@ CODE_PATHS = (
     "scripts/run_scan_operational.py",
     "scripts/build_scan_soil_moisture_latest.R", "scripts/soil_moisture/scan_metered_http.R",
     "scripts/soil_moisture/scan_nwcc_compat.R", "scripts/main_publisher.py",
-    "scripts/scan_soil_moisture_publisher.py", "scripts/configure_apt_mirror_order.sh",
+    "scripts/scan_soil_moisture_publisher.py", "scripts/pages_release_record.py",
+    "scripts/configure_apt_mirror_order.sh",
     ".github/actions/setup-r-hardened/action.yml",
     "tests/soil_moisture/hosted_runtime_lock.json",
     "tests/soil_moisture/run_sms_hosted_qualification.py",
@@ -578,13 +579,13 @@ def steps_for(job, names):
 
 
 def terminal_jobs(run):
-    require(run["status"] == "completed" and run["run_attempt"] == 1 and run["path"] == WORKFLOW
+    require(run["status"] == "completed" and type(run["run_attempt"]) is int and run["run_attempt"] == 1 and run["path"] == WORKFLOW
             and run["workflow_id"] == WORKFLOW_ID and run["head_branch"] == "main"
             and run["repository"]["id"] == run["head_repository"]["id"] == REPOSITORY_ID, "UNKNOWN_PRIOR_RUN")
     rows = complete_history(github(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100"), "jobs")
     jobs = {j["name"]: j for j in rows}
     require(len(rows) == 3 and set(jobs) == {"prepare-candidate", "refuse-private-acquisition", "publish-to-main"}
-            and all(j["run_id"] == run["id"] and j["run_attempt"] == 1 and j["status"] == "completed"
+            and all(j["run_id"] == run["id"] and type(j["run_attempt"]) is int and j["run_attempt"] == 1 and j["status"] == "completed"
                     and j["head_sha"] == run["head_sha"] and j["head_branch"] == "main" for j in rows),
             "UNKNOWN_PRIOR_JOB")
     return jobs
@@ -594,9 +595,8 @@ def skipped_job(job):
     return job["conclusion"] == "skipped" and job["steps"] == []
 
 
-def verify_runtime_refusal(run, digests):
-    # A failed reservation step alone is ambiguous. Authenticate the original
-    # archive and require the positive receipt written before durable reservation.
+def control_archive(run):
+    """Read the single original control archive, bound to this run and source."""
     require(run["head_repository"]["id"] == REPOSITORY_ID, "UNKNOWN_REFUSAL_REPOSITORY")
     artifact = original_control(run)
     require(artifact["workflow_run"]["head_branch"] == "main" and type(artifact["id"]) is int
@@ -605,6 +605,13 @@ def verify_runtime_refusal(run, digests):
                                    stderr=subprocess.DEVNULL, timeout=20)
     require(len(data) == artifact["size_in_bytes"] and "sha256:" + hashlib.sha256(data).hexdigest()
             == artifact["digest"], "CHANGED_REFUSAL_ARCHIVE")
+    return data
+
+
+def verify_runtime_refusal(run, digests):
+    # A failed reservation step alone is ambiguous. Require the positive
+    # receipt written before durable reservation.
+    data = control_archive(run)
     files = {"approval-initial.json", "approval-pre-acquisition.json", "failure-summary.json",
              "hosted-qualification.json", "runtime-lock.json"}
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -631,8 +638,130 @@ def verify_runtime_refusal(run, digests):
             and summary["validation_step"] == summary["metadata_step"] == "skipped", "UNPROVED_RUNTIME_REFUSAL")
 
 
+def standing_deadlines(day):
+    # Keep the event's Pacific budget day, even if GitHub queued the job.
+    # The 45-minute reserve and actual phase-fit checks still apply.
+    # The next primary supersedes this day. Do not carry a WY across October 1.
+    release = dt.datetime.combine(day + DAY, dt.time(14, 30), dt.timezone.utc)
+    if (day.month, day.day) == (9, 30):
+        release = dt.datetime.combine(day + DAY, dt.time.min, PACIFIC)
+    end = release - dt.timedelta(minutes=45)
+    return end, release
+
+
+FAILURE_INPUTS = ("approval-initial", "approval-pre-acquisition", "campaign-reservation",
+                  "hosted-qualification", "runtime-lock", "runtime-account")
+
+
+def measured_failure(account, plan):
+    """Recount all physical attempts. The R success predicate stops at the first non-200."""
+    require(isinstance(account, dict) and set(account) == {"requests", "body_bytes", "fatal", "receipts"},
+            "INVALID_FAILED_ACCOUNT")
+    rows = account["receipts"]
+    require(type(account["requests"]) is int and isinstance(rows, list)
+            and account["requests"] == len(rows) in (1, len(plan))
+            and len(rows) <= BUDGETS["SCAN_HTTP_MAX_REQUESTS"], "INCOMPLETE_FAILED_ACCOUNT")
+    total = 0
+    statuses = []
+    for i, row in enumerate(rows, 1):
+        require(isinstance(row, dict) and set(row) == {"attempt", "method", "request_key", "state", "status",
+                "body_bytes", "body_allowance_reserved", "timeout_seconds"}, "UNKNOWN_FAILED_RECEIPT")
+        limit = min(BUDGETS["SCAN_HTTP_RESPONSE_BYTES"], BUDGETS["SCAN_HTTP_TOTAL_BYTES"] - total)
+        require(all(type(row[k]) is int for k in ("attempt", "status", "body_bytes", "body_allowance_reserved"))
+                and row["attempt"] == i and row["request_key"] == plan[i-1]
+                and row["method"] == ("GET" if i == 1 else "POST") and row["state"] == "COMPLETE"
+                and 100 <= row["status"] <= 599 and 0 <= row["body_bytes"] <= limit
+                and row["body_allowance_reserved"] == limit and type(row["timeout_seconds"]) in (int, float)
+                and 0 < row["timeout_seconds"] <= BUDGETS["SCAN_FETCH_TIMEOUT_SEC"], "INVALID_FAILED_RECEIPT")
+        total += row["body_bytes"]
+        statuses.append(row["status"])
+    require(type(account["body_bytes"]) is int and total == account["body_bytes"], "FAILED_BYTE_SUM")
+    return statuses
+
+
+def failed_capture(records, run_id, source, day, digest, predecessor):
+    """Shared by the finalizer and historical replay. Never grants product acceptance."""
+    initial, approval, reservation, qualification, lock, runtime = (records[k] for k in FAILURE_INPUTS)
+    cutoff = supported_cutoff(day).isoformat()
+    end, release = standing_deadlines(day)
+    plan = request_plan(Path(__file__).resolve().parents[1], cutoff)
+    require(type(run_id) is int and run_id > 0 and re.fullmatch("[0-9a-f]{40}", source)
+            and re.fullmatch("[0-9a-f]{40}", predecessor or "") and re.fullmatch("[0-9a-f]{64}", digest or "")
+            and initial == dict(status="ADMITTED", kind="standing",
+            predecessor_commit=predecessor, policy_sha256=digest, source_cutoff_date=cutoff,
+            not_after_utc=end.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            release_not_after_utc=release.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            budgets=BUDGETS, run_id=str(run_id), run_attempt="1", source_sha=source, provider_invoked_by_guard=False)
+            and initial["provider_invoked_by_guard"] is approval["provider_invoked_by_guard"] is False
+            and all(type(a["budgets"][k]) is int for a in (initial, approval) for k in BUDGETS),
+            "UNBOUND_FAILED_APPROVAL")
+    require(qualification["status"] == "PASS" and qualification["platform"] == "linux"
+            and qualification["source_sha"] == source and approval == dict(initial,
+                runtime_signature=qualified_runtime({"kind": "standing"}, lock, qualification)),
+            "UNBOUND_FAILED_RUNTIME")
+    require(all(type(reservation[k]) is int for k in ("attempt", "run_id", "maximum_requests", "maximum_decoded_bytes"))
+            and reservation == dict(state="UNKNOWN_RESERVED_BEFORE_LAUNCH",
+            run_id=run_id, attempt=1, source_cutoff_date=cutoff, request_plan=plan,
+            maximum_requests=BUDGETS["SCAN_HTTP_MAX_REQUESTS"],
+            maximum_decoded_bytes=BUDGETS["SCAN_HTTP_TOTAL_BYTES"] + 1), "UNBOUND_FAILED_RESERVATION")
+    account = runtime["account"]
+    statuses = measured_failure(account, plan)
+    # The pinned transport latches directives even for COMPLETE responses.
+    # Measured bytes alone cannot clear a stop or an unknown transport outcome.
+    require(account["fatal"] is None, "FAILED_PROVIDER_OR_TRANSPORT_STOP")
+    if statuses == [504]:
+        expected = dict(status="BUILDER_EXCEPTION", phase="BUILDER", builder_state="EXCEPTION",
+                        exception_class="SIMPLE_ERROR", account_refusal="REQUEST_COUNT_TYPE")
+        outcome = "ACCOUNTED_ENDPOINT_504"
+    else:
+        require(statuses[:2] == [200, 200] and any(s != 200 for s in statuses)
+                and all(s == 200 or 500 <= s < 600 for s in statuses), "UNSUPPORTED_FAILED_RESPONSE")
+        expected = dict(status="ACCOUNT_REJECTED", phase="ACCOUNT_PREDICATE", builder_state="RETURNED",
+                        exception_class="NONE", account_refusal="RECEIPT_STATUS")
+        outcome = "ACCOUNTED_STATION_HTTP_FAILURE"
+    require(runtime == dict(expected, source_sha=source, run_id=str(run_id), run_attempt="1", account=account,
+                            account_predicate=False, raw_provider_errors_disclosed=False)
+            and runtime["account_predicate"] is runtime["raw_provider_errors_disclosed"] is False,
+            "UNBOUND_FAILED_CAPTURE")
+    return outcome
+
+
+def verify_failed_capture(run, step, digest, predecessor):
+    files = (*FAILURE_INPUTS, "failure-summary")
+    day = operating_day(run)
+    try:
+        with zipfile.ZipFile(io.BytesIO(control_archive(run))) as archive:
+            require(sorted(archive.namelist()) == sorted(k + ".json" for k in files)
+                    and all(0 < e.file_size <= 65536 for e in archive.infolist()), "AMBIGUOUS_FAILED_CONTROL")
+            records = {k: json.loads(archive.read(k + ".json"), object_pairs_hook=unique_fields) for k in files}
+        outcome = failed_capture(records, run["id"], run["head_sha"], day, digest, predecessor)
+        # Earlier finalizers faithfully reported the R rejection but failed their
+        # own accounting step. Recount independently, retaining both failures.
+        if step == "failure" and outcome == "ACCOUNTED_STATION_HTTP_FAILURE":
+            outcome = "ACCOUNT_REJECTED"
+        else:
+            require(step == "success", "PRIOR_SPEND_OR_UNKNOWN")
+        runtime = records["runtime-account"]
+        summary = records["failure-summary"]
+        require(summary == dict(schema="scan-safe-failure-1", outcome=outcome, runtime_status=runtime["status"],
+                phase=runtime["phase"], exception_class=runtime["exception_class"], account_refusal=runtime["account_refusal"],
+                build_step="failure", validation_step="skipped", metadata_step="skipped",
+                acquisition_supervision="CHILD_FAILURE", raw_logs_public=False)
+                and summary["raw_logs_public"] is False, "UNPROVED_FAILED_SUPERVISION")
+    except (KeyError, ValueError, TypeError, AttributeError, zipfile.BadZipFile) as exc:
+        raise Refused("INVALID_FAILED_CONTROL") from exc
+    return day
+
+
+def unique_fields(pairs):
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError("duplicate receipt field")
+    return record
+
+
 def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *, policy_digest=None,
-                            prior_admission=None):
+                            prior_admission=None, main_sha=None, predecessor_commit=None):
     """Return the charged Pacific day only for an authenticated, fully accounted failure."""
     require(run["event"] in ("schedule","workflow_dispatch") and re.fullmatch("[0-9a-f]{40}", run["head_sha"]), "UNKNOWN_PRIOR_RUN")
     ancestor(root, run["head_sha"], "HEAD")
@@ -650,6 +779,17 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *
     jobs = terminal_jobs(run)
     prepare, publish = jobs["prepare-candidate"], jobs["publish-to-main"]
     refusal = jobs["refuse-private-acquisition"]
+    if skipped_job(prepare) and skipped_job(refusal):
+        import pages_release_record as pages
+        import scan_soil_moisture_publisher as scan
+        require(current_code or prior_code, "UNREVIEWED_CERTIFICATION")
+        if current_code:
+            ancestor(root, reviewed, run["head_sha"])
+        try:
+            pages.verify_certification(root, scan, run, prepare, publish, github, main_sha or "HEAD")
+        except (KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            raise Refused("UNPROVED_CERTIFICATION") from error
+        return
     if (skipped_job(refusal) and skipped_job(publish)
             and run["conclusion"] == prepare["conclusion"] == "failure"
             and len(prepare["steps"]) >= 2 and prepare["steps"][1]["conclusion"] == "failure"):
@@ -690,22 +830,44 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *
         artifacts = complete_history(github(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
         require(not artifacts, "UNEXPECTED_ACQUIRE_ONLY_ARTIFACT")
         return
-    require(run["event"] == "schedule" or current_code, "UNBOUND_MANUAL_STANDING_HISTORY")
     results = steps_for(prepare, PREP_STEPS)
-    require(publish["conclusion"] == "skipped" and publish["steps"] == [], "PRIOR_SPEND_OR_UNKNOWN")
+    require(skipped_job(publish), "PRIOR_SPEND_OR_UNKNOWN")
+    # Dispatch and cron can both stop at initial admission without a reservation.
+    if run["conclusion"] == "success":
+        require((current_code or prior_code) and prepare["conclusion"] == "success"
+                and results == ["success"] * 3 + ["skipped"] * 11 + ["success"] * 3,
+                "UNKNOWN_DUPLICATE_OUTCOME")
+        if prior_code:
+            ancestor(root, transition["generation"], run["head_sha"])
+            ancestor(root, run["head_sha"], reviewed)
+            with zipfile.ZipFile(io.BytesIO(control_archive(run))) as archive:
+                require(archive.namelist() == ["approval-initial.json"]
+                        and archive.infolist()[0].file_size <= 16384, "AMBIGUOUS_PRIOR_DUPLICATE")
+                receipt = json.loads(archive.read("approval-initial.json"))
+            require(receipt["status"] == "ALREADY_DELIVERED" and receipt["kind"] == "standing"
+                    and receipt["policy_sha256"] == transition["policy_sha256"]
+                    and receipt["predecessor_commit"] == transition["generation"]
+                    and receipt["source_cutoff_date"] == supported_cutoff(operating_day(run)).isoformat()
+                    and receipt["source_sha"] == run["head_sha"] and receipt["budgets"] == BUDGETS
+                    and receipt["run_id"] == str(run["id"]) and receipt["run_attempt"] == "1"
+                    and receipt["provider_invoked_by_guard"] is False, "UNBOUND_PRIOR_DUPLICATE")
+        return
     if results[8:10] == ["success", "failure"]:
         require(run["conclusion"] == prepare["conclusion"] == "failure" and
                 results == ["success"]*9 + ["failure","skipped","skipped",results[12],"skipped"] + ["success"]*3,
                 "PRIOR_SPEND_OR_UNKNOWN")
-        original_control(run)
-        require((current_code or prior_code) and results[12] == "success", "PRIOR_SPEND_OR_UNKNOWN")
-        return operating_day(run)
+        require(current_code or prior_code, "UNBOUND_FAILED_SOURCE")
+        if prior_code:
+            require(predecessor_commit == transition["generation"], "UNBOUND_FAILED_PREDECESSOR")
+            ancestor(root, predecessor_commit, run["head_sha"])
+            ancestor(root, run["head_sha"], reviewed)
+            policy_digest = transition["policy_sha256"]
+        else:
+            ancestor(root, reviewed, run["head_sha"])
+        return verify_failed_capture(run, results[12], policy_digest, predecessor_commit)
+    require(run["event"] == "schedule" or current_code, "UNBOUND_MANUAL_STANDING_HISTORY")
     require(results[8:12] == ["skipped"] * 4 and results[13] == "skipped"
             and results[14:] == ["success"] * 3, "PRIOR_SPEND_OR_UNKNOWN")
-    if run["conclusion"] == "success":
-        require((current_code or prior_code) and prepare["conclusion"] == "success" and results[:3] == ["success"] * 3
-                and results[3:14] == ["skipped"] * 11, "UNKNOWN_DUPLICATE_OUTCOME")
-        return
     prefix = results[:8]
     require(run["conclusion"] == prepare["conclusion"] == "failure" and results[12] == "failure"
             and "failure" in prefix, "PRIOR_SPEND_OR_UNKNOWN")
@@ -750,8 +912,6 @@ def generation_anchor(root, revision, policy, digest, history):
     ancestor(root, baseline, commit)
     parents = git_text(root, "show", "-s", "--format=%P", commit).split()
     require(len(parents) == 1, "UNKNOWN_PRODUCT_PARENT")
-    changed = git_text(root, "diff", "--name-only", parents[0], commit).splitlines()
-    require(bool(changed) and set(changed) <= {str(p) for p in ALLOWLIST}, "UNEXPECTED_PRODUCT_CHANGE")
     bootstrap = commit == baseline and commit != transition.get("generation")
     subject = git_text(root, "show", "-s", "--format=%s", commit)
     if bootstrap:
@@ -778,12 +938,24 @@ def generation_anchor(root, revision, policy, digest, history):
         require(run["event"] in ("schedule", "workflow_dispatch") and closure_matches(root, run["head_sha"], reviewed),
                 "WRONG_SUCCESSOR_SOURCE")
     ancestor(root, run["head_sha"], parents[0])
+    import pages_release_record as pages
+    import scan_soil_moisture_publisher as scan
+    try:
+        enrolled = pages.verify_publication(root, scan, commit, run["head_sha"], run_id, run["run_attempt"])
+    except (KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        raise Refused("UNEXPECTED_PRODUCT_CHANGE") from error
+    # Old executions had neither a record nor a certification evidence step.
+    names = list(PUBLISH_STEPS)
+    outcomes = ["success"] * len(names)
+    if enrolled:
+        names.insert(-2, pages.CERT_STEP)
+        outcomes.insert(-2, "skipped")
     jobs = terminal_jobs(run)
     require(skipped_job(jobs["refuse-private-acquisition"]), "UNKNOWN_PRIOR_JOB")
     prepare, publish = jobs["prepare-candidate"], jobs["publish-to-main"]
     require(run["conclusion"] == prepare["conclusion"] == publish["conclusion"] == "success"
             and steps_for(prepare, PREP_STEPS) == ["success"] * len(PREP_STEPS)
-            and steps_for(publish, PUBLISH_STEPS) == ["success"] * len(PUBLISH_STEPS), "UNPROVED_PUBLISHED_ACCOUNT")
+            and steps_for(publish, names) == outcomes, "UNPROVED_PUBLISHED_ACCOUNT")
     committed = dt.datetime.fromtimestamp(int(git_text(root, "show", "-s", "--format=%ct", commit)), dt.timezone.utc)
     require(stamp(run["created_at"]) <= stamp(prepare["completed_at"]) <= stamp(publish["started_at"])
             <= committed <= stamp(publish["completed_at"]), "WRONG_PUBLICATION_TIME")
@@ -832,13 +1004,7 @@ def standing_slot(policy, env, now, current, history, root):
     require(all(re.fullmatch("[0-9a-f]{40}", policy[k]) for k in ("reviewed_source", "predecessor_source", "predecessor_commit"))
             and type(policy["predecessor_run_id"]) is int and policy["predecessor_run_id"] > 0, "UNBOUND_STANDING_SOURCE")
     day = operating_day(current)
-    # Keep the event's Pacific budget day, even if GitHub queued the job.
-    # The 45-minute reserve and actual phase-fit checks still apply.
-    # The next primary supersedes this day. Do not carry a WY across October 1.
-    release = dt.datetime.combine(day + DAY, dt.time(14, 30), dt.timezone.utc)
-    if (day.month, day.day) == (9, 30):
-        release = dt.datetime.combine(day + DAY, dt.time.min, PACIFIC)
-    end = release - dt.timedelta(minutes=45)
+    end, release = standing_deadlines(day)
     first_day = date_value(policy["first_day"])
     require(stamp(current["created_at"]) <= now, "DAILY_WINDOW_CLOSED")
     cutoff = supported_cutoff(day)
@@ -870,7 +1036,8 @@ def standing_slot(policy, env, now, current, history, root):
     spent_days = set()
     for prior in following[:-1]:
         spent = verify_standing_history(root, prior, policy["reviewed_source"], policy["predecessor_source"], prior_term,
-                                        policy_digest=digest, prior_admission=prior_admission)
+                                        policy_digest=digest, prior_admission=prior_admission, main_sha=main_sha,
+                                        predecessor_commit=commit)
         if spent is not None:
             require(delivered < supported_cutoff(spent) and spent < day and spent not in spent_days,
                     "BUDGET_DAY_SPENT")

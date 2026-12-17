@@ -28,8 +28,13 @@ class FailureRecovery(unittest.TestCase):
         release = jobs.PR110_SOURCE
 
         def identity(api, revision, subset):
-            return {path: (jobs.PR102_SOURCE if path in changed else release)
-                    if revision == historical else revision for path in subset}
+            version = release if revision == historical else revision
+            result = dict.fromkeys(subset, version)
+            if version in jobs.TERMINAL_RELEASES:
+                result[jobs.PAGES_HELPER] = None
+            if revision == historical:
+                result.update(dict.fromkeys(changed, "e"*40))
+            return result
 
         with patch.object(jobs, "source_identity", side_effect=identity):
             self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
@@ -40,6 +45,9 @@ class FailureRecovery(unittest.TestCase):
                     changed.add(path)
                     self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
                     changed.clear()
+            release = jobs.PR123_SOURCE
+            self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
+            self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths, releases=()))
             release = jobs.PR122_SOURCE
             self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
             changed.add("scripts/snow_pillow_daily_gate.py")
@@ -55,6 +63,60 @@ class FailureRecovery(unittest.TestCase):
             self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
             changed.add(gate.WORKFLOW)
             self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
+
+    def test_source_identity_proves_legacy_absence_and_rejects_incomplete_trees(self):
+        # Mirror authenticated non-recursive trees, including a genuine missing
+        # helper in the pre-Pages scripts subtree. Only terminal replay can use it.
+        current, old, root, folder = "1"*40, "2"*40, "3"*40, "4"*40
+        tree = {root: [dict(path="scripts", type="tree", mode="040000", sha=folder)],
+                folder: [dict(path="cdec_live_jobs.py", type="blob", mode="100644", sha="5"*40)]}
+        truncated = False
+        def api(method, url):
+            self.assertEqual(method, "GET")
+            sha = url.rsplit("/",1)[1]
+            if url == "git/commits/"+old:
+                return dict(sha=old, tree=dict(sha=root))
+            self.assertEqual(url, "git/trees/"+sha)
+            return dict(sha=sha, tree=tree[sha], truncated=truncated)
+        paths = ("scripts/cdec_live_jobs.py", jobs.PAGES_HELPER)
+        self.assertIn(jobs.PAGES_HELPER, gate.SOURCE)
+        self.assertEqual(jobs.source_identity(api, old, paths), {paths[0]:"5"*40, paths[1]:None})
+        tree[folder].append(dict(path="pages_release_record.py", type="blob", mode="100644", sha=current))
+        self.assertEqual(jobs.source_identity(api, old, paths)[paths[1]], current)
+        tree[folder][-1]["mode"] = "120000"
+        with self.assertRaises(Hold):
+            jobs.source_identity(api, old, paths)
+        truncated = True
+        with self.assertRaises(Hold):
+            jobs.source_identity(api, old, paths)
+
+    def test_certification_controller_never_claims_or_writes(self):
+        import tempfile
+        source = "b"*40
+        run = dict(workflow_id=jobs.WORKFLOW_IDS["swe"], path=jobs.PATHS["swe"], status="in_progress",
+                   id=450, run_attempt=1, head_sha=source, head_branch="main", event="workflow_dispatch",
+                   head_repository=dict(id=jobs.REPO_ID), repository=dict(id=jobs.REPO_ID))
+        prep = dict(run_id=450, id=395, name="prepare-candidate", run_attempt=1, head_sha=source,
+                    status="completed", conclusion="skipped", steps=[])
+        pub = dict(prep,id=396,name="publish-to-main",status="in_progress",conclusion=None)
+        base = "actions/runs/450/attempts/1"
+        responses = {base:run, base+"/jobs?per_page=100":dict(total_count=2, jobs=[prep, pub])}
+        def api(method, endpoint):
+            self.assertEqual(method, "GET")
+            return responses[endpoint]
+        store = Mock(spec_set=[])
+        with tempfile.TemporaryDirectory() as root, patch.object(jobs,"writer_store",return_value=(api,store)):
+            path = Path(root)/"event"
+            path.write_text(json.dumps(dict(action="requested",repository=run["repository"],workflow_run=run)))
+            env = dict(GITHUB_EVENT_NAME="workflow_run",GITHUB_JOB="control",GITHUB_EVENT_PATH=str(path),
+                       GITHUB_RUN_ATTEMPT="1",GITHUB_WORKFLOW_SHA=source,GITHUB_SHA=source,
+                       GITHUB_ACTIONS="true",GITHUB_REPOSITORY=jobs.REPO,GITHUB_REPOSITORY_ID=str(jobs.REPO_ID),
+                       GITHUB_WORKFLOW_REF=jobs.REPO+"/.github/workflows/cdec-live-control.yml@refs/heads/main",
+                       GITHUB_REF="refs/heads/main",GITHUB_REF_TYPE="branch",CDEC_MODE="production",CDEC_WAIT_SECONDS="1")
+            self.assertIsNone(jobs.control(env))
+            with patch.dict(prep,head_sha="f"*40), self.assertRaises(Hold):
+                jobs.control(env)
+            self.assertFalse(store.mock_calls)
 
     def test_cancelled_reservoir_requires_matching_phase_and_terminal(self):
         owner = dict(self.owner, feed="reservoir")

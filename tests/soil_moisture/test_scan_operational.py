@@ -934,6 +934,52 @@ class StandingTests(unittest.TestCase):
         self.commit(f"{g.SUBJECT} (run {run['id']}/1) {self.digest} {commit} {bundle}")
         with self.assertRaisesRegex(g.Refused,"PUBLISHED_BYTES"): self.admit()
 
+    def test_prior_duplicate_requires_original_control_and_skipped_acquisition(self):
+        import io, zipfile
+        run = self.run_row(2, "2026-12-02", "workflow_dispatch", self.base)
+        self.jobs[run["id"]] = self.make_jobs(run)
+        prep, _, pub = self.jobs[run["id"]]
+        pub.update(steps=[], conclusion="skipped")
+        for step in prep["steps"][3:14]:
+            step["conclusion"] = "skipped"
+        publisher = self.root / "scripts/main_publisher.py"
+        publisher.parent.mkdir(exist_ok=True)
+        publisher.write_text("# changed publisher")
+        reviewed = self.commit("Next publisher")
+        prior = dict(reviewed_source=self.source, generation=self.base, policy_sha256=self.digest)
+        receipt = dict(status="ALREADY_DELIVERED", kind="standing", run_id=str(run["id"]), run_attempt="1",
+                       provider_invoked_by_guard=False, policy_sha256=self.digest, budgets=g.BUDGETS,
+                       source_sha=self.base, predecessor_commit=self.base, source_cutoff_date="2026-12-01")
+        files = {"approval-initial.json": receipt}
+
+        def check():
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                for name, value in files.items():
+                    z.writestr(name, json.dumps(value))
+            data = buf.getvalue()
+            self.control = dict(id=17, name=f"scan-control-{run['id']}-1", expired=False,
+                                size_in_bytes=len(data), digest="sha256:"+hashlib.sha256(data).hexdigest(),
+                                workflow_run=dict(id=run["id"], head_sha=self.base, head_branch="main",
+                                                  repository_id=g.REPOSITORY_ID, head_repository_id=g.REPOSITORY_ID))
+            actual = subprocess.check_output
+            def read(argv, **opts):
+                if argv[:2] == ["gh", "api"]:
+                    return data
+                return actual(argv, **opts)
+            with patch.object(subprocess, "check_output", side_effect=read):
+                return g.verify_standing_history(self.root, run, reviewed, self.source, prior)
+
+        for event in ("schedule", "workflow_dispatch"):
+            with patch.dict(run, event=event):
+                self.assertIsNone(check())
+        for obj, change in [(prior, dict(reviewed_source=reviewed)), (prior, dict(policy_sha256="c"*64)),
+                            (receipt, dict(source_sha=reviewed)), (receipt, dict(status="ADMITTED")),
+                            (files, {"campaign-reservation.json": {}}), (pub, dict(conclusion="success")),
+                            (prep["steps"][8], dict(conclusion="success")), (prep["steps"][9], dict(conclusion="failure"))]:
+            with self.subTest(change=change), patch.dict(obj, change), self.assertRaises(g.Refused):
+                check()
+
     def test_settled_manual_anchor_authenticates_published_bundle_and_run(self):
         run = self.current
         run.update(event="workflow_dispatch", status="completed", conclusion="success")
@@ -1123,10 +1169,37 @@ class StandingTests(unittest.TestCase):
             step["conclusion"] = outcome
         jobs[2].update(steps=[], conclusion="skipped")
         self.jobs[failed["id"]] = jobs
-        self.control = dict(id=991, name=f"scan-control-{failed['id']}-1", expired=False,
-                            size_in_bytes=500, digest="sha256:"+"b"*64,
-                            workflow_run=dict(id=failed["id"], head_sha=self.base, repository_id=g.REPOSITORY_ID,
-                                              head_repository_id=g.REPOSITORY_ID))
+        import io, zipfile
+        fixture = module("failure_fixture", "tests/soil_moisture/test_scan_failure_recording.py")
+        self.policy.pop("runtime_signature")
+        self.raw = json.dumps(self.policy)
+        self.digest = hashlib.sha256(self.raw.encode()).hexdigest()
+        records = fixture.failed_records(self.base, self.base, failed["id"], self.digest, "2026-12-03", True)
+        records["failure-summary"] = dict(schema="scan-safe-failure-1", outcome="ACCOUNTED_STATION_HTTP_FAILURE",
+            runtime_status="ACCOUNT_REJECTED", phase="ACCOUNT_PREDICATE", exception_class="NONE",
+            account_refusal="RECEIPT_STATUS", acquisition_supervision="CHILD_FAILURE", raw_logs_public=False,
+            build_step="failure", validation_step="skipped", metadata_step="skipped")
+        def package():
+            raw = io.BytesIO()
+            with zipfile.ZipFile(raw, "w") as archive:
+                for name, record in records.items():
+                    archive.writestr(name+".json", json.dumps(record))
+            data = raw.getvalue()
+            self.control = dict(id=991, name=f"scan-control-{failed['id']}-1", expired=False,
+                                size_in_bytes=len(data), digest="sha256:"+hashlib.sha256(data).hexdigest(),
+                                workflow_run=dict(id=failed["id"], head_sha=self.base, repository_id=g.REPOSITORY_ID,
+                                                  head_repository_id=g.REPOSITORY_ID, head_branch="main"))
+            return data
+        data = package()
+        original = subprocess.check_output
+        def download(cmd, **kw):
+            if cmd[:2] == ["gh", "api"]:
+                self.assertEqual(cmd[2], f"repos/{g.REPOSITORY}/actions/artifacts/991/zip")
+                return data
+            return original(cmd, **kw)
+        transport = patch.object(subprocess, "check_output", side_effect=download)
+        transport.start()
+        self.addCleanup(transport.stop)
         self.current = self.run_row(3, "2026-12-05", "schedule", self.base, active=True)
         self.history = [self.anchor, failed, self.current]
         self.assertEqual(self.admit()["status"], "ADMITTED")
@@ -1138,12 +1211,34 @@ class StandingTests(unittest.TestCase):
                     self.admit(**mode)
         with patch.dict(self.current, created_at="2026-12-04T23:00:00Z"), self.assertRaisesRegex(g.Refused, "DAY_SPENT"):
             self.admit()
-        with patch.dict(jobs[0]["steps"][12], conclusion="failure"), self.assertRaisesRegex(g.Refused, "SPEND_OR_UNKNOWN"):
+        with patch.dict(jobs[0]["steps"][12], conclusion="failure"), self.assertRaisesRegex(g.Refused, "SUPERVISION"):
             self.admit()
         with patch.dict(self.control, expired=True), self.assertRaisesRegex(g.Refused, "MISSING_PRESPEND_CONTROL"):
             self.admit()
         with self.assertRaisesRegex(g.Refused, "PROVIDER_HOLD"):
             self.admit(SCAN_PROVIDER_HOLD="true")
+
+        # Before the accounting change, the finalizer failed too. A manual
+        # history entry must still prove its original authority after rebind.
+        failed["event"] = "workflow_dispatch"
+        jobs[0]["steps"][12]["conclusion"] = "failure"
+        records["failure-summary"]["outcome"] = "ACCOUNT_REJECTED"
+        data = package()
+        supervisor = self.root / "scripts/run_scan_operational.py"
+        supervisor.parent.mkdir(exist_ok=True)
+        supervisor.write_text("# revised finalizer")
+        reviewed = self.commit("New supervisor")
+        prior = dict(reviewed_source=self.base, generation=self.base, policy_sha256=self.digest)
+        def replay():
+            return g.verify_standing_history(self.root, failed, reviewed, self.source, prior,
+                                             policy_digest="d"*64, predecessor_commit=self.base)
+        self.assertEqual(replay(), dt.date(2026,12,4))
+        with patch.dict(prior, policy_sha256="e"*64), self.assertRaisesRegex(g.Refused, "UNBOUND_FAILED_APPROVAL"):
+            replay()
+        records["runtime-account"]["account"]["fatal"] = "PRESENT"
+        data = package()
+        with self.assertRaisesRegex(g.Refused, "PROVIDER_OR_TRANSPORT_STOP"):
+            replay()
 
     def test_shared_queue_requires_exact_peer_and_excludes_running_preparation(self):
         workflow=398301342

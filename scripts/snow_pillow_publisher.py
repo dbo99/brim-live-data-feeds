@@ -625,6 +625,14 @@ def semantic_payload(product: Product) -> Dict[str, object]:
     }
 
 
+def release_fields(root: Path):
+    """Include carried providers exactly as selected against fresh main."""
+    product = validate_product(root)
+    fields = {key: product.summary[key] for key in ("current_water_year", "fetch_start_date", "fetch_end_date")}
+    fields["build_time_utc"] = product.summary["refresh"]["build_time_utc"]
+    return fields, semantic_payload(product)
+
+
 def semantic_key(product: Product) -> str:
     return json.dumps(
         semantic_payload(product), ensure_ascii=False, sort_keys=True, separators=(",", ":")

@@ -615,6 +615,36 @@ and producer scripts.
   cutoff describe a separate series. Optional history fields enrich popups. Their
   absence must still allow the latest-only layer to load.
 
+### Pages integrity for SCAN and snow-pillow SWE
+
+For Pages-only delivery, start at `https://dbo99.github.io/brim-live-data-feeds/`
+with `data/scan_soil_moisture_release.json` or `data/snow_pillow_release.json`.
+Use the corresponding five or four core paths in [PRODUCTS.md](PRODUCTS.md)
+relative to `docs/`. Optional historical context stays separate.
+
+Require the exact `brim-pages-release-1` schema, product ID, sorted member
+paths, byte counts and SHA-256 values. The record uses compact JSON with
+recursively sorted ASCII keys, safe integers and one final LF. Its
+`generation` hashes the same encoding without that field or the LF.
+Check each member's original bytes within existing size limits before
+decoding. Verify scientific content and the record's `data_time` against
+the final summaries. SCAN uses a null `provider_state`. SWE carries the
+final provider actions, fetch and QA statuses and included states.
+
+Use SCAN build chronology and SWE's per-provider observation date, build
+time and equal-key digest checks. Certification time and generation cannot
+advance observations. Preserve accepted zeros, gaps and water-year rules.
+Trust the HTTPS Pages origin and controlled producer for publication identity
+and history. Hashes detect inconsistent bytes but cannot establish ancestry,
+independent authenticity or global newestness.
+
+Reject host changes and mixtures of incomplete generations. On incoherence
+allow at most one complete recheck within existing deadlines and budgets.
+Keep the last accepted bundle or accurately labeled embedded fallback when
+a coherent set is unavailable, including before first publication. Do not
+fall back to API or raw-content hosts. Live readiness requires separate
+verification of served bytes and reader behavior.
+
 ### SCAN soil moisture
 
 The shared three-network interface remains the SCAN application target. Verify

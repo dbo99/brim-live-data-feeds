@@ -175,53 +175,92 @@ class ProvisioningFailureTests(unittest.TestCase):
                                  'exception_class=UNAVAILABLE status=unavailable')
 
 
+def failed_records(source, predecessor, run_id, digest, cutoff, station):
+    import scan_operational_guard as g
+    versions = dict(soilDB='2.9.2', httr='1.4.9', curl='8.1.0')
+    selected = {}
+    for name, version in versions.items():
+        archive = name + '_' + version + '.tar.gz'
+        selected[name] = dict(version=version, archive=archive, sha256=g.CORE_ARCHIVES[name],
+                              url='https://cran.r-project.org/src/contrib/' + archive)
+    lock = dict(R='4.6.1', selected=selected, reused_platform_packages={})
+    qualification = dict(status='PASS', platform='linux', source_sha=source, provider_requests=0,
+                         external_egress_denied=True, runtime=dict(R=lock['R'], packages=versions))
+    identity = dict(source_sha=source, run_id=str(run_id), run_attempt='1')
+    end, release = g.standing_deadlines(g.date_value(cutoff) + g.DAY)
+    approval = dict(identity, kind='standing', status='ADMITTED', provider_invoked_by_guard=False, budgets=g.BUDGETS,
+                    source_cutoff_date=cutoff, policy_sha256=digest, predecessor_commit=predecessor,
+                    not_after_utc=end.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                    release_not_after_utc=release.strftime('%Y-%m-%dT%H:%M:%SZ'))
+    plan = g.request_plan(ROOT, cutoff)
+    reservation = dict(state='UNKNOWN_RESERVED_BEFORE_LAUNCH', run_id=run_id, attempt=1, source_cutoff_date=cutoff,
+                       request_plan=plan, maximum_requests=87, maximum_decoded_bytes=182452224)
+    receipts = [dict(request_key=k, attempt=i, method='GET' if i == 1 else 'POST', state='COMPLETE',
+                     status=(503 if i == 4 else 200) if station else 504, body_bytes=15,
+                     body_allowance_reserved=g.BUDGETS['SCAN_HTTP_RESPONSE_BYTES'], timeout_seconds=20)
+                for i, k in enumerate(plan if station else plan[:1], 1)]
+    runtime = dict(identity, account_predicate=False, raw_provider_errors_disclosed=False,
+                   account=dict(requests=len(receipts), body_bytes=15*len(receipts), fatal=None, receipts=receipts))
+    if station:
+        runtime.update(status='ACCOUNT_REJECTED', phase='ACCOUNT_PREDICATE', builder_state='RETURNED',
+                       exception_class='NONE', account_refusal='RECEIPT_STATUS')
+    else:
+        runtime.update(status='BUILDER_EXCEPTION', phase='BUILDER', builder_state='EXCEPTION',
+                       exception_class='SIMPLE_ERROR', account_refusal='REQUEST_COUNT_TYPE')
+    return {'approval-initial': approval, 'approval-pre-acquisition': dict(approval, runtime_signature=g.runtime_signature(lock)),
+            'runtime-lock': lock, 'hosted-qualification': qualification, 'campaign-reservation': reservation,
+            'runtime-account': runtime}
+
+
 class FailureTests(unittest.TestCase):
-    def test_complete_standing_endpoint_504_account(self):
+    def test_complete_standing_endpoint_and_station_failures(self):
         with mock.patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
             for event in ('schedule', 'workflow_dispatch'):
-                with self.subTest(event=event):
-                    self.check_standing_endpoint_504_account(event)
+                for cutoff in ('2026-12-04', '2027-01-01'):
+                    for station in (False, True):
+                        with self.subTest(event=event, cutoff=cutoff, station=station):
+                            self.check_standing_failure(event, cutoff, station)
 
-    def check_standing_endpoint_504_account(self, event):
-        from scan_operational_guard import BUDGETS, request_plan
-        source, cutoff = 'a'*40, '2026-12-04'
-        raw = json.dumps({'runtime_signature':'f'*64})
-        env = dict(GITHUB_EVENT_NAME=event, GITHUB_SHA=source, GITHUB_RUN_ID='123',
+    def check_standing_failure(self, event, cutoff, station):
+        raw = '{"kind":"standing"}'
+        records = failed_records('a'*40, 'c'*40, 123, hashlib.sha256(raw.encode()).hexdigest(), cutoff, station)
+        if event == 'schedule':
+            raw = json.dumps(dict(kind='standing', runtime_signature=records['approval-pre-acquisition']['runtime_signature']))
+            for key in ('approval-initial', 'approval-pre-acquisition'):
+                records[key]['policy_sha256'] = hashlib.sha256(raw.encode()).hexdigest()
+        reservation, runtime = records['campaign-reservation'], records['runtime-account']
+        account = runtime['account']
+        item = account['receipts'][3 if station else 0]
+        env = dict(GITHUB_EVENT_NAME=event, GITHUB_SHA='a'*40, GITHUB_RUN_ID='123',
                    GITHUB_RUN_ATTEMPT='1', SCAN_SOURCE_CUTOFF_DATE=cutoff, SCAN_DAILY_PILOT_JSON=raw)
-        approval = dict(kind='standing', status='ADMITTED', provider_invoked_by_guard=False, budgets=BUDGETS, run_attempt='1', run_id='123',
-                        source_sha=source, source_cutoff_date=cutoff, policy_sha256=hashlib.sha256(raw.encode()).hexdigest())
-        reservation = dict(state='UNKNOWN_RESERVED_BEFORE_LAUNCH', run_id=123, attempt=1,
-                           source_cutoff_date=cutoff, request_plan=request_plan(ROOT, cutoff),
-                           maximum_requests=87, maximum_decoded_bytes=182452224)
-        item = dict(request_key='GET', attempt=1, method='GET', state='COMPLETE', status=504, body_bytes=15,
-                    body_allowance_reserved=BUDGETS['SCAN_HTTP_RESPONSE_BYTES'], timeout_seconds=20)
-        account = dict(requests=1, fatal=None, body_bytes=15, receipts=[item])
-        runtime = dict(status='BUILDER_EXCEPTION', source_sha=source, run_id='123', run_attempt='1', phase='BUILDER', builder_state='EXCEPTION',
-                       exception_class='SIMPLE_ERROR', account_predicate=False, account_refusal='REQUEST_COUNT_TYPE',
-                       account=account)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, env):
             root = pathlib.Path(tmp)
             control = root/'scan-control'
             control.mkdir()
-            for name, value in [('approval-initial', approval), ('approval-pre-acquisition',
-                                dict(approval, runtime_signature='f'*64)), ('campaign-reservation', reservation)]:
+            for name, value in records.items():
                 (control/(name+'.json')).write_text(json.dumps(value))
             bounded = root/'scan-acquisition-bounded'
             bounded.mkdir()
             (bounded/'bounded.json').write_text(json.dumps(dict(returncode=1, reason=None, remaining_owned_processes=[])))
-            (control/'runtime-account.json').write_text(json.dumps(runtime))
             self.assertEqual(runner.finalize(root, 'failure', 'skipped', 'skipped'), 0)
             report = json.loads((control/'failure-summary.json').read_text())
-            self.assertEqual(report['outcome'], 'ACCOUNTED_ENDPOINT_504')
+            self.assertEqual(report['outcome'], 'ACCOUNTED_STATION_HTTP_FAILURE' if station else 'ACCOUNTED_ENDPOINT_504')
             self.assertEqual(report['build_step'], 'failure')
             for record, update in [(runtime, {'source_sha':'b'*40}), (account, {'fatal':'scan_provider_refusal'}),
-                                   (account, {'receipts':[]}), (account, {'requests':2}), (item, {'method':'POST'}),
+                                   (account, {'receipts':[]}), (account, {'requests':2}), (item, {'method':'GET' if station else 'POST'}),
+                                   (item, {'attempt':True}), (item, {'request_key':'other'}), (item, {'status':200}),
+                                   (item, {'body_allowance_reserved':0}), (item, {'timeout_seconds':False}),
                                    (item, {'state':'STARTED'}), (item, {'status':429}), (item, {'timeout_seconds':21}),
                                    (item, {'body_bytes':16}), (account, {'body_bytes':2097153})]:
                 with self.subTest(update=update), mock.patch.dict(record, update):
-                    self.assertFalse(runner.accounted_endpoint_timeout(root, runtime))
+                    self.assertIsNone(runner.accounted_failure(root, runtime))
+            for update in ({'returncode':-9}, {'returncode':2}, {'reason':'TIME_LIMIT'}, {'remaining_owned_processes':[1]}):
+                state = dict(returncode=1, reason=None, remaining_owned_processes=[])
+                (bounded/'bounded.json').write_text(json.dumps(dict(state, **update)))
+                self.assertIsNone(runner.accounted_failure(root, runtime))
+            (bounded/'bounded.json').write_text(json.dumps(state))
             (control/'campaign-reservation.json').write_text(json.dumps(dict(reservation, run_id=321)))
-            self.assertFalse(runner.accounted_endpoint_timeout(root, runtime))
+            self.assertIsNone(runner.accounted_failure(root, runtime))
 
     def child(self,root,name,code,**limits):
         return runner.bounded([sys.executable,'-c',code],root/name,[root],limits.pop('seconds',5),**limits)

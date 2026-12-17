@@ -9,6 +9,15 @@ on:
     - cron: "43 19 * * *"
   workflow_dispatch:
     inputs:
+      release_mode:
+        description: "Ordinary refresh or separately approved record-only certification"
+        type: choice
+        options: [refresh, certify-existing]
+        default: refresh
+      certification_approval:
+        description: "Owner only. Leave empty for refresh. Certification requires exact source, anchor and core inventory JSON."
+        type: string
+        default: ""
       acquire_only:
         description: "Validate and retain a candidate without publication (separate finite approval required)"
         type: boolean
@@ -38,7 +47,7 @@ jobs:
   prepare-candidate:
     # Job-level exclusion prevents grant environment and collector logs as well
     # as artifact disclosure. Public Actions artifacts are not private custody.
-    if: ${{ inputs.acquire_only != true }}
+    if: ${{ (inputs.release_mode == '' || inputs.release_mode == 'refresh') && inputs.certification_approval == '' && inputs.acquire_only != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -239,7 +248,12 @@ jobs:
           retention-days: 14
 
   publish-to-main:
-    if: ${{ success() && github.ref == 'refs/heads/main' && inputs.acquire_only != true && needs.prepare-candidate.outputs.no_work != 'true' }}
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.acquire_only != true &&
+        ((needs.prepare-candidate.result == 'success' && needs.prepare-candidate.outputs.no_work != 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'certify-existing' &&
+         inputs.certification_approval != '' && github.actor == github.repository_owner &&
+         github.run_attempt == '1' && needs.prepare-candidate.result == 'skipped' && inputs.source_cutoff_date == '')) }}
     needs: prepare-candidate
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -260,15 +274,18 @@ jobs:
           fetch-depth: 0
 
       - name: Download validated SCAN publication candidate
+        if: ${{ inputs.release_mode != 'certify-existing' }}
         uses: actions/download-artifact@v8
         with:
           name: scan-soil-moisture-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/scan-soil-moisture-candidate
 
       - name: Reconcile and publish SCAN candidate onto current main
+        id: final_product
         shell: bash
         env:
           BRIM_LIVE_MAIN_PUBLISH: "true"
+          CERTIFY_EXISTING: ${{ inputs.release_mode == 'certify-existing' }}
           GH_TOKEN: ${{ github.token }}
           SCAN_DAILY_PILOT_JSON: ${{ vars.SCAN_DAILY_PILOT_JSON }}
           SCAN_NRCS_CLEARANCE: ${{ vars.SCAN_NRCS_CLEARANCE }}
@@ -280,6 +297,12 @@ jobs:
           SCAN_RELEASE_NOT_AFTER: ${{ needs.prepare-candidate.outputs.release_not_after }}
         run: |
           set -euo pipefail
+
+          if [[ "$CERTIFY_EXISTING" == "true" ]]; then
+            unset GH_TOKEN SCAN_DAILY_PILOT_JSON SCAN_NRCS_CLEARANCE
+            exec python3 -B scripts/main_publisher.py certify-existing \
+              --product-id scan-soil-moisture-latest --release-record docs/data/scan_soil_moisture_release.json
+          fi
 
           python3 - <<'PYDEADLINE'
           import datetime, os
@@ -298,6 +321,7 @@ jobs:
           fi
           unset GH_TOKEN SCAN_DAILY_PILOT_JSON
           python3 scripts/main_publisher.py publish \
+            --release-record docs/data/scan_soil_moisture_release.json \
             --repo . \
             --candidate-root "${candidate_artifact_root}/candidate" \
             --metadata "${candidate_artifact_root}/candidate-metadata.json" \
@@ -312,3 +336,9 @@ jobs:
             --candidate-validator scripts/scan_soil_moisture_publisher.py \
             --reconcile-callback scripts/scan_soil_moisture_publisher.py \
             --staged-validator scripts/scan_soil_moisture_publisher.py
+
+      - name: ${{ steps.final_product.outputs.pages_check || 'Check Pages certification' }}
+        if: ${{ inputs.release_mode == 'certify-existing' }}
+        env:
+          PAGES_CHECK: ${{ steps.final_product.outputs.pages_check }}
+        run: test -n "$PAGES_CHECK"

@@ -88,8 +88,8 @@ It does not mean every such file is a canonical consumer product.
 | USGS streamflow | `docs/data/usgs_streamflow_latest_ca.geojson`<br>`docs/data/usgs_streamflow_latest_ca_summary.json` | Both are canonical consumer products |
 | USGS groundwater | `docs/data/usgs_groundwater_latest_ca.geojson`<br>`docs/data/usgs_groundwater_latest_ca_summary.json` | Both are canonical consumer products |
 | SNOTEL SMS | `docs/data/snotel-sms/index.json`<br>`docs/data/snotel-sms/current-wy.json` | The trusted index identifies and binds one current-WY payload. Verify its predecessor and the intended reader’s acceptance. |
-| SCAN soil moisture | `docs/data/scan_soil_moisture_latest.geojson`<br>`docs/data/scan_soil_moisture_latest_summary.json`<br>`docs/data/scan_soil_moisture_current_wy_trace.csv`<br>`docs/data/scan_soil_moisture_current_wy_trace_summary.json`<br>`docs/data/scan_depth_style.csv` | Latest, summary, and trace are canonical; trace summary is producer/QA metadata; depth style is consumer context. `docs/data/scan_sms_waterday_percentiles.csv`, `docs/data/scan_sms_monthly_context.csv`, and `docs/data/scan_sms_prior_wy_fallback_traces.csv` are separately managed consumer context |
-| Snow-pillow SWE | `docs/data/snow_pillow_latest.geojson`<br>`docs/data/snow_pillow_latest_summary.json`<br>`docs/data/snow_pillow_current_wy_trace.csv`<br>`docs/data/snow_pillow_current_wy_trace_summary.json` | Latest, summary, and trace are canonical; trace summary is producer/QA metadata. `docs/data/snow_pillow_swe_waterday_percentiles.csv`, `docs/data/snow_pillow_swe_monthly_context.csv`, `docs/data/snow_pillow_swe_prior_wy_fallback_traces.csv`, and `docs/data/snow_pillow_swe_normal_medians.csv` are static/manual consumer context |
+| SCAN soil moisture | `docs/data/scan_soil_moisture_latest.geojson`<br>`docs/data/scan_soil_moisture_latest_summary.json`<br>`docs/data/scan_soil_moisture_current_wy_trace.csv`<br>`docs/data/scan_soil_moisture_current_wy_trace_summary.json`<br>`docs/data/scan_depth_style.csv`<br>`docs/data/scan_soil_moisture_release.json` (additive Pages record) | Latest, summary, and trace are canonical; trace summary is producer/QA metadata; depth style is consumer context. `docs/data/scan_sms_waterday_percentiles.csv`, `docs/data/scan_sms_monthly_context.csv`, and `docs/data/scan_sms_prior_wy_fallback_traces.csv` are separately managed consumer context |
+| Snow-pillow SWE | `docs/data/snow_pillow_latest.geojson`<br>`docs/data/snow_pillow_latest_summary.json`<br>`docs/data/snow_pillow_current_wy_trace.csv`<br>`docs/data/snow_pillow_current_wy_trace_summary.json`<br>`docs/data/snow_pillow_release.json` (additive Pages record) | Latest, summary, and trace are canonical; trace summary is producer/QA metadata. `docs/data/snow_pillow_swe_waterday_percentiles.csv`, `docs/data/snow_pillow_swe_monthly_context.csv`, `docs/data/snow_pillow_swe_prior_wy_fallback_traces.csv`, and `docs/data/snow_pillow_swe_normal_medians.csv` are static/manual consumer context |
 | Winter Storm Levels | `docs/data/winter-storm-levels/winter_storm_levels_manifest.json`<br>`docs/data/winter-storm-levels/nbm/snow-level/*.geojson` | Manifest and selected rolling targets are canonical. Attempt diagnostics and standalone QA remain workflow artifacts/nonproduction files. |
 
 Context files are part of consumer behavior even when the scheduled writer does
@@ -497,8 +497,10 @@ ownership.
 - **QA/empty policy:** Endpoint preflight, canary requests, retry behavior,
   parsed-row checks and a minimum station count protect publication.
 - **Attribution:** USDA NRCS AWDB/SCAN.
-- **Known gaps:** Split ownership and provenance for static context; no common
-  manifest or checksum.
+- **Pages integrity** — `scan_soil_moisture_release.json` binds the five final
+  files, including depth style, plus the summary water year, start, cutoff
+  and build time. Static context retains separate ownership and provenance.
+  The record can be absent before the first new publication or certification.
 
 ## 11. Snow-pillow SWE
 
@@ -507,6 +509,10 @@ ownership.
 - **Workflow:** [`.github/workflows/build-snow-pillow-latest.yml`](../.github/workflows/build-snow-pillow-latest.yml).
 - **Producer:** [`scripts/build_snow_pillow_latest.R`](../scripts/build_snow_pillow_latest.R).
 - **Sources:** USDA NRCS AWDB/SNOTEL and CDEC snow sensors.
+- **Pages integrity** — `snow_pillow_release.json` binds the four final files
+  and both included provider states after reconciliation. The summary fetch
+  interval and build time describe the combined product. Carried data retain
+  their own dates. Initial availability follows the same rule as SCAN.
 - **Standing operation:** A release may bind `SWE_PROVIDER_CLEARANCE` to
   `standing/first-Pacific-date/reviewed-source-SHA/last-good-product-SHA/after-settled-run-ID`.
   The last field is the literal `after-` followed by the terminal GitHub run ID.

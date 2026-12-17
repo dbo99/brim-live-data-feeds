@@ -30,7 +30,7 @@ SOURCE = (WORKFLOW, ".github/actions/setup-r-hardened", "scripts/configure_apt_m
           "scripts/cdec_live.py", "scripts/cdec_live_jobs.py", "scripts/cdec_control_entry.py",
           "scripts/cdec_linux_child.py",
           "scripts/build_snow_pillow_latest.R", "scripts/snow_pillow_partial_refresh_helpers.R",
-          "scripts/snow_pillow_publisher.py", "scripts/main_publisher.py",
+          "scripts/snow_pillow_publisher.py", "scripts/main_publisher.py", "scripts/pages_release_record.py",
           "data/input/snow_pillow_station_index.csv", "data/input/snow_pillow_swe_normal_medians.csv")
 PRODUCT = tuple("docs/data/snow_pillow_" + suffix for suffix in
                 ("latest.geojson", "latest_summary.json", "current_wy_trace.csv", "current_wy_trace_summary.json"))
@@ -286,14 +286,15 @@ def product_commit(rev):
     return commit
 
 
-def verify_successor(previous, commit, run_id):
+def verify_successor(previous, commit, run_id, source, attempt):
     if previous == commit:
         return  # A successful publisher may retain its unchanged canonical product.
     require(product_commit(commit + "^") == previous and
             git("show", "-s", "--format=%s", commit) ==
             f"Update snow pillow SWE latest feed (run {run_id})", "Wrong SWE publication")
-    changed = git("diff", "--name-only", commit + "^", commit).splitlines()
-    require(changed and set(changed) <= set(PRODUCT), "Unexpected SWE publication paths")
+    import pages_release_record as pages
+    import snow_pillow_publisher as snow
+    pages.verify_publication(Path.cwd(), snow, commit, source, run_id, attempt)
 
 
 def completed_jobs(run, get):
@@ -316,7 +317,7 @@ def skipped_acquisition(run, prep, pub):
     if pub["conclusion"] != "skipped" or pub["steps"]:
         return False
     if prep["conclusion"] == "skipped" and not prep["steps"]:
-        return run["conclusion"] in ("skipped", "success")
+        return run["event"] == "schedule" and run["conclusion"] in ("skipped", "success")
     return (prep["conclusion"] == run["conclusion"] and run["conclusion"] in ("failure", "success")
             and outcomes(prep, CANDIDATE_STEPS) == [(name, "skipped") for name in CANDIDATE_STEPS])
 
@@ -575,6 +576,12 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
                     and numbers == sorted(set(numbers))
                     and all(step["status"] == "completed" for step in job["steps"]),
                     "Incomplete SWE terminal steps")
+        if prep["conclusion"] == "skipped" and run["event"] == "workflow_dispatch":
+            import pages_release_record as pages
+            import snow_pillow_publisher as snow
+            git("merge-base", "--is-ancestor", source, run["head_sha"])
+            pages.verify_certification(Path.cwd(), snow, run, prep, pub, get, head)
+            continue
         if skipped_acquisition(run, prep, pub):
             artifacts = complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
             require(not artifacts, "Conflicting evidence for previous unspent SWE run")
@@ -616,7 +623,7 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
         previous = product_commit(run["head_sha"])
         if previous != live_product:
             require(len(git("show", "-s", "--format=%P", live_product).split()) == 1, "Unexpected SWE publication parents")
-        verify_successor(previous, live_product, run["id"])
+        verify_successor(previous, live_product, run["id"], run["head_sha"], run["run_attempt"])
         delivered_day = stamp.astimezone(PACIFIC).date()
         require(delivered_day not in spent_days, "Conflicting SWE spending and delivery")
         return live_product, day in spent_days or delivered_day == day
@@ -710,7 +717,8 @@ def main(phase):
     if phase == "receipt":
         git("fetch", "--quiet", "--no-tags", "origin", "refs/heads/main")
         commit = product_commit("FETCH_HEAD")
-        verify_successor(env["SWE_PREDECESSOR_GENERATION"], commit, env["GITHUB_RUN_ID"])
+        verify_successor(env["SWE_PREDECESSOR_GENERATION"], commit, env["GITHUB_RUN_ID"],
+                         head, int(env["GITHUB_RUN_ATTEMPT"]))
         (Path(env["RUNNER_TEMP"]) / "swe-generation.txt").write_text(commit + "\n")
         with open(env["GITHUB_OUTPUT"], "a") as out:
             base, _ = standing_bindings(env["SWE_CLEARANCE"])

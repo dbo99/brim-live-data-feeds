@@ -542,17 +542,34 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
                 'Incomplete predecessor jobs')
         prep, pub = named['prepare-candidate'], named['publish-to-main']
         if run['id'] != anchor['id'] and pub['conclusion'] == 'skipped' and pub['steps'] == []:
-            if (policy['version'] == STANDING and reviewed_workflow and prep['conclusion'] == run['conclusion'] == 'failure'
-                    and graph(prep, prep_names, ['success']*5 + ['failure','skipped','success','success'])):
+            failed_build = (policy['version'] == STANDING and reviewed_workflow
+                            and prep['conclusion'] == run['conclusion'] == 'failure'
+                            and graph(prep, prep_names, ['success']*5 + ['failure','skipped','success','success']))
+            no_work = (policy['version'] == STANDING and reviewed_workflow
+                       and prep['conclusion'] == run['conclusion'] == 'success'
+                       and graph(prep, prep_names, ['success']*5 + ['skipped']*2 + ['success']*2))
+            # The settled anchor above authenticates the original policy digest
+            # and source. Only its pre-cutover suffix can use that exact closure.
+            trusted, receipt_policy = policy['reviewed_head'], policy_digest
+            if ((failed_build or no_work) and incumbent and not rolling
+                    and 'predecessor_source' in policy and utc(run['created_at']) < utc(policy['first_start_utc'])):
+                reader.git(['merge-base','--is-ancestor',policy['predecessor_commit'],source])
+                reader.git(['merge-base','--is-ancestor',source,trusted])
+                trusted = policy['predecessor_source']
+                receipt_policy = policy['predecessor_policy_sha256']
+                if no_work:
+                    require(standing_day(run) == standing_day(anchor)
+                            and not complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), 'artifacts'),
+                            'Unproved prior duplicate')
+            if failed_build:
                 require(not complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), 'artifacts'),
                         'Unexpected failed acquisition artifact')
-                trusted = policy['reviewed_head']
                 try:
                     reader.git(['merge-base','--is-ancestor',trusted,source])
                     reader.git(['diff','--quiet',trusted,source,'--',*operating_paths()])
                 except (ValueError, subprocess.CalledProcessError) as exc:
                     raise ValueError('Failed acquisition lacks authenticated terminal source') from exc
-                charged = accounted_failure(get(f"actions/jobs/{prep['id']}/logs"), run, policy_digest, start)
+                charged = accounted_failure(get(f"actions/jobs/{prep['id']}/logs"), run, receipt_policy, start)
                 require(charged not in charged_days, 'Duplicate historical spending')
                 charged_days.add(charged)
                 continue
@@ -560,7 +577,7 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
             if prep['conclusion'] == 'skipped' and run['conclusion'] in ('skipped','success') and prep['steps'] == []:
                 continue
             # Only the reviewed term workflow has this separate, provider-free gate.
-            reviewed = PRE_QUEUE_SOURCE if pre_queue else policy['reviewed_head']
+            reviewed = PRE_QUEUE_SOURCE if pre_queue else trusted
             # A source rebind can preserve an earlier, fully authenticated gate refusal.
             # Only the exact provider-free failure graph may use the former closure.
             previous = None
@@ -599,9 +616,7 @@ def term_deliveries(reader, policy, env, anchor, rows, start, end, get, *, rolli
                 else:
                     raise ValueError('Ambiguous term spending')
                 continue
-            if (policy['version'] == STANDING and reviewed_workflow
-                    and prep['conclusion'] == run['conclusion'] == 'success'
-                    and graph(prep, prep_names, ['success']*5 + ['skipped']*2 + ['success']*2)):
+            if no_work:
                 continue  # The gate suppressed an already delivered cutoff.
             require((reviewed_workflow or pre_queue) and prep['conclusion'] == run['conclusion'] == 'failure'
                     and any(graph(prep, prep_names, ['success']*i + ['failure'] + ['skipped']*(6-i)
