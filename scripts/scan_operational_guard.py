@@ -25,7 +25,7 @@ WORKFLOW_ID = 287560809
 WORKFLOW = ".github/workflows/build-scan-soil-moisture-latest.yml"
 PILOT_DATES = tuple(dt.date(2026, 11, d) for d in range(13, 20))
 # Reserve the existing transport's single possible EOF-probe byte INSIDE each
-# approved decoded-body ceiling. No retries: one GET and one POST per station/calendar-year.
+# approved decoded-body ceiling. The reserved grid always runs before any optional repeat.
 BUDGETS = dict(SCAN_HTTP_MAX_REQUESTS=87, SCAN_HTTP_RESPONSE_BYTES=2097151,
                SCAN_HTTP_TOTAL_BYTES=182452223, SCAN_HTTP_CAMPAIGN_SECONDS=1200,
                SCAN_FETCH_TIMEOUT_SEC=20)
@@ -140,7 +140,7 @@ def supported_cutoff(day):
 
 
 def request_plan(root, cutoff):
-    """Physical request order for the pinned single-canary, no-retry builder."""
+    """Required physical order, excluding the optional post-grid 503 repeat."""
     raw = (root / "data/input/scan_station_index.csv").read_bytes()
     require(hashlib.sha256(raw).hexdigest() == ROSTER_SHA, "ROSTER_CHANGED")
     sites = [row["site_code"] for row in csv.DictReader(raw.decode().splitlines())]
@@ -481,6 +481,29 @@ def renewable_slot(policy, env, now, current, history, *, root, manual, predeces
 
 
 STANDING = "scan-standing-3"
+STATION_503 = "after-grid-v1"
+
+
+def station_repeat(policy):
+    """Only an explicit standing grant can authorize the one deferred attempt."""
+    if "station_503_retry" not in policy:
+        return False
+    require(policy["station_503_retry"] == STATION_503 and policy.get("schema") == STANDING
+            and policy.get("kind") == "standing" and policy.get("approved") is True
+            and policy.get("acquire_only") is False, "UNAUTHORIZED_STATION_REPEAT")
+    return True
+
+
+def campaign_reservation(run_id, cutoff, plan, repeat=False):
+    record = dict(state="UNKNOWN_RESERVED_BEFORE_LAUNCH", run_id=run_id, attempt=1,
+                  source_cutoff_date=cutoff, request_plan=plan,
+                  maximum_requests=BUDGETS["SCAN_HTTP_MAX_REQUESTS"],
+                  maximum_decoded_bytes=BUDGETS["SCAN_HTTP_TOTAL_BYTES"] + 1)
+    if repeat:
+        record["station_503_retry"] = STATION_503
+    return record
+
+
 RECENT = f"actions/workflows/{WORKFLOW_ID}/runs?per_page=100"
 WORKFLOW_STATE = f"actions/workflows/{WORKFLOW_ID}"
 TRIGGERS = ("30 14 * * *", "43 19 * * *")
@@ -653,22 +676,37 @@ FAILURE_INPUTS = ("approval-initial", "approval-pre-acquisition", "campaign-rese
                   "hosted-qualification", "runtime-lock", "runtime-account")
 
 
-def measured_failure(account, plan):
-    """Recount all physical attempts. The R success predicate stops at the first non-200."""
+def repeated_station(rows, plan):
+    # A single non-canary station 503, after the entire original grid. The
+    # accepted data must still include both physical debits in the account.
+    failures = [i for i, row in enumerate(rows[:-1]) if row["status"] != 200]
+    require(len(failures) == 1 and 2 <= failures[0] < len(plan)
+            and rows[failures[0]]["status"] == 503, "INVALID_STATION_REPEAT")
+    return failures[0]
+
+
+def measured_failure(account, plan, *, repeat=False):
+    """Recount physical attempts independently of the R product decision."""
     require(isinstance(account, dict) and set(account) == {"requests", "body_bytes", "fatal", "receipts"},
             "INVALID_FAILED_ACCOUNT")
     rows = account["receipts"]
     require(type(account["requests"]) is int and isinstance(rows, list)
-            and account["requests"] == len(rows) in (1, len(plan))
+            and account["requests"] == len(rows)
+            and (len(rows) in (1, len(plan)) or (repeat and len(rows) == len(plan)+1))
             and len(rows) <= BUDGETS["SCAN_HTTP_MAX_REQUESTS"], "INCOMPLETE_FAILED_ACCOUNT")
     total = 0
     statuses = []
+    fields = {"attempt", "method", "request_key", "state", "status",
+              "body_bytes", "body_allowance_reserved", "timeout_seconds"}
+    if repeat:
+        fields.add("headers_verified")
     for i, row in enumerate(rows, 1):
-        require(isinstance(row, dict) and set(row) == {"attempt", "method", "request_key", "state", "status",
-                "body_bytes", "body_allowance_reserved", "timeout_seconds"}, "UNKNOWN_FAILED_RECEIPT")
+        require(isinstance(row, dict) and set(row) == fields
+                and (not repeat or row["headers_verified"] is True), "UNKNOWN_FAILED_RECEIPT")
+        index = i-1 if i <= len(plan) else repeated_station(rows, plan)
         limit = min(BUDGETS["SCAN_HTTP_RESPONSE_BYTES"], BUDGETS["SCAN_HTTP_TOTAL_BYTES"] - total)
         require(all(type(row[k]) is int for k in ("attempt", "status", "body_bytes", "body_allowance_reserved"))
-                and row["attempt"] == i and row["request_key"] == plan[i-1]
+                and row["attempt"] == i and row["request_key"] == plan[index]
                 and row["method"] == ("GET" if i == 1 else "POST") and row["state"] == "COMPLETE"
                 and 100 <= row["status"] <= 599 and 0 <= row["body_bytes"] <= limit
                 and row["body_allowance_reserved"] == limit and type(row["timeout_seconds"]) in (int, float)
@@ -679,7 +717,7 @@ def measured_failure(account, plan):
     return statuses
 
 
-def failed_capture(records, run_id, source, day, digest, predecessor):
+def failed_capture(records, run_id, source, day, digest, predecessor, *, repeat=False):
     """Shared by the finalizer and historical replay. Never grants product acceptance."""
     initial, approval, reservation, qualification, lock, runtime = (records[k] for k in FAILURE_INPUTS)
     cutoff = supported_cutoff(day).isoformat()
@@ -700,12 +738,11 @@ def failed_capture(records, run_id, source, day, digest, predecessor):
                 runtime_signature=qualified_runtime({"kind": "standing"}, lock, qualification)),
             "UNBOUND_FAILED_RUNTIME")
     require(all(type(reservation[k]) is int for k in ("attempt", "run_id", "maximum_requests", "maximum_decoded_bytes"))
-            and reservation == dict(state="UNKNOWN_RESERVED_BEFORE_LAUNCH",
-            run_id=run_id, attempt=1, source_cutoff_date=cutoff, request_plan=plan,
-            maximum_requests=BUDGETS["SCAN_HTTP_MAX_REQUESTS"],
-            maximum_decoded_bytes=BUDGETS["SCAN_HTTP_TOTAL_BYTES"] + 1), "UNBOUND_FAILED_RESERVATION")
+            and reservation == campaign_reservation(run_id, cutoff, plan, repeat), "UNBOUND_FAILED_RESERVATION")
     account = runtime["account"]
-    statuses = measured_failure(account, plan)
+    statuses = measured_failure(account, plan, repeat=repeat)
+    if len(statuses) > len(plan):
+        require(statuses[-1] != 200, "STATION_REPEAT_SUCCEEDED")
     # The pinned transport latches directives even for COMPLETE responses.
     # Measured bytes alone cannot clear a stop or an unknown transport outcome.
     require(account["fatal"] is None, "FAILED_PROVIDER_OR_TRANSPORT_STOP")
@@ -716,8 +753,13 @@ def failed_capture(records, run_id, source, day, digest, predecessor):
     else:
         require(statuses[:2] == [200, 200] and any(s != 200 for s in statuses)
                 and all(s == 200 or 500 <= s < 600 for s in statuses), "UNSUPPORTED_FAILED_RESPONSE")
-        expected = dict(status="ACCOUNT_REJECTED", phase="ACCOUNT_PREDICATE", builder_state="RETURNED",
-                        exception_class="NONE", account_refusal="RECEIPT_STATUS")
+        # The opt-in builder stops before materializing incomplete products.
+        if repeat:
+            expected = dict(status="BUILDER_EXCEPTION", phase="BUILDER", builder_state="EXCEPTION",
+                            exception_class="SIMPLE_ERROR", account_refusal="RECEIPT_STATUS")
+        else:
+            expected = dict(status="ACCOUNT_REJECTED", phase="ACCOUNT_PREDICATE", builder_state="RETURNED",
+                            exception_class="NONE", account_refusal="RECEIPT_STATUS")
         outcome = "ACCOUNTED_STATION_HTTP_FAILURE"
     require(runtime == dict(expected, source_sha=source, run_id=str(run_id), run_attempt="1", account=account,
                             account_predicate=False, raw_provider_errors_disclosed=False)
@@ -726,7 +768,7 @@ def failed_capture(records, run_id, source, day, digest, predecessor):
     return outcome
 
 
-def verify_failed_capture(run, step, digest, predecessor):
+def verify_failed_capture(run, step, digest, predecessor, *, repeat=False):
     files = (*FAILURE_INPUTS, "failure-summary")
     day = operating_day(run)
     try:
@@ -734,10 +776,10 @@ def verify_failed_capture(run, step, digest, predecessor):
             require(sorted(archive.namelist()) == sorted(k + ".json" for k in files)
                     and all(0 < e.file_size <= 65536 for e in archive.infolist()), "AMBIGUOUS_FAILED_CONTROL")
             records = {k: json.loads(archive.read(k + ".json"), object_pairs_hook=unique_fields) for k in files}
-        outcome = failed_capture(records, run["id"], run["head_sha"], day, digest, predecessor)
+        outcome = failed_capture(records, run["id"], run["head_sha"], day, digest, predecessor, repeat=repeat)
         # Earlier finalizers faithfully reported the R rejection but failed their
         # own accounting step. Recount independently, retaining both failures.
-        if step == "failure" and outcome == "ACCOUNTED_STATION_HTTP_FAILURE":
+        if not repeat and step == "failure" and outcome == "ACCOUNTED_STATION_HTTP_FAILURE":
             outcome = "ACCOUNT_REJECTED"
         else:
             require(step == "success", "PRIOR_SPEND_OR_UNKNOWN")
@@ -760,16 +802,100 @@ def unique_fields(pairs):
     return record
 
 
+def execution_seal(generation, term, runs):
+    """Commit to the ordered native slots, including actors absent from older receipts."""
+    slots = []
+    for run in runs:
+        actor = run["actor"]
+        require(type(actor["id"]) is int and actor["id"] > 0 and actor["login"]
+                and all(actor[k] == run["triggering_actor"][k] for k in ("id", "login")),
+                "UNKNOWN_EXECUTION_ACTOR")
+        slots.append((run_binding(run), actor["id"], actor["login"]))
+    authority = {k: v for k, v in term.items() if k != "event_sha256"}
+    data = json.dumps([generation, authority, slots], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def execution_terms(root, policy, commit, anchor, past):
+    """An exact prefix after one generation. Each upgrade closes only its own slots."""
+    producer = policy.get("prior_standing")
+    terms = policy["prior_executions_v1"]
+    require(producer and type(terms) is list and 0 < len(terms) <= 98, "INVALID_EXECUTION_HISTORY")
+    generation = producer["generation"]
+    required = {"reviewed_source", "policy_sha256", "through", "event_sha256"}
+    end = 0
+    seen = set()
+    for term in terms:
+        require(type(term) is dict and set(term) - {"station_503_retry"} == required
+                and term.get("station_503_retry", STATION_503) == STATION_503
+                and type(term["through"]) is int and term["through"] > end
+                and all(type(term[k]) is str and re.fullmatch("[0-9a-f]{64}", term[k])
+                        for k in ("event_sha256", "policy_sha256"))
+                and type(term["reviewed_source"]) is str and re.fullmatch("[0-9a-f]{40}", term["reviewed_source"])
+                and term["policy_sha256"] not in seen, "INVALID_EXECUTION_TERM")
+        end = term["through"]
+        seen.add(term["policy_sha256"])
+    if generation != commit:
+        # The current digest has already published a verified successor.
+        ancestor(root, generation, commit)
+        require(end < anchor["run_number"], "EXECUTION_AFTER_SUCCESSOR")
+        return {}
+    first = anchor["run_number"] + 1
+    result = {}
+    previous = generation
+    for term in terms:
+        source = term["reviewed_source"]
+        authority = {k: v for k, v in term.items() if k not in ("through", "event_sha256")}
+        authority["generation"] = generation
+        if term["policy_sha256"] == producer["policy_sha256"]:
+            require(not result and authority == producer, "WRONG_PRODUCER_AUTHORITY")
+        else:
+            ancestor(root, previous, source)
+            previous = source
+        rows = past[len(result):term["through"] - anchor["run_number"]]
+        require(rows and rows[0]["run_number"] == first and rows[-1]["run_number"] == term["through"]
+                and execution_seal(generation, term, rows) == term["event_sha256"], "UNBOUND_EXECUTION_SLOTS")
+        for run in rows:
+            ancestor(root, previous, run["head_sha"])
+            previous = run["head_sha"]
+            result[run["run_number"]] = authority
+        first = term["through"] + 1
+    ancestor(root, previous, policy["reviewed_source"])
+    return result
+
+
+def verify_spent_refusal(run, spent_days):
+    # The original initial refusal has no policy field. Require the sealed event,
+    # a previously verified debit on its day, and the two original files only.
+    require(operating_day(run) in spent_days, "MISSING_PRIOR_DEBIT")
+    with zipfile.ZipFile(io.BytesIO(control_archive(run))) as archive:
+        require(sorted(archive.namelist()) == ["approval-initial.json", "failure-summary.json"]
+                and all(0 < e.file_size <= 16384 for e in archive.infolist()), "AMBIGUOUS_SPENT_REFUSAL")
+        initial, summary = (json.loads(archive.read(name), object_pairs_hook=unique_fields)
+                            for name in sorted(archive.namelist()))
+    require(initial == dict(status="BUDGET_DAY_SPENT", provider_invoked_by_guard=False,
+                            run_id=str(run["id"]), run_attempt="1", source_sha=run["head_sha"])
+            and initial["provider_invoked_by_guard"] is False
+            and summary == dict(schema="scan-safe-failure-1", outcome="NOT_RUN", phase="UNVERIFIED",
+                                runtime_status="UNVERIFIED", exception_class="UNVERIFIED", account_refusal="UNVERIFIED",
+                                acquisition_supervision="MISSING", build_step="skipped", validation_step="skipped",
+                                metadata_step="skipped", raw_logs_public=False)
+            and summary["raw_logs_public"] is False, "UNPROVED_SPENT_REFUSAL")
+
+
 def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *, policy_digest=None,
-                            prior_admission=None, main_sha=None, predecessor_commit=None):
+                            prior_admission=None, main_sha=None, predecessor_commit=None, repeat=False,
+                            bound_days=None):
     """Return the charged Pacific day only for an authenticated, fully accounted failure."""
     require(run["event"] in ("schedule","workflow_dispatch") and re.fullmatch("[0-9a-f]{40}", run["head_sha"]), "UNKNOWN_PRIOR_RUN")
     ancestor(root, run["head_sha"], "HEAD")
-    current_code = closure_matches(root, run["head_sha"], reviewed)
+    current_code = bound_days is None and closure_matches(root, run["head_sha"], reviewed)
     prior_code = False
     if transition and not current_code and closure_matches(root, run["head_sha"], transition["reviewed_source"]):
         ancestor(root, transition["reviewed_source"], run["head_sha"])
         prior_code = True
+    if bound_days is not None:
+        require(prior_code, "WRONG_EXECUTION_CLOSURE")
     # An admission source may be newer than the last delivered generation.
     # Its closure proves only pre-spend history, never a replacement anchor.
     prior_gate = prior_admission and closure_matches(root, run["head_sha"], prior_admission["reviewed_source"])
@@ -862,9 +988,16 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *
             ancestor(root, predecessor_commit, run["head_sha"])
             ancestor(root, run["head_sha"], reviewed)
             policy_digest = transition["policy_sha256"]
+            repeat = transition.get("station_503_retry") == STATION_503
         else:
             ancestor(root, reviewed, run["head_sha"])
-        return verify_failed_capture(run, results[12], policy_digest, predecessor_commit)
+        return verify_failed_capture(run, results[12], policy_digest, predecessor_commit, repeat=repeat)
+    if bound_days is not None:
+        require(run["conclusion"] == prepare["conclusion"] == "failure"
+                and results == ["success"] * 2 + ["failure"] + ["skipped"] * 9
+                    + ["failure", "skipped"] + ["success"] * 3, "UNPROVED_SPENT_REFUSAL")
+        verify_spent_refusal(run, bound_days)
+        return
     require(run["event"] == "schedule" or current_code, "UNBOUND_MANUAL_STANDING_HISTORY")
     require(results[8:12] == ["skipped"] * 4 and results[13] == "skipped"
             and results[14:] == ["success"] * 3, "PRIOR_SPEND_OR_UNKNOWN")
@@ -977,6 +1110,9 @@ def recent_rows(page):
 def standing_slot(policy, env, now, current, history, root):
     fields = {"approved", "schema", "kind", "code_sha256", "budgets", "acquire_only", "first_day",
               "reviewed_source", "predecessor_commit", "predecessor_source", "predecessor_run_id"}
+    repeat = station_repeat(policy)
+    if repeat:
+        fields.add("station_503_retry")
     if "runtime_signature" in policy:
         fields.add("runtime_signature")
         require(isinstance(policy["runtime_signature"], str) and re.fullmatch("[0-9a-f]{64}", policy["runtime_signature"]),
@@ -987,10 +1123,13 @@ def standing_slot(policy, env, now, current, history, root):
         require(isinstance(prior_admission, dict) and set(prior_admission) == {"reviewed_source", "policy_sha256"}
                 and re.fullmatch("[0-9a-f]{40}", prior_admission["reviewed_source"])
                 and re.fullmatch("[0-9a-f]{64}", prior_admission["policy_sha256"]), "INVALID_PRIOR_ADMISSION")
+    if "prior_executions_v1" in policy:
+        fields.add("prior_executions_v1")
     transition = policy.get("prior_standing")
     if "prior_standing" in policy:
         fields.add("prior_standing")
-        require(isinstance(transition, dict) and set(transition) == {"generation", "reviewed_source", "policy_sha256"}
+        require(isinstance(transition, dict) and set(transition) - {"station_503_retry"} == {"generation", "reviewed_source", "policy_sha256"}
+            and transition.get("station_503_retry", STATION_503) == STATION_503
             and all(isinstance(transition[k], str) and re.fullmatch("[0-9a-f]{40}", transition[k])
                     for k in ("generation", "reviewed_source"))
             and isinstance(transition["policy_sha256"], str) and re.fullmatch("[0-9a-f]{64}", transition["policy_sha256"]), "INVALID_STANDING_TRANSITION")
@@ -1033,11 +1172,19 @@ def standing_slot(policy, env, now, current, history, root):
             and all(r["run_number"] == anchor["run_number"] + i for i, r in enumerate(following, 1)),
             "INCOMPLETE_OR_SUPERSEDED_SUCCESSION")
     prior_term = transition if transition and commit == transition["generation"] else None
+    executions = None
+    if "prior_executions_v1" in policy:
+        executions = execution_terms(root, policy, commit, anchor, following[:-1])
     spent_days = set()
     for prior in following[:-1]:
-        spent = verify_standing_history(root, prior, policy["reviewed_source"], policy["predecessor_source"], prior_term,
+        term = prior_term if executions is None else executions.get(prior["run_number"])
+        sealed = executions is not None and term is not None
+        if executions is not None and not sealed:
+            ancestor(root, policy["reviewed_source"], prior["head_sha"])
+            require(closure_matches(root, policy["reviewed_source"], prior["head_sha"]), "WRONG_EXECUTION_CLOSURE")
+        spent = verify_standing_history(root, prior, policy["reviewed_source"], policy["predecessor_source"], term,
                                         policy_digest=digest, prior_admission=prior_admission, main_sha=main_sha,
-                                        predecessor_commit=commit)
+                                        predecessor_commit=commit, repeat=repeat, bound_days=spent_days if sealed else None)
         if spent is not None:
             require(delivered < supported_cutoff(spent) and spent < day and spent not in spent_days,
                     "BUDGET_DAY_SPENT")
@@ -1193,7 +1340,7 @@ def main():
                  (event == "workflow_dispatch" and os.environ.get("SCAN_NRCS_CLEARANCE", "").startswith("schedule/standing/")))
         raw=os.environ.get("SCAN_DAILY_PILOT_JSON" if daily else "SCAN_LIVE_APPROVAL_JSON", "")
         require(0 < len(raw.encode()) <= 16384, "NO_FINITE_POLICY")
-        policy=json.loads(raw)
+        policy=json.loads(raw, object_pairs_hook=unique_fields)
         standing = policy.get("schema") == STANDING
         if phase == "publication":
             require(standing and event in ("workflow_dispatch","schedule"), "WRONG_PUBLICATION_MODE")
@@ -1291,9 +1438,8 @@ def main():
                         "INSUFFICIENT_REMAINING_WINDOW")
             stage = "RESERVATION"
             cutoff_date = receipt["source_cutoff_date"]
-            durable(control/"campaign-reservation.json", {"state":"UNKNOWN_RESERVED_BEFORE_LAUNCH", "run_id":current["id"],
-                "source_cutoff_date":cutoff_date, "request_plan":request_plan(root, cutoff_date),
-                "attempt":1, "maximum_requests":87, "maximum_decoded_bytes":182452224})
+            durable(control/"campaign-reservation.json", campaign_reservation(
+                current["id"], cutoff_date, request_plan(root, cutoff_date), station_repeat(policy)))
         receipt["policy_sha256"]=hashlib.sha256(raw.encode()).hexdigest()
         stage = "RUNNER_OUTPUTS"
         with open(os.environ["GITHUB_ENV"], "a") as f:

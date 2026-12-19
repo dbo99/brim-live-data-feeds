@@ -970,6 +970,19 @@ sms_raw <- pt_fetch_scan_grid_with_early_abort(
   canary_rows = canary$rows
 )
 
+# A deferred query uses the same installed formatter, scope and physical
+# meter as its original. Successful station-years stay in memory.
+deferred <- pt_scan_http$deferred_key()
+if (!is.null(deferred)) {
+  i <- which(paste(fetch_grid$site_code, fetch_grid$year, sep = "/") == deferred)
+  stopifnot(length(i) == 1L, fetch_retries == 1L)
+  recovered <- fetch_one_scan_year(fetch_grid$site_code[[i]], fetch_grid$year[[i]])
+  sms_raw <- dplyr::bind_rows(sms_raw, recovered)
+}
+if (isTRUE(getOption("brim.scan.retry_503")) &&
+    scan_account_refusal(pt_scan_http$snapshot(), getOption("brim.scan.request_plan"), TRUE) != "NONE")
+  stop("Unresolved SCAN station response. Retaining previous products.")
+
 scan_fetch_diag <- dplyr::bind_rows(scan_fetch_diag_rows)
 
 if (nrow(scan_fetch_diag) > 0) {
@@ -1024,6 +1037,10 @@ sms_clean <- sms_raw |>
     obs_date <= fetch_end_date,
     !is.na(sms_pct)
   )
+
+if (!is.null(deferred) &&
+    !any(paste(sms_clean$site_code, format(sms_clean$obs_date, "%Y"), sep = "/") == deferred))
+  stop("Recovered SCAN report has no accepted current-WY observations.")
 
 if (nrow(sms_clean) == 0) {
   stop("No current-water-year SCAN SMS rows were returned. Not publishing a replacement feed.")

@@ -952,11 +952,13 @@ source date. Initial admission authenticates standing authority, source, the
 published generation and intervening history. If that cutoff is already
 delivered, the event skips setup, reservation, acquisition and publication,
 even before the first acquisition day or after the acquisition window closes.
-New acquisition requires admission on the event’s own eligible Pacific day,
-with more than 125 minutes before the next Pacific midnight at initial
-admission. Reservation needs more than 65 minutes before release and more
-than 20 minutes 30 seconds before acquisition closes at 23:15. Publication
-requires more than 30 minutes before midnight and the original predecessor.
+The event keeps its original eligible Pacific day across a queue delay.
+Release is due by 14:30 UTC the following day, except that September 30
+closes at Pacific midnight for the water-year change. Acquisition closes
+45 minutes before release. Initial admission needs more than 125 minutes
+until release. Reservation needs more than 65 minutes until release and
+more than 20 minutes 30 seconds until acquisition closes. Publication
+requires more than 30 minutes before release and the original predecessor.
 Missed triggers create no spend. A subsequent successful
 full-WY acquisition may supply genuine observations for earlier gaps.
 
@@ -995,8 +997,33 @@ Before a later acquisition the guard verifies the original source and policy,
 terminal steps, single control archive, approvals, runtime, reservation and
 every ordered receipt. An earlier failed accounting step with the matching
 station-status rejection requires the same independent recount. The prior
-standing binding must name the unchanged generation and outgoing authority
-when crossing a source release. Keep the original failure and full charge.
+binding `prior_standing` names only the actual generation, producing
+source and policy, including any original retry opt-in. Keep the original
+failure and full charge.
+
+When intervening executions used different grants, bind the complete
+post-generation prefix with `prior_executions_v1`. Each consecutive range
+ends at inclusive run number `through` and binds its own `reviewed_source`,
+`policy_sha256`, optional original `station_503_retry` and `event_sha256`.
+Use the guard's `execution_seal` over the authenticated generation, range
+and original ordered run identities, including actors and creation times.
+Check ancestry, executable closure, jobs and original controls independently.
+A spent-day refusal from either trigger requires the prior debit and
+matching no-work files. `prior_admission` cannot authorize spending.
+Old policies without ranges retain their original checks. Close only the
+necessary ranges at upgrade. The 16,384-byte policy limit, latest 100 runs
+(including anchor and current event) and original evidence availability
+still bound recovery. Hold on any gap or exhausted limit. A verified newer
+publication rolls the anchor forward and retires the earlier ranges from
+replay. Omit them on the next rebind.
+
+Only an explicit standing `station_503_retry` value of `after-grid-v1`
+permits one identical non-canary station POST after the complete grid for
+a single fully measured, directive-free HTTP 503. Retain the original
+charge. Require complete headers and remaining attempt, body and time
+headroom. This can raise 29 or 57 physical requests to 30 or 58 within
+the same campaign ceilings. Never repeat the endpoint or start a second
+campaign. Only a complete validated five-file candidate may publish.
 A measured response cannot waive a provider stop. The verified transport
 latches directives including Retry-After even on complete responses. Fatal
 or ambiguous evidence blocks admission, as does any current provider hold.

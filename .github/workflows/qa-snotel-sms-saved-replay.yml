@@ -3,6 +3,11 @@ name: SCAN and SNOTEL SMS synthetic hosted qualification
 'on':
   workflow_dispatch:
     inputs:
+      mode:
+        description: Synthetic qualification suite
+        type: choice
+        options: [legacy, scan-resilience]
+        default: legacy
       expected_source_sha:
         description: Exact reviewed integration commit (synthetic tests only)
         required: true
@@ -13,6 +18,7 @@ permissions:
 
 jobs:
   synthetic-qualification:
+    if: ${{ inputs.mode == 'legacy' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -75,3 +81,60 @@ jobs:
           path: |
             ${{ runner.temp }}/sms-hosted-qa/artifacts/*.json
             ${{ runner.temp }}/sms-hosted-qa/artifacts/DIAGNOSTICS.txt
+
+  scan-resilience:
+    if: ${{ inputs.mode == 'scan-resilience' }}
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out the dispatched source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify branch and source; refuse workflow reruns
+        env:
+          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/codex/scan-resilience-release-r1-20261218
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p "${RUNNER_TEMP}/scan-control"
+
+      - name: Prefer Canonical Ubuntu APT mirror with Azure fallback
+        timeout-minutes: 2
+        shell: bash
+        run: sudo bash scripts/configure_apt_mirror_order.sh
+
+      - name: Set up R
+        timeout-minutes: 12
+        uses: ./.github/actions/setup-r-hardened
+
+      - name: Provision the supported bounded SCAN runtime
+        timeout-minutes: 31
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/soil_moisture/run_sms_hosted_qualification.py supervise \
+            --output "${RUNNER_TEMP}/scan-runtime-monitor" --seconds 1800 -- \
+            python3 scripts/run_scan_operational.py \
+              --output "${RUNNER_TEMP}/scan-provision-bounded" --root "${RUNNER_TEMP}" --seconds 1770 -- \
+              python3 tests/soil_moisture/run_sms_hosted_qualification.py provision \
+                --output "${RUNNER_TEMP}/scan-runtime"
+          cp "${RUNNER_TEMP}/scan-runtime/RESOLVED_RUNTIME_LOCK.json" \
+            "${RUNNER_TEMP}/scan-control/runtime-lock.json"
+
+      - name: Qualify actual Linux SCAN runtime without external egress
+        timeout-minutes: 5
+        run: bash tests/soil_moisture/run_scan_operational_qualification.sh
+
+      - name: Check retry, accounting, finalization and rolling history without provider access
+        timeout-minutes: 9
+        run: bash tests/soil_moisture/run_scan_resilience_qualification.sh
