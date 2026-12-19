@@ -23,10 +23,17 @@ if [[ ${1:-} != inside ]]; then
   exit
 fi
 
-test "$(id -u)" != 0
-test "$(readlink /proc/self/ns/net)" != "$2"
-test "$(ls /sys/class/net)" = lo
-test "$(wc -l < /proc/net/route)" = 1
+# A network namespace alone does not remount sysfs. Query the child's
+# namespace via procfs and the kernel interface list, as the unprivileged UID.
+trap 'echo "SCAN qualification failed at driver line $LINENO" >&2' ERR
+python3 -B - "$2" <<'PY'
+import os, pathlib, socket, sys
+assert os.geteuid() != 0, "privileged test process"
+assert os.readlink("/proc/self/ns/net") != sys.argv[1], "shared network namespace"
+assert [name for _, name in socket.if_nameindex()] == ["lo"], "unexpected network interface"
+assert len(pathlib.Path("/proc/self/net/route").read_text().splitlines()) == 1, "unexpected route"
+print("SCAN isolation verified, non-root, loopback only")
+PY
 export PYTHONPATH="$PWD/scripts:$PWD/tests:$PWD/tests/soil_moisture"
 python3 -B - "$3" "$4" <<'PY'
 import json, os, pathlib, sys
@@ -45,8 +52,10 @@ suite=tests/soil_moisture
 echo "SCAN receipt serialization"
 Rscript --vanilla "$suite/test_scan_failure_recording.R" "$SCAN_R_RECEIPT_TEST_DIR" >"$TMPDIR/receipt.log" 2>&1
 echo "SCAN one- and two-calendar-year recovery"
-Rscript --vanilla "$suite/test_scan_calendar_account.R" >"$TMPDIR/calendar.log" 2>&1
+grid_status=0
+Rscript --vanilla "$suite/test_scan_calendar_account.R" >"$TMPDIR/calendar.log" 2>&1 || grid_status=$?
 grep -E '^PASS (post-grid|operating day)' "$TMPDIR/calendar.log" | cut -c1-120
+test "$grid_status" = 0
 grep -q '^PASS post-grid recover 2027-01-01 30 ' "$TMPDIR/calendar.log"
 grep -q '^PASS post-grid recover 2027-01-02 58 ' "$TMPDIR/calendar.log"
 python3 -B - <<'PY'
