@@ -169,6 +169,80 @@ test("installed namespace functions remain unchanged", {
   after <- lapply(c("fetchSCAN", ".get_SCAN_data", "SCAN_site_metadata", ".make_SCAN_req", ".formatSCAN_soil_sensor_suites"), get, envir = ns)
   stopifnot(identical(original, after))
 })
+# The GET and canary must succeed before the synthetic station POST.
+target <- getFromNamespace(".make_SCAN_req", "soilDB")(2144, 2026, "SMS", "Daily")
+plan <- c("GET", "2218/2026", "2144/2026")
+framed <- function(status, fields="Date: Mon, 14 Dec 2026 12:00:00 GMT\r\n") charToRaw(paste0("HTTP/1.1 ",status," Result\r\n",fields,"\r\n"))
+campaign <- function(status=503L, headers=framed(status), complete=TRUE,
+                     requests=4L, seconds=40, total=16, response=4, elapsed=6,
+                     enabled=TRUE, supervisor=Inf, last=saved_backend(charToRaw("four"))) {
+  now <- 0
+  backend <- function(method,url,form,timeout,read_limit,consume,check) {
+    i <- h$snapshot()$requests
+    stopifnot(h$snapshot()$receipts[[i]]$state=="UNKNOWN")
+    if(i==4L) {
+      answer <- last(method,url,form,timeout,read_limit,consume,check)
+      answer$headers <- framed(answer$status)
+      return(answer)
+    }
+    consume(charToRaw("four"))
+    if(i==3L) list(status=status,headers=headers,complete=complete) else
+      list(status=200L,headers=framed(200L),complete=TRUE)
+  }
+  h <- pt_scan_make_http(requests,response,total,seconds,20,backend,function() now,plan,
+                         enabled,function(n){stopifnot(n==6); now <<- now+elapsed},supervisor)
+  h$request("GET",endpoint)
+  h$request("POST",view,form)
+  suppressMessages(try(h$request("POST",view,target),silent=TRUE))
+  h
+}
+test("default off, exhausted limits and other statuses cannot repeat", {
+  for(h in list(campaign(enabled=FALSE),campaign(requests=3),campaign(total=15),
+                campaign(seconds=25.9),campaign(supervisor=25),campaign(supervisor=NA_real_),campaign(status=502L),campaign(status=504L),
+                campaign(status=200L))) {
+    stopifnot(is.null(h$deferred_key()),h$snapshot()$requests==3,h$snapshot()$body_bytes==12)
+    reject(h$request("POST",view,target),"scan_fatal")
+  }
+})
+test("missing or contradictory headers, restrictions and incomplete responses stop", {
+  for(headers in list(NULL,raw(),framed(503,""),charToRaw("HTTP/1.1 503 Busy\r\n"),framed(200),
+                      framed(503,"Retry-After: 0\r\n"),framed(503,"reTRY-aFter: tomorrow\r\n"),
+                      framed(503,"Retry-After : 600\r\n"),framed(503," Retry-After: 1\r\n"),
+                      framed(503,"X-RateLimit-Remaining: 0\r\n"),framed(503,"trailer: Retry-After\r\n"),
+                      c(framed(100),framed(503)),c(framed(503),as.raw(0)))) {
+    h <- campaign(headers=headers)
+    stopifnot(!is.null(h$snapshot()$fatal),is.null(h$deferred_key()),h$snapshot()$body_bytes==12)
+  }
+  for(h in list(campaign(status=429L),campaign(status=403L),campaign(status=307L),
+                campaign(complete=FALSE))) {
+    reject(h$request("POST",view,target),"scan_fatal")
+    stopifnot(is.null(h$deferred_key()),h$snapshot()$requests==3)
+  }
+})
+test("exact payload and headroom, one extra debit and no replay", {
+  h <- campaign(seconds=26)
+  stopifnot(h$deferred_key()==plan[3],h$request("POST",view,target)$body_bytes==4,
+            h$snapshot()$body_bytes==16,h$snapshot()$requests==4,is.null(h$deferred_key()))
+  reject(h$request("POST",view,target),"scan_fatal")
+  for(changed in list(form,within(target,report <- "other"),within(target,year <- 2025L))) {
+    h <- campaign()
+    reject(h$request("POST",view,changed),"scan_fatal")
+    stopifnot(h$snapshot()$requests==3)
+  }
+  h <- campaign(seconds=26,elapsed=7)
+  reject(h$request("POST",view,target),"scan_deadline_exceeded")
+  stopifnot(h$snapshot()$requests==3)
+})
+test("error probe and transport interruption retain physical spending", {
+  h <- campaign(last=saved_backend(charToRaw("extra"),503L))
+  reject(h$request("POST",view,target),"scan_budget_exhausted")
+  stopifnot(h$snapshot()$body_bytes==17,is.null(h$deferred_key()))
+  h <- campaign(last=function(...) stop("lost response"))
+  reject(h$request("POST",view,target),"scan_accounting_error")
+  stopifnot(h$snapshot()$requests==4,h$snapshot()$receipts[[4]]$state=="UNKNOWN",
+            h$snapshot()$receipts[[4]]$body_allowance_reserved==4,is.null(h$deferred_key()))
+  reject(h$request("POST",view,target),"scan_fatal")
+})
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args)) test("retained real2218 through actual installed repaired route", {
   stopifnot(length(args) == 2L, file.info(args[1])$size <= 2^21)
@@ -212,6 +286,17 @@ if (nzchar(port)) {
     stopifnot(h$snapshot()$requests == 1)
     h <- meter(local_backend("/error")); reject(h$request("POST", view, form), "scan_http_error")
     stopifnot(h$snapshot()$body_bytes == 512)
+  })
+  test("native post-grid response framing and error-body accounting", {
+    h <- pt_scan_make_http(4L,1024,4096,60,5,backend=function(...) {
+      i <- h$snapshot()$requests
+      local_backend(c("/builder/success/preflight","/report","/error","/exact")[i])(...)
+    }, request_plan=plan,retry_503=TRUE,pause=function(n)stopifnot(n==6))
+    h$request("GET",endpoint)
+    h$request("POST",view,form)
+    reject(h$request("POST",view,target),"scan_http_error")
+    stopifnot(identical(h$deferred_key(),plan[3]),h$request("POST",view,target)$body_bytes==1024,
+              h$snapshot()$receipts[[3]]$body_bytes==512,is.null(h$deferred_key()))
   })
   test("native installed formatter uses actual form POST", {
     h <- meter(local_backend("/report")); f <- pt_scan_make_fetch_compat(h, 2218)

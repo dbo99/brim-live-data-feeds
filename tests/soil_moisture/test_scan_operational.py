@@ -934,6 +934,83 @@ class StandingTests(unittest.TestCase):
         self.commit(f"{g.SUBJECT} (run {run['id']}/1) {self.digest} {commit} {bundle}")
         with self.assertRaisesRegex(g.Refused,"PUBLISHED_BYTES"): self.admit()
 
+    def test_two_rebinds_without_delivery_then_rolling_anchor(self):
+        import io, zipfile
+        # A genuine-shaped rolling publication, then two source changes.
+        producer = self.current
+        producer.update(status="completed", conclusion="success")
+        self.jobs[producer["id"]] = self.make_jobs(producer)
+        self.commit_day = "2026-12-05"
+        bundle = self.products("2026-12-04")
+        generation = self.commit(f"{g.SUBJECT} (run {producer['id']}/1) {self.digest} {self.base} {bundle}")
+        self.history = [producer]
+        source = self.base
+        publisher = self.root / "scripts/main_publisher.py"
+        publisher.parent.mkdir(exist_ok=True)
+        terms, controls, archives = [], {}, {}
+        original = subprocess.check_output
+
+        def download(argv, **kwargs):
+            if argv[:2] == ["gh", "api"]:
+                return archives[int(argv[2].split("/")[-2])]
+            return original(argv, **kwargs)
+
+        def evidence(path):
+            if path.endswith("/artifacts?per_page=100"):
+                return dict(total_count=1, artifacts=[controls[int(path.split("/")[2])]])
+            return self.api(path)
+
+        self.policy["prior_standing"] = dict(generation=generation, reviewed_source=source,
+                                             policy_sha256=self.digest)
+        with patch.object(g, "github", side_effect=evidence), patch.object(subprocess, "check_output", download):
+            for number, event in ((3, "workflow_dispatch"), (4, "schedule")):
+                row = self.run_row(number, self.commit_day, event, self.git("rev-parse", "HEAD"))
+                row.update(actor=dict(id=7, login="fixture"), triggering_actor=dict(id=7, login="fixture"))
+                jobs = self.make_jobs(row)
+                self.jobs[row["id"]] = jobs
+                jobs[2].update(steps=[], conclusion="skipped")
+                for step in jobs[0]["steps"][3:14]:
+                    step["conclusion"] = "skipped"
+                receipt = dict(status="ALREADY_DELIVERED", kind="standing", run_id=str(row["id"]),
+                               run_attempt="1", provider_invoked_by_guard=False, policy_sha256=self.digest,
+                               budgets=g.BUDGETS, source_sha=row["head_sha"], predecessor_commit=generation,
+                               source_cutoff_date="2026-12-04")
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as z:
+                    z.writestr("approval-initial.json", json.dumps(receipt))
+                data = archives[number] = buf.getvalue()
+                controls[row["id"]] = dict(id=number, name=f"scan-control-{row['id']}-1", expired=False,
+                    size_in_bytes=len(data), digest="sha256:"+hashlib.sha256(data).hexdigest(),
+                    workflow_run=dict(id=row["id"], head_sha=row["head_sha"], head_branch="main",
+                                      repository_id=g.REPOSITORY_ID, head_repository_id=g.REPOSITORY_ID))
+                term = dict(through=number, reviewed_source=source, policy_sha256=self.digest)
+                term["event_sha256"] = g.execution_seal(generation, term, [row])
+                terms.append(term)
+                publisher.write_text(f"# revision {number}")
+                source = self.commit("Reviewed software upgrade")
+                self.policy.update(reviewed_source=source, prior_executions_v1=terms)
+                self.raw = json.dumps(self.policy)
+                self.digest = hashlib.sha256(self.raw.encode()).hexdigest()
+                self.current = self.run_row(number + 1, "2026-12-06", "schedule", source, active=True)
+                self.history = self.history[:number-2] + [row, self.current]
+                self.assertEqual(self.admit()["status"], "ADMITTED")
+            for obj, change in ((terms[1], dict(through=3)), (terms[0], dict(extra=True)),
+                                (terms[1], dict(policy_sha256="a"*64)), (terms[0], dict(through=True)),
+                                (row["actor"], dict(id=77)), (row, dict(run_attempt=2))):
+                with patch.dict(obj, change), self.assertRaises(g.Refused):
+                    self.admit()
+
+        # After delivery the verified new anchor replaces both ranges. No old ZIP needed.
+        successor = self.current
+        successor.update(status="completed", conclusion="success")
+        self.jobs[successor["id"]] = self.make_jobs(successor)
+        self.commit_day = "2026-12-06"
+        bundle = self.products("2026-12-05")
+        rolled = self.commit(f"{g.SUBJECT} (run {successor['id']}/1) {self.digest} {generation} {bundle}")
+        self.current = self.run_row(6, "2026-12-07", "schedule", rolled, active=True)
+        self.history = [successor, self.current]
+        self.assertEqual(self.admit()["predecessor_commit"], rolled)
+
     def test_prior_duplicate_requires_original_control_and_skipped_acquisition(self):
         import io, zipfile
         run = self.run_row(2, "2026-12-02", "workflow_dispatch", self.base)
@@ -1159,7 +1236,37 @@ class StandingTests(unittest.TestCase):
         with self.assertRaisesRegex(g.Refused, "UNEXPECTED_ACQUIRE_ONLY_ARTIFACT"):
             self.admit()
 
+    def test_repeat_grant_requires_explicit_standing_reservation(self):
+        plan = g.request_plan(ROOT, "2026-12-04")
+        original = g.campaign_reservation(123, "2026-12-04", plan)
+        self.assertNotIn("station_503_retry", original)
+        self.assertFalse(g.station_repeat(self.policy))
+        for value in (None, True, 1, "after-grid-v2"):
+            with patch.dict(self.policy, station_503_retry=value), self.assertRaisesRegex(g.Refused, "UNAUTHORIZED"):
+                self.admit()
+        self.policy["station_503_retry"] = g.STATION_503
+        self.raw = json.dumps(self.policy)
+        self.digest = hashlib.sha256(self.raw.encode()).hexdigest()
+        self.assertEqual(self.admit()["status"], "ADMITTED")
+        with self.assertRaisesRegex(g.Refused,"PROVIDER_HOLD"):
+            self.admit(SCAN_PROVIDER_HOLD="true")
+        with self.assertRaisesRegex(g.Refused,"CLEARANCE"):
+            self.admit(SCAN_NRCS_CLEARANCE="schedule/standing/"+"0"*64)
+        reserved = g.campaign_reservation(123, "2026-12-04", plan, g.station_repeat(self.policy))
+        self.assertEqual(reserved, dict(original, station_503_retry=g.STATION_503))
+        path = self.root / "campaign-reservation.json"
+        g.durable(path, reserved)
+        with self.assertRaises(FileExistsError):
+            g.durable(path, original)
+        self.assertEqual(json.loads(path.read_bytes()), reserved)
+
+    def test_repeat_failure_charges_only_its_day(self):
+        self.check_charged_day(repeat=True)
+
     def test_accounted_failure_charges_only_its_day(self):
+        self.check_charged_day(repeat=False)
+
+    def check_charged_day(self, repeat):
         failed = self.run_row(2, "2026-12-04", "schedule", self.base)
         failed["conclusion"] = "failure"
         jobs = self.make_jobs(failed)
@@ -1172,6 +1279,8 @@ class StandingTests(unittest.TestCase):
         import io, zipfile
         fixture = module("failure_fixture", "tests/soil_moisture/test_scan_failure_recording.py")
         self.policy.pop("runtime_signature")
+        if repeat:
+            self.policy["station_503_retry"] = g.STATION_503
         self.raw = json.dumps(self.policy)
         self.digest = hashlib.sha256(self.raw.encode()).hexdigest()
         records = fixture.failed_records(self.base, self.base, failed["id"], self.digest, "2026-12-03", True)
@@ -1179,6 +1288,10 @@ class StandingTests(unittest.TestCase):
             runtime_status="ACCOUNT_REJECTED", phase="ACCOUNT_PREDICATE", exception_class="NONE",
             account_refusal="RECEIPT_STATUS", acquisition_supervision="CHILD_FAILURE", raw_logs_public=False,
             build_step="failure", validation_step="skipped", metadata_step="skipped")
+        if repeat:
+            fixture.repeat_failure(records)
+            records["failure-summary"].update(runtime_status="BUILDER_EXCEPTION", phase="BUILDER",
+                                              exception_class="SIMPLE_ERROR")
         def package():
             raw = io.BytesIO()
             with zipfile.ZipFile(raw, "w") as archive:
@@ -1211,12 +1324,21 @@ class StandingTests(unittest.TestCase):
                     self.admit(**mode)
         with patch.dict(self.current, created_at="2026-12-04T23:00:00Z"), self.assertRaisesRegex(g.Refused, "DAY_SPENT"):
             self.admit()
-        with patch.dict(jobs[0]["steps"][12], conclusion="failure"), self.assertRaisesRegex(g.Refused, "SUPERVISION"):
+        refusal = "PRIOR_SPEND_OR_UNKNOWN" if repeat else "SUPERVISION"
+        with patch.dict(jobs[0]["steps"][12], conclusion="failure"), self.assertRaisesRegex(g.Refused, refusal):
             self.admit()
         with patch.dict(self.control, expired=True), self.assertRaisesRegex(g.Refused, "MISSING_PRESPEND_CONTROL"):
             self.admit()
         with self.assertRaisesRegex(g.Refused, "PROVIDER_HOLD"):
             self.admit(SCAN_PROVIDER_HOLD="true")
+
+        if repeat:
+            last = records["runtime-account"]["account"]["receipts"][-1]
+            for changed in (dict(state="UNKNOWN"),dict(headers_verified=False),dict(status=429)):
+                with patch.dict(last,changed), self.assertRaises(g.Refused):
+                    data = package()
+                    self.admit()
+            return
 
         # Before the accounting change, the finalizer failed too. A manual
         # history entry must still prove its original authority after rebind.

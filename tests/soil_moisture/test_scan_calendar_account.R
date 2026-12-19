@@ -22,12 +22,13 @@ fixture_backend <- function(method, url, form, timeout, read_limit, consume, che
                     paste0(form$sitenum, ",", form$year, "-11-01,,-99.9,-99.9,")), collapse="\n")
   }
   consume(charToRaw(text))
-  list(status=200L, complete=TRUE)
+  list(status=200L, headers=charToRaw("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n"), complete=TRUE)
 }
 options(brim.scan.http.backend=fixture_backend)
 work <- tempfile("scan-calendar-")
 dir.create(work)
 for (day in c("2026-12-31", "2027-01-01", "2027-01-02")) {
+  Sys.unsetenv(c("SCAN_DAILY_PILOT_JSON", "SCAN_NRCS_CLEARANCE"))
   setwd(root)
   cutoff <- as.character(as.Date(day) - 1L)
   Sys.setenv(SCAN_SOURCE_CUTOFF_DATE=cutoff)
@@ -88,6 +89,81 @@ for (day in c("2026-12-31", "2027-01-01", "2027-01-02")) {
             !failed$account_predicate, identical(hashes, tools::md5sum(files)))
   stopifnot(system2("python3", shQuote(audit)) != 0L)
   options(brim.scan.http.backend=fixture_backend)
+  # Exercise the same form, parser, builder, R account, Python audit and
+  # product validator. No hosted runtime or provider is being simulated as real.
+  if (day != "2026-12-31") {
+    target <- "2144/2026"
+    other <- tail(setdiff(plan,target),1)
+    grant <- '{"kind":"standing","approved":true,"schema":"scan-standing-3","acquire_only":false,"station_503_retry":"after-grid-v1"}'
+    digest <- tools::sha256sum(bytes=charToRaw(grant))
+    Sys.setenv(SCAN_CHILD_DEADLINE_EPOCH=as.character(floor(as.numeric(Sys.time()))+1170),
+               SCAN_DAILY_PILOT_JSON=grant, SCAN_PROVIDER_HOLD="false", GITHUB_RUN_ID="123",
+               GITHUB_RUN_ATTEMPT="1", GITHUB_EVENT_NAME="schedule", GITHUB_SHA=strrep("a",40),
+               SCAN_NRCS_CLEARANCE=paste0("schedule/standing/",digest))
+    approval <- list(status="ADMITTED", policy_sha256=digest, source_sha=strrep("a",40),
+                     run_id="123", run_attempt="1", source_cutoff_date=cutoff)
+    jsonlite::write_json(approval,file.path(control,"approval-pre-acquisition.json"),auto_unbox=TRUE)
+    stopifnot(!scan_repeat_authorized(control,reservation))
+    reservation <- c(reservation,list(station_503_retry="after-grid-v1",run_id=123,attempt=1,
+                                     maximum_requests=87,maximum_decoded_bytes=182452224))
+    jsonlite::write_json(reservation,file.path(control,"campaign-reservation.json"),auto_unbox=TRUE)
+    for (bad in list(list(SCAN_PROVIDER_HOLD="true"),list(SCAN_NRCS_CLEARANCE="wrong"),
+                     list(SCAN_DAILY_PILOT_JSON="{}"),list(GITHUB_RUN_ATTEMPT="2"))) {
+      previous <- as.list(Sys.getenv(names(bad),names=TRUE))
+      do.call(Sys.setenv,bad)
+      stopifnot(inherits(try(scan_repeat_authorized(control,reservation),silent=TRUE),"try-error"))
+      do.call(Sys.setenv,previous)
+    }
+    for (mode in if (count==29L) c("twice","peer","invalid","lost","recover") else "recover") {
+      seen <- character()
+      seen_forms <- list()
+      options(brim.scan.http.backend=function(method,url,form,timeout,read_limit,consume,check) {
+        key <- if(method=="GET") "GET" else paste(form$sitenum,form$year,sep="/")
+        seen <<- c(seen,key)
+        if (key==target) seen_forms[[length(seen_forms)+1L]] <<- form
+        if ((key==target && (length(seen_forms)==1L || mode=="twice")) ||
+            (mode=="peer" && key==other)) {
+          consume(charToRaw(strrep("x",299)))
+          return(list(status=503L,headers=charToRaw("HTTP/1.1 503 Busy\r\nContent-Length: 299\r\n\r\n"), complete=TRUE))
+        }
+        if (length(seen)>count && mode=="lost") stop("interrupted response")
+        if (length(seen)>count && mode=="invalid") {
+          consume(charToRaw("<html>wrong body</html>"))
+          return(list(status=200L,headers=charToRaw("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"),complete=TRUE))
+        }
+        fixture_backend(method,url,form,timeout,read_limit,consume,check)
+      })
+      rc <- scan_run(builder,function() plan,account,scan_repeat_authorized(control,reservation))
+      result <- jsonlite::fromJSON(account)
+      rows <- result$account$receipts
+      wanted <- if(mode=="peer") plan else c(plan,target)
+      stopifnot(identical(seen,wanted),identical(rows$request_key,wanted),
+                identical(rows$attempt,seq_along(wanted)),result$account$requests==length(wanted),
+                result$account$body_bytes==sum(rows$body_bytes),
+                rows$status[match(target,plan)]==503L,rows$body_bytes[match(target,plan)]==299L,
+                identical(hashes,tools::md5sum(files)))
+      if(mode!="peer")stopifnot(identical(seen_forms[[1]],seen_forms[[2]]))
+      if(mode=="recover") {
+        stopifnot(rc==0L,all(rows$headers_verified),tail(rows$status,1)==200,
+                  result$account$body_bytes==receipt$account$body_bytes+299,
+                  system2("python3",c("-B",shQuote(validator),"validate","--root","."))==0L,
+                  system2("python3",shQuote(prepare))==0L,
+                  system2("python3",shQuote(audit))==0L)
+      } else {
+        stopifnot(rc==1L,!result$account_predicate,system2("python3",shQuote(audit))!=0L)
+        if(mode %in% c("twice","peer"))stopifnot(result$account_refusal=="RECEIPT_STATUS",
+                 sum(rows$status==503)==2L, result$exception_class=="SIMPLE_ERROR")
+        if(mode=="lost")stopifnot(tail(rows$state,1)=="UNKNOWN",result$account$fatal=="PRESENT")
+        if(mode=="invalid")stopifnot(tail(rows$status,1)==200,result$account$fatal=="PRESENT")
+      }
+      check <- paste("import sys; sys.path[:0]=[sys.argv[1]+'/scripts',sys.argv[1]+'/tests/soil_moisture'];",
+                     "from test_scan_failure_recording import check_grid_finalizer;",
+                     "check_grid_finalizer(sys.argv[2],sys.argv[3])")
+      stopifnot(system2("python3",shQuote(c("-B","-c",check,root,control,mode)))==0L)
+      cat("PASS post-grid",mode,day,length(seen),result$account$body_bytes,result$status,"\n")
+    }
+    options(brim.scan.http.backend=fixture_backend)
+  }
   cat("PASS operating day", day, "cutoff", cutoff, "requests", count, "last-good files", length(files), "\n")
 }
 setwd(root)

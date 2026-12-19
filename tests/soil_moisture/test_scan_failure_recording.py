@@ -212,6 +212,51 @@ def failed_records(source, predecessor, run_id, digest, cutoff, station):
             'runtime-account': runtime}
 
 
+def check_grid_finalizer(control, mode):
+    """Use the native calendar fixture's unmodified R receipt with synthetic job evidence."""
+    env = os.environ
+    records = failed_records(env['GITHUB_SHA'], 'c'*40, int(env['GITHUB_RUN_ID']),
+                             hashlib.sha256(env['SCAN_DAILY_PILOT_JSON'].encode()).hexdigest(),
+                             env['SCAN_SOURCE_CUTOFF_DATE'], True)
+    control = pathlib.Path(control)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        dest = root/'scan-control'
+        dest.mkdir()
+        for key in ('campaign-reservation', 'runtime-account'):
+            records[key] = json.loads((control/(key+'.json')).read_bytes())
+        for key, value in records.items():
+            (dest/(key+'.json')).write_text(json.dumps(value))
+        ok = mode == 'recover'
+        steps = ['acquisition','validation','metadata'] if ok else ['acquisition']
+        for step in steps:
+            path = root/f'scan-{step}-bounded'
+            path.mkdir()
+            (path/'bounded.json').write_text(json.dumps(dict(returncode=int(not ok), reason=None,
+                                                           remaining_owned_processes=[])))
+        rc = runner.finalize(root, *(['success']*3 if ok else ['failure','skipped','skipped']))
+        summary = json.loads((dest/'failure-summary.json').read_bytes())
+        if ok:
+            assert rc == 0 and summary['outcome'] == 'VALIDATED_CANDIDATE'
+        elif mode in ('twice','peer'):
+            assert rc == 0 and summary['outcome'] == 'ACCOUNTED_STATION_HTTP_FAILURE'
+        else:
+            assert rc == 1 and summary['outcome'] == 'BUILDER_EXCEPTION'
+
+
+def repeat_failure(records):
+    records['campaign-reservation']['station_503_retry'] = 'after-grid-v1'
+    runtime = records['runtime-account']
+    runtime.update(status='BUILDER_EXCEPTION', phase='BUILDER', builder_state='EXCEPTION',
+                   exception_class='SIMPLE_ERROR')
+    account = runtime['account']
+    rows = account['receipts']
+    for row in rows:
+        row['headers_verified'] = True
+    rows.append(dict(rows[3], attempt=len(rows)+1))
+    account.update(requests=len(rows), body_bytes=sum(r['body_bytes'] for r in rows))
+
+
 class FailureTests(unittest.TestCase):
     def test_complete_standing_endpoint_and_station_failures(self):
         with mock.patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
@@ -221,13 +266,24 @@ class FailureTests(unittest.TestCase):
                         with self.subTest(event=event, cutoff=cutoff, station=station):
                             self.check_standing_failure(event, cutoff, station)
 
-    def check_standing_failure(self, event, cutoff, station):
+    def test_full_grid_failed_repeat_remains_spent(self):
+        with mock.patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
+            for cutoff in ('2026-12-04','2027-01-01'):
+                self.check_standing_failure('workflow_dispatch', cutoff, True, repeat=True)
+
+    def check_standing_failure(self, event, cutoff, station, repeat=False):
         raw = '{"kind":"standing"}'
         records = failed_records('a'*40, 'c'*40, 123, hashlib.sha256(raw.encode()).hexdigest(), cutoff, station)
         if event == 'schedule':
             raw = json.dumps(dict(kind='standing', runtime_signature=records['approval-pre-acquisition']['runtime_signature']))
             for key in ('approval-initial', 'approval-pre-acquisition'):
                 records[key]['policy_sha256'] = hashlib.sha256(raw.encode()).hexdigest()
+        if repeat:
+            raw = json.dumps(dict(kind='standing', approved=True, schema='scan-standing-3',
+                                  acquire_only=False, station_503_retry='after-grid-v1'))
+            for key in ('approval-initial','approval-pre-acquisition'):
+                records[key]['policy_sha256'] = hashlib.sha256(raw.encode()).hexdigest()
+            repeat_failure(records)
         reservation, runtime = records['campaign-reservation'], records['runtime-account']
         account = runtime['account']
         item = account['receipts'][3 if station else 0]
@@ -254,6 +310,18 @@ class FailureTests(unittest.TestCase):
                                    (item, {'body_bytes':16}), (account, {'body_bytes':2097153})]:
                 with self.subTest(update=update), mock.patch.dict(record, update):
                     self.assertIsNone(runner.accounted_failure(root, runtime))
+            if repeat:
+                last = account['receipts'][-1]
+                for change in (dict(attempt=4), dict(request_key=account['receipts'][2]['request_key']),
+                               dict(headers_verified=False), dict(status=200), dict(state='UNKNOWN'),
+                               dict(status=429), dict(method='GET'), dict(body_allowance_reserved=0)):
+                    with mock.patch.dict(last, change):
+                        self.assertIsNone(runner.accounted_failure(root, runtime))
+                with mock.patch.dict(os.environ, SCAN_DAILY_PILOT_JSON='{"kind":"standing"}'):
+                    self.assertIsNone(runner.accounted_failure(root, runtime))
+                # Reopening an already started supervisor cannot relaunch its child.
+                with self.assertRaises(FileExistsError):
+                    self.child(root,'scan-acquisition-bounded','raise AssertionError()')
             for update in ({'returncode':-9}, {'returncode':2}, {'reason':'TIME_LIMIT'}, {'remaining_owned_processes':[1]}):
                 state = dict(returncode=1, reason=None, remaining_owned_processes=[])
                 (bounded/'bounded.json').write_text(json.dumps(dict(state, **update)))

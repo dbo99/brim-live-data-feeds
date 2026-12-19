@@ -37,7 +37,7 @@ def bounded_state(root,name):
 def accounted_failure(root, runtime):
     """Account a failed child only after positive supervision and admission evidence."""
     import hashlib
-    from scan_operational_guard import DAY, FAILURE_INPUTS, Refused, date_value, failed_capture
+    from scan_operational_guard import DAY, FAILURE_INPUTS, Refused, date_value, failed_capture, station_repeat, unique_fields
 
     control = root / 'scan-control'
     supervised = diagnostic_json(root / 'scan-acquisition-bounded/bounded.json') or {}
@@ -50,7 +50,7 @@ def accounted_failure(root, runtime):
         records = {k: diagnostic_json(control / (k + '.json')) for k in FAILURE_INPUTS if k != 'runtime-account'}
         records['runtime-account'] = runtime
         policy = env['SCAN_DAILY_PILOT_JSON']
-        standing = json.loads(policy)
+        standing = json.loads(policy, object_pairs_hook=unique_fields)
         if standing['kind'] != 'standing':
             return None
         pin = standing.get('runtime_signature')
@@ -59,7 +59,7 @@ def accounted_failure(root, runtime):
             return None
         return failed_capture(records, int(env['GITHUB_RUN_ID']), env['GITHUB_SHA'],
                               date_value(env['SCAN_SOURCE_CUTOFF_DATE']) + DAY, hashlib.sha256(policy.encode()).hexdigest(),
-                              records['approval-initial']['predecessor_commit'])
+                              records['approval-initial']['predecessor_commit'], repeat=station_repeat(standing))
     except (KeyError, ValueError, TypeError, AttributeError, Refused):
         return None
 
@@ -103,14 +103,16 @@ def finalize(root,build,validation,metadata):
     return 0 if outcome in {'VALIDATED_CANDIDATE', 'ACCOUNTED_ENDPOINT_504', 'ACCOUNTED_STATION_HTTP_FAILURE'} else 1
 
 def audit_candidate(root,account):
-    from scan_operational_guard import request_plan
+    import hashlib
+    from scan_operational_guard import (request_plan, campaign_reservation, station_repeat,
+                                         measured_failure, repeated_station, unique_fields)
     expected={'candidate/docs/data/'+p for p in PRODUCTS}|{'candidate-metadata.json'}
     entries=list(root.rglob('*'))
     assert not any(p.is_symlink() for p in entries), 'Linked artifact'
     assert {str(p.relative_to(root)) for p in entries if p.is_file()}==expected,'Artifact disclosure boundary'
     assert sum(p.stat().st_size for p in entries if p.is_file())<=64*1024**2,'Artifact byte limit'
-    value=json.loads(account.read_text())
-    reservation = json.loads(account.with_name('campaign-reservation.json').read_text())
+    value = diagnostic_json(account)
+    reservation = diagnostic_json(account.with_name('campaign-reservation.json'))
     plan = reservation['request_plan']
     actual = value['account']
     assert reservation['state'] == 'UNKNOWN_RESERVED_BEFORE_LAUNCH'
@@ -118,12 +120,32 @@ def audit_candidate(root,account):
     assert reservation['source_cutoff_date'] == cutoff
     assert plan == request_plan(pathlib.Path(__file__).resolve().parents[1], cutoff)
     assert value['status'] == 'BUILT_ACCOUNT_COMPLETE' and actual['fatal'] is None
-    assert type(actual['requests']) is int and actual['requests'] == len(actual['receipts']) == len(plan)
-    for attempt, (key, receipt) in enumerate(zip(plan, actual['receipts']), start=1):
+    raw = os.environ.get('SCAN_DAILY_PILOT_JSON') or '{}'
+    repeat = station_repeat(json.loads(raw, object_pairs_hook=unique_fields))
+    assert repeat == ('station_503_retry' in reservation)
+    rows = actual['receipts']
+    failed = None
+    if repeat:
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        approval = diagnostic_json(account.with_name('approval-pre-acquisition.json'))
+        assert approval['status'] == 'ADMITTED' and approval['policy_sha256'] == digest
+        assert os.environ['SCAN_NRCS_CLEARANCE'] == 'schedule/standing/' + digest
+        assert os.environ['SCAN_PROVIDER_HOLD'] == 'false'
+        assert reservation == campaign_reservation(int(os.environ['GITHUB_RUN_ID']), cutoff, plan, True)
+        for field, expected in (('source_sha', os.environ['GITHUB_SHA']), ('run_id', os.environ['GITHUB_RUN_ID']),
+                                ('run_attempt', '1')):
+            assert approval[field] == value[field] == expected
+        assert approval['source_cutoff_date'] == cutoff
+        measured_failure(actual, plan, repeat=True)
+        if len(rows) == len(plan)+1:
+            failed = repeated_station(rows, plan)
+            plan = plan + [plan[failed]]
+    assert type(actual['requests']) is int and actual['requests'] == len(rows) == len(plan)
+    for attempt, (key, receipt) in enumerate(zip(plan, rows), start=1):
         assert type(receipt['attempt']) is int and receipt['attempt'] == attempt
         assert receipt['request_key'] == key
         assert receipt['method'] == ('GET' if attempt == 1 else 'POST')
-        assert receipt['state'] == 'COMPLETE' and receipt['status'] == 200
+        assert receipt['state'] == 'COMPLETE' and receipt['status'] == (503 if attempt-1 == failed else 200)
         assert type(receipt['body_bytes']) is int and 0 <= receipt['body_bytes'] <= 2097152
         assert type(receipt['timeout_seconds']) in (float, int) and 0 < receipt['timeout_seconds'] <= 20
     assert type(actual['body_bytes']) is int
@@ -140,7 +162,13 @@ def bounded(argv,out,roots,seconds,file_limit=256*1024**2,trigger=8*1024**3):
     def limits():resource.setrlimit(resource.RLIMIT_FSIZE,(file_limit,file_limit));os.umask(0o077)
     try:
         with (out/'child.stdout').open('xb') as stdout,(out/'child.stderr').open('xb') as stderr:
-            p=subprocess.Popen(argv,stdout=stdout,stderr=stderr,start_new_session=True,preexec_fn=limits)
+            env = None
+            if out.name == 'scan-acquisition-bounded':
+                # The outer watchdog starts before R constructs its meter.
+                # Pass its earlier deadline solely to constrain the extra POST.
+                end = int(time.time() + seconds - (time.monotonic() - start))
+                env = dict(os.environ, SCAN_CHILD_DEADLINE_EPOCH=str(end))
+            p=subprocess.Popen(argv,stdout=stdout,stderr=stderr,start_new_session=True,preexec_fn=limits,env=env)
             while True:
                 # These are mutable child scratch trees, not strict source pins.
                 # Files removed by the child between enumeration and lstat add
