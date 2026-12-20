@@ -172,7 +172,7 @@ jobs:
           assert Path(shutil.which('Rscript')) == Path('/bin24/Rscript')
           assert os.statvfs('/bin24/Rscript').f_flag & os.ST_RDONLY
           probe = r"""
-          cat("R", as.character(getRversion()), "\n")
+          cat(sprintf("R %s\n", as.character(getRversion())))
           stopifnot(getRversion() == "4.6.1")
           for (pkg in c("curl", "jsonlite")) {
             directory <- find.package(pkg, quiet = TRUE)
@@ -185,34 +185,46 @@ jobs:
               cat(pkg, "load-failed\n")
               quit(status = 41)
             }
-            cat(pkg, location, as.character(packageVersion(pkg)), "\n")
+            cat(sprintf("%s %s %s\n", pkg, location, as.character(packageVersion(pkg))))
             if (pkg == "curl") {
               linked <- curl::curl_version()$version
-              cat("libcurl", linked, "\n")
+              cat(sprintf("libcurl %s\n", linked))
               stopifnot(numeric_version(linked) >= "8.4.0")
             } else stopifnot(jsonlite::toJSON(1L, auto_unbox = TRUE) == "1")
           }
           """
+          def check_records(phase, status, output):
+              # Keep diagnostics bounded even on a failed startup or a stray separator.
+              lines = [line.rstrip(' ') for line in output.decode('ascii',errors='replace').splitlines()]
+              version = r'[0-9]{1,8}(?:\.[0-9]{1,8}){1,4}'
+              for line in lines[:5]:
+                  if re.fullmatch(r'(R|libcurl|curl|jsonlite) (?:absent|load-failed|(?:mounted |other )?'+version+r')',line):
+                      print('Nested R',phase,line,flush=True)
+              assert status == 0, phase+' startup'
+              assert lines and lines[0] == 'R 4.6.1', phase+' R version'
+              rows = iter(lines[1:])
+              for pkg in ('curl','jsonlite'):
+                  line = next(rows,'')
+                  if phase == 'direct' and line == pkg+' absent':
+                      continue
+                  location = 'mounted' if phase == 'launcher' else '(?:mounted|other)'
+                  assert re.fullmatch(pkg+' '+location+' '+version,line), phase+' '+pkg
+                  if pkg == 'curl':
+                      backend = re.fullmatch('libcurl ('+version+')',next(rows,''))
+                      assert backend and tuple(map(int,backend[1].split('.'))) >= (8,4,0), phase+' libcurl'
+              assert next(rows,None) is None, phase+' extra record'
+
           for phase, binary in [('direct',str(original)),('launcher','Rscript')]:
               with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as ipc:
                   for pipe in ('request','reply'):
                       os.mkfifo(Path(ipc)/pipe, 0o600)
                   env = dict(PATH=os.environ['PATH'], HOME=home, BRIM_CDEC_CONTROL_DIR=ipc)
                   task = sp.run([binary,'--vanilla','-e',probe],env=env,capture_output=True,timeout=25)
-                  lines = task.stdout.decode('ascii',errors='replace').splitlines()
                   bad = task.stderr.lower()
                   reason = next((tag for pattern,tag in [(b'permission denied','access'),(b'cannot open shared','loader'),(b'no package','lookup'),(b'temporary file','temp'),(b'error','R-error')] if pattern in bad),'none' if not bad else 'other')
                   print('Nested R',phase,binary,'exit',task.returncode,'stderr',reason,flush=True)
-                  for line in lines[:5]:
-                      if re.fullmatch(r'(R|libcurl|curl|jsonlite) (?:absent|load-failed|(?:(?:mounted|other) )?[0-9.]{1,30})',line):
-                          print('Nested R',phase,line,flush=True)
-                  assert task.returncode == 0 and lines[0] == 'R 4.6.1', phase
-                  for pkg in ('curl','jsonlite'):
-                      assert any(l.startswith(pkg+' ') for l in lines), pkg
-                      if phase == 'launcher':
-                          assert any(l.startswith(pkg+' mounted ') for l in lines), pkg
+                  check_records(phase,task.returncode,task.stdout)
                   if phase == 'launcher':
-                      assert any(l.startswith('libcurl ') for l in lines)
                       print('Nested R verified /rlib/curl /rlib/jsonlite and linked libcurl >= 8.4.0',flush=True)
           '''
               program = [
