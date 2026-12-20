@@ -1,62 +1,167 @@
-name: Qualify isolated CDEC Live control
-on: workflow_dispatch
+name: Verify SWE candidate without provider access
+on:
+  workflow_dispatch:
+    inputs:
+      expected_qa_sha:
+        required: true
+        type: string
+        description: Reviewed qualification commit for this ref
 permissions: {}
-env:
-  CDEC_ROOT: ${{ fromJSON(vars.CDEC_LIVE_QA || '{}').root }}
-  CDEC_RULESET_ID: ${{ fromJSON(vars.CDEC_LIVE_QA || '{}').ruleset_id }}
-  CDEC_RULESET_VERSION: ${{ fromJSON(vars.CDEC_LIVE_QA || '{}').ruleset_updated_at }}
-  CDEC_WORKFLOW: proof
-  CDEC_QA_WORKFLOW_ID: ${{ fromJSON(vars.CDEC_LIVE_QA || '{}').workflow_id }}
-  CDEC_QA_SOURCE: ${{ fromJSON(vars.CDEC_LIVE_QA || '{}').source }}
-  CDEC_QA_RUN_NUMBER: ${{ fromJSON(vars.CDEC_LIVE_QA || '{}').run_number }}
-  CDEC_QA_END: ${{ fromJSON(vars.CDEC_LIVE_QA || '{}').end }}
 jobs:
-  prepare-candidate:
-    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.CDEC_LIVE_QA != ''
+  offline:
+    if: >-
+      github.repository == 'dbo99/brim-live-data-feeds' &&
+      github.repository_id == '1247282299' &&
+      github.actor == 'dbo99' && github.actor_id == '13547204' &&
+      github.triggering_actor == github.actor &&
+      github.ref == 'refs/heads/codex/l20-swe-combined-r3-qa-20261219' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.sha == inputs.expected_qa_sha && github.workflow_sha == github.sha
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
-      actions: read
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Check out the reviewed producer head
+        uses: actions/checkout@v6
         with:
-          ref: ${{ github.sha }}
+          ref: '48d40a43efc0a687645530ac9bfab6a3bd185a55'
           persist-credentials: false
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/
+            /scripts/
+            /tests/
+            /data/input/
+            /ops/external-trigger/
+            /docs/data/snow_pillow_*
+            /docs/*.md
+            /*.md
+
+      - name: Retrieve the immutable saved generation
+        uses: actions/checkout@v6
         with:
-          repository: actions/upload-artifact
-          ref: cf430e030ddbb5b0abf93d22962f4752f3646cd9
-          path: .cdec-uploader
+          ref: 'fabf61e3541bde3a9e9e6e7a50f09fb442e00939'
           persist-credentials: false
-      - name: Provision and verify the proof isolation runtime
-        timeout-minutes: 2
+          path: retained
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /docs/data/snow_pillow_latest.geojson
+            /docs/data/snow_pillow_latest_summary.json
+            /docs/data/snow_pillow_current_wy_trace.csv
+            /docs/data/snow_pillow_current_wy_trace_summary.json
+            /docs/data/snow_pillow_release.json
+
+      - name: Authenticate source and five predecessor files
         shell: bash
         run: |
-          sudo -n bash scripts/configure_apt_mirror_order.sh
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap
-          /usr/bin/bwrap --version
-          python3 -B scripts/cdec_linux_child.py check-proof-isolation
-      - name: Use the accepted collector R runtime
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '48d40a43efc0a687645530ac9bfab6a3bd185a55'
+          test "$(git rev-parse HEAD^{tree})" = 'f275269270372e4ff6e979c7335995ac95ce3bb0'
+          test "$(git -C retained rev-parse HEAD)" = 'fabf61e3541bde3a9e9e6e7a50f09fb442e00939'
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import hashlib, subprocess
+          for name, row in {'docs/data/snow_pillow_current_wy_trace.csv': {'blob': 'a3c3bb2d4f09e203789a04411d4f24223fcd8881', 'bytes': 3436921, 'sha256': 'e5c91b80a954755bada21d79765aa84733046d13e35bdd640e31b4e6e7cd23de'}, 'docs/data/snow_pillow_current_wy_trace_summary.json': {'blob': '1aaff2b9f7f844c61987c9379320b69c53b45db4', 'bytes': 2407, 'sha256': 'd5d3d26f573b49610ab4a09e2e4ec3e03892aa83467baaf09839472b54fbffe7'}, 'docs/data/snow_pillow_latest.geojson': {'blob': '4ac70ddcdc7015a57e097173bb29ffebec05cb98', 'bytes': 707081, 'sha256': 'b8bb27320bd5fb0a3a8e452631ad053787684be0e0470a7bb774d5dd41799c38'}, 'docs/data/snow_pillow_latest_summary.json': {'blob': '9563cd03ee101ade926edbe1a8d2b0974c41fd39', 'bytes': 9201, 'sha256': '63345193af8da705ea020d4701a828617813a4307ed1d0a7fd2e63cac393d4dc'}, 'docs/data/snow_pillow_release.json': {'blob': '3f0b8fabd4f4103e30a09a28ed776b6d6e906bfe', 'bytes': 1900, 'sha256': '6db9d2d50ef175bff4d0691d8dd08ce0d153bc05d73a97e07b6b73ad5ec3e065'}}.items():
+              data = (Path('retained')/name).read_bytes()
+              assert len(data) == row['bytes'] and hashlib.sha256(data).hexdigest() == row['sha256']
+              assert subprocess.check_output(['git','-C','retained','hash-object',name]).decode().strip() == row['blob']
+          print('Saved predecessor and release record authenticated')
+          PY
+
+      - name: Configure supported Ubuntu mirrors
+        run: sudo bash scripts/configure_apt_mirror_order.sh
+      - name: Provision pinned R
         uses: ./.github/actions/setup-r-hardened
-      - name: Provide fixture dependencies on the read-only runner
+      - name: Verify Linux isolation prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libxml2-dev bubblewrap
+          python3 -B scripts/cdec_linux_child.py check-proof-isolation
+      - name: Prepare SWE packages
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          cache-version: cdec-live-proof-v1
+          cache-version: snow-pillow-latest-v4
           packages: |
-            any::curl
+            any::dplyr
+            any::readr
+            any::tidyr
+            any::stringr
+            any::lubridate
             any::jsonlite
-      - name: Exercise isolated CDEC phase
-        id: cdec_build
-        uses: ./.github/actions/cdec-controlled-build
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - name: CDEC terminal ${{ steps.cdec_build.outputs.marker }}
-        if: always() && steps.cdec_build.outputs.marker != ''
-        run: 'true'
-      - name: Verify committed refusal
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CDEC_MARKER: ${{ steps.cdec_build.outputs.marker }}
-        run: python3 -B scripts/cdec_live_jobs.py ack
+            any::curl
+            any::tibble
+            any::purrr
+            any::sharpshootR
+      - name: Select Node for the Worker fixtures
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exercise offline contracts and both saved-parent transactions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import shutil, os, tempfile, subprocess as sp, sys
+          sys.path.insert(0,'scripts')
+          import cdec_linux_child as linux
+          assert sp.check_output(['git','rev-parse','HEAD']).decode().strip() == '48d40a43efc0a687645530ac9bfab6a3bd185a55'
+          sp.run(['git','diff','--exit-code','--quiet','HEAD','--'],check=True)
+          src = Path.cwd()
+          runtime = Path(shutil.which('Rscript')).resolve(strict=True)
+          assert runtime.is_relative_to('/opt/R') or runtime.is_relative_to('/usr')
+          lib = Path(sp.check_output([str(runtime),'--vanilla','-e','cat(normalizePath(.libPaths()[1]))']).decode()).resolve(strict=True)
+          assert (lib/'dplyr').is_dir() and (lib/'jsonlite').is_dir()
+          node = Path(shutil.which('node')).resolve(strict=True)
+          assert sp.check_output([node,'--version']).startswith(b'v24.')
+          with tempfile.TemporaryDirectory() as td, tempfile.NamedTemporaryFile() as canary:
+              tmp = Path(td)
+              fixture = tmp/'source'
+              saved = tmp/'prior'
+              for name in ['scripts','tests','.github','data/input','ops/external-trigger','docs/data']:
+                  root = src/name
+                  assert not root.is_symlink()
+                  (fixture/name).mkdir(parents=True,exist_ok=True)
+                  for f in root.rglob('*'):
+                      if f.is_dir() or not f.is_file() or f.is_symlink():
+                          continue
+                      dest = fixture/f.relative_to(src)
+                      dest.parent.mkdir(parents=True,exist_ok=True)
+                      shutil.copyfile(f,dest)
+                      dest.chmod(0o755 if os.access(f,os.X_OK) else 0o644)
+              for name, row in {'docs/data/snow_pillow_current_wy_trace.csv': {'blob': 'a3c3bb2d4f09e203789a04411d4f24223fcd8881', 'bytes': 3436921, 'sha256': 'e5c91b80a954755bada21d79765aa84733046d13e35bdd640e31b4e6e7cd23de'}, 'docs/data/snow_pillow_current_wy_trace_summary.json': {'blob': '1aaff2b9f7f844c61987c9379320b69c53b45db4', 'bytes': 2407, 'sha256': 'd5d3d26f573b49610ab4a09e2e4ec3e03892aa83467baaf09839472b54fbffe7'}, 'docs/data/snow_pillow_latest.geojson': {'blob': '4ac70ddcdc7015a57e097173bb29ffebec05cb98', 'bytes': 707081, 'sha256': 'b8bb27320bd5fb0a3a8e452631ad053787684be0e0470a7bb774d5dd41799c38'}, 'docs/data/snow_pillow_latest_summary.json': {'blob': '9563cd03ee101ade926edbe1a8d2b0974c41fd39', 'bytes': 9201, 'sha256': '63345193af8da705ea020d4701a828617813a4307ed1d0a7fd2e63cac393d4dc'}, 'docs/data/snow_pillow_release.json': {'blob': '3f0b8fabd4f4103e30a09a28ed776b6d6e906bfe', 'bytes': 1900, 'sha256': '6db9d2d50ef175bff4d0691d8dd08ce0d153bc05d73a97e07b6b73ad5ec3e065'}}.items():
+                  dst = saved/name
+                  dst.parent.mkdir(parents=True,exist_ok=True)
+                  shutil.copyfile(src/'retained'/name,dst)
+                  assert __import__('hashlib').sha256(dst.read_bytes()).hexdigest() == row['sha256']
+              ipc = tmp/'empty'
+              ipc.mkdir()
+              cmd = linux.sandbox(ipc)
+              cmd += ['--dir','/opt','--dir','/etc/alternatives','--dir','/bin24']
+              cmd += linux.math_library_links()
+              for tool in ('which','ruby','gem'):
+                  link = Path('/etc/alternatives')/tool
+                  if link.is_symlink():
+                      dest = link.resolve(strict=True)
+                      assert dest.is_relative_to('/usr')
+                      cmd += ['--symlink',str(dest),str(link)]
+              for name in ['ld.so.cache','localtime','passwd','group','nsswitch.conf','R']:
+                  f = Path('/etc')/name
+                  if f.exists():
+                      cmd += ['--ro-bind',str(f.resolve()),str(f)]
+              if Path('/opt/R').is_dir():
+                  cmd += ['--ro-bind','/opt/R','/opt/R']
+              for f, guest in [(lib,'/rlib'),(node,'/bin24/node'),(fixture,'/source'),(saved,'/prior')]:
+                  cmd += ['--ro-bind',str(f),guest]
+              cmd += ['--chdir','/source']
+              values = {'GIT_ALLOW_PROTOCOL': 'file', 'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0', 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': 'scripts:tests:tests/cdec_backoff', 'TZ': 'UTC'}
+              values.update(HOME='/tmp',TMPDIR='/tmp',LANG='C.UTF-8',R_LIBS_USER='/rlib',OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',GIT_CONFIG_NOSYSTEM='1')
+              linux.proof_network(cmd,values,canary.name)
+              program = [
+                  '/usr/bin/env','PATH='+str(runtime.parent)+':/bin24:/usr/bin:/bin',
+                  '/usr/bin/python3','-B','-u','-c','import os, sys, json, subprocess as sp, shutil, hashlib, tempfile\nfrom pathlib import Path\nfrom cdec_linux_child import ISOLATION_CHECK\nexec(ISOLATION_CHECK)\nP = Path(\'/prior\')\nfor path in [\'/source\',\'/prior\',\'/rlib\']:\n    assert os.statvfs(path).f_flag & os.ST_RDONLY\nassert os.environ[\'GIT_ALLOW_PROTOCOL\'] == \'file\'\nassert not Path(\'/source/.git\').exists()\nassert not any(k in os.environ for k in (\'GITHUB_TOKEN\',\'GH_TOKEN\',\'ACTIONS_RUNTIME_TOKEN\',\'GITHUB_ENV\',\'GITHUB_OUTPUT\',\'GIT_ASKPASS\',\'SSH_AUTH_SOCK\'))\nprint(\'Isolated uid, no credentials, read-only source, loopback only, file-only Git verified\', flush=True)\nsp.run([\'Rscript\',\'--vanilla\',\'-e\',\'stopifnot(getRversion() == "4.6.1",requireNamespace("sharpshootR",quietly=TRUE),requireNamespace("jsonlite",quietly=TRUE))\'],check=True)\nfor args in [[\'python3\', \'-B\', \'-m\', \'unittest\', \'-v\', \'test_snow_pillow_daily.DailySlot\', \'test_snow_pillow_daily.ActiveInventory\', \'test_snow_pillow_daily.GenerationChain\', \'test_snow_pillow_daily.FailureAccounting\', \'test_swe_component_accounting\', \'test_pages_release_record.WorkflowRouting\', \'test_pages_release_record.PagesTransaction.test_swe_certification_receipt_next_admission_and_spending\', \'test_pages_release_record.PagesTransaction.test_all_three_reviewed_lock_contracts\'], [\'python3\', \'-B\', \'-m\', \'unittest\', \'-v\', \'test_snow_pillow_publisher\'], [\'python3\', \'-B\', \'-m\', \'unittest\', \'-v\', \'test_failed_recovery\'], [\'node\', \'--test\', \'ops/external-trigger/test.mjs\'], [\'Rscript\', \'--vanilla\', \'tests/test_snow_pillow_partial_refresh.R\'], [\'Rscript\', \'--vanilla\', \'tests/test_snow_pillow_local_date.R\'], [\'python3\', \'-B\', \'-m\', \'unittest\', \'-v\', \'test_pages_release_record.PagesTransaction.test_swe_assembled_carry_recovery_and_parent_binding\', \'test_pages_release_record.PagesTransaction.test_partial_swe_binds_reconciled_bytes_and_state\', \'test_pages_release_record.PagesTransaction.test_bad_existing_record_cannot_be_repaired\', \'test_pages_release_record.PagesTransaction.test_successor_rejects_wrong_transaction_or_final_bytes\']]:\n    print(\'Offline group\',*args,flush=True)\n    sp.run(args,check=True,timeout=240)\nimport pages_release_record as pages\nimport snow_pillow_publisher as snow\nfrom test_pages_release_record import PagesTransaction\nt = PagesTransaction()\nt.setUp()\ntry:\n    assert Path(t.git(\'remote\',\'get-url\',\'origin\')).resolve() == t.f.remote.resolve()\n    assert t.f.remote.resolve().is_relative_to(\'/tmp\')\n    for name in {\'docs/data/snow_pillow_current_wy_trace.csv\': {\'blob\': \'a3c3bb2d4f09e203789a04411d4f24223fcd8881\', \'bytes\': 3436921, \'sha256\': \'e5c91b80a954755bada21d79765aa84733046d13e35bdd640e31b4e6e7cd23de\'}, \'docs/data/snow_pillow_current_wy_trace_summary.json\': {\'blob\': \'1aaff2b9f7f844c61987c9379320b69c53b45db4\', \'bytes\': 2407, \'sha256\': \'d5d3d26f573b49610ab4a09e2e4ec3e03892aa83467baaf09839472b54fbffe7\'}, \'docs/data/snow_pillow_latest.geojson\': {\'blob\': \'4ac70ddcdc7015a57e097173bb29ffebec05cb98\', \'bytes\': 707081, \'sha256\': \'b8bb27320bd5fb0a3a8e452631ad053787684be0e0470a7bb774d5dd41799c38\'}, \'docs/data/snow_pillow_latest_summary.json\': {\'blob\': \'9563cd03ee101ade926edbe1a8d2b0974c41fd39\', \'bytes\': 9201, \'sha256\': \'63345193af8da705ea020d4701a828617813a4307ed1d0a7fd2e63cac393d4dc\'}, \'docs/data/snow_pillow_release.json\': {\'blob\': \'3f0b8fabd4f4103e30a09a28ed776b6d6e906bfe\', \'bytes\': 1900, \'sha256\': \'6db9d2d50ef175bff4d0691d8dd08ce0d153bc05d73a97e07b6b73ad5ec3e065\'}}:\n        shutil.copyfile(P/name,t.repo/name)\n    record_path = pages.PRODUCTS[snow.PRODUCT_ID][1]\n    pages.verify(snow,t.repo,(t.repo/record_path).read_bytes())\n    t.git(\'add\',\'docs/data\')\n    t.git(\'commit\',\'-m\',\'Accepted fixture predecessor\')\n    t.git(\'push\',\'origin\',\'main\')\n    t.source = t.env[\'GITHUB_SHA\'] = t.f.remote_head()\n    baseline = snow.validate_product(P)\n    cdec,nrcs = snow.PROVIDERS\n    for day, total, floor, clocks in [(\'19\', 22471, 21072, {\'cdec_snow_sensor\': {\'observation_date\': \'2026-12-12\', \'provider_build_time_local\': \'2026-12-13 01:49 AM PST\', \'provider_build_time_utc\': \'2026-12-13T09:49:00Z\'}, \'nrcs_snotel\': {\'observation_date\': \'2026-12-19\', \'provider_build_time_local\': \'2026-12-19 02:20 PM PST\', \'provider_build_time_utc\': \'2026-12-19T22:20:00Z\'}}), (\'24\', 23336, 21859, {\'cdec_snow_sensor\': {\'observation_date\': \'2026-12-12\', \'provider_build_time_local\': \'2026-12-13 01:49 AM PST\', \'provider_build_time_utc\': \'2026-12-13T09:49:00Z\'}, \'nrcs_snotel\': {\'observation_date\': \'2026-12-24\', \'provider_build_time_local\': \'2026-12-24 02:20 PM PST\', \'provider_build_time_utc\': \'2026-12-24T22:20:00Z\'}})]:\n        path = t.f.root / day\n        path.mkdir()\n        out = path / \'candidate\'\n        sp.run([\'Rscript\',\'--vanilla\',\'tests/snow_pillow_carry_fixture.R\',str(out),\'2026-12-\'+day+\' 14:20:42\',\'held\',str(P)],check=True,timeout=180)\n        t.f.candidate = out\n        t.f.metadata = path/\'candidate-metadata.json\'\n        t.env[\'GITHUB_RUN_ID\'] = str(900+int(day))\n        t.ordinary(snow)\n        record = t.remote(snow)\n        assert pages.verify_publication(t.f.remote,snow,t.f.remote_head(),t.source,int(t.env[\'GITHUB_RUN_ID\']),1)\n        t.advance()\n        now = snow.validate_product(t.repo)\n        assert len(now.trace_rows) == total and now.summary[\'qa_guardrails\'][\'min_current_wy_trace_rows\'] == floor\n        assert now.actions == {cdec:\'carried_forward\',nrcs:\'refreshed\'}\n        assert now.provider_trace[cdec] == baseline.provider_trace[cdec] and now.provider_features[cdec] == baseline.provider_features[cdec]\n        assert now.provider_states[cdec] == baseline.provider_states[cdec]\n        assert record[\'provider_state\'] == snow.semantic_payload(now) and len(record[\'files\']) == 4\n        for key, expectation in clocks.items():\n            assert all(now.provider_states[key][field] == value for field,value in expectation.items()), key\n        assert t.f.remote_file(\'unrelated.txt\') == b\'preserve me\\n\'\n        print(\'VERIFIED saved transaction\',day,total,floor,len(now.provider_trace[cdec]),\'retained CDEC rows, four members and record\',flush=True)\nfinally:\n    t.doCleanups()\nprint(\'PASS isolated SWE release proof\',flush=True)\n'
+              ]
+              result = sp.run(linux.child_command(cmd,values,program),timeout=1200)
+              sys.exit(result.returncode)
+          PY
