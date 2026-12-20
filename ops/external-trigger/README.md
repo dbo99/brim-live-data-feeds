@@ -12,7 +12,7 @@ Treat `wrangler.json` as the sole deployment configuration. One UTC
 Select only the original scheduled UTC minute. Never scan for missed ticks.
 For SNOTEL, SCAN and SWE, a late invocation remains usable until that feed's
 next external opportunity, checked again after history and before sending.
-The seven-minute native lead shifts both edges. Other routes expire at the
+For soil feeds the seven-minute native lead shifts both edges. Other routes expire at the
 end of their scheduled minute. The Worker logs scheduled, invocation and
 request times in Unix milliseconds, and checks the returned run's bot ID.
 Declare production names in `vars.TRIGGERS.enroll`. Set `default` and
@@ -38,12 +38,20 @@ and credential review would replace the corresponding Wrangler sections with
 ```
 
 Replace the illustrative actor with the verified App bot user ID.
-Native, App and operator starts share one allowance. SCAN and SWE retain
-the Pacific creation day and its cutoff through the next day's primary
-(14:30 and 22:20 UTC respectively). SNOTEL uses the 13:37 UTC slot containing
-creation. Its query stays on that slot's original completed source date even
-after fixed-PST midnight. Actual phase reserves, job limits, publication
-checks and water-year boundaries still apply. No external early SWE route.
+Native, App and operator starts share each allowance. SCAN keeps its
+Pacific creation day and cutoff through the next 14:30 UTC primary.
+SNOTEL uses the 13:37 UTC slot containing creation. Its query stays on
+that slot's original completed source date even after fixed-PST midnight.
+
+SWE uses 07:07 and 23:07 Pacific time. An App request carries only
+`swe_slot` in `YYYY-MM-DD-AM` or `YYYY-MM-DD-PM` form. The App identity and
+UTC creation instant must confirm it. Operators leave the field blank.
+Both preferences expire at the next real Pacific opening, even across DST.
+The seven-minute lead delays only sending. A completed native deferral
+with positive no-build evidence can yield to the App. Ambiguous history,
+active work or an existing App dispatch cannot. The gate still authenticates
+spending, previous generation, actual headroom and water-year boundaries.
+See [SWE operating limits](../../docs/PUBLISHING_AND_OPERATIONS.md).
 
 Omit Reservoirs until the existing controller authenticates the previous owner
 against the integrated source. A previous Reservoirs terminal record checks
@@ -60,8 +68,7 @@ Never equate a dispatch, a completed workflow or an old observation with a
 new delivery. Read the preparation decision, accounting, actual check time,
 source dates, publication classification and Pages generation separately.
 
-Soil and SWE retain their authenticated daily gates for both trigger types.
-The Worker never invokes the early SWE backup as a manual request. Other
+Soil and SWE retain their authenticated gates for both trigger types. Other
 enrolled routes use [receiver admission](receive.mjs) after checkout. GitHub
 creation time selects the latest real opportunity, including Pacific daylight
 transitions. A new App run must arrive within ten minutes and still be in

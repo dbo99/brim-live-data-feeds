@@ -668,6 +668,18 @@ def _compare_provider(candidate: Dict[str, str], canonical: Dict[str, str]) -> s
     return "same"
 
 
+def _observations(product: Product, provider: str) -> str:
+    # The integrity digest still covers every byte of the parsed features.
+    # Ignore only build clocks and elapsed age for a repeated query. Status,
+    # staleness thresholds, source, flags, nulls and every trace row matter.
+    clocks = {"feed_build_date_local", "feed_build_time_local", "latest_swe_age_days"}
+    features = (
+        {**feature, "properties": {k: v for k, v in feature["properties"].items() if k not in clocks}}
+        for feature in product.provider_features[provider]
+    )
+    return _stable_digest(features, product.provider_trace[provider])
+
+
 def _update_reconstructed_summaries(
     candidate: Product,
     features: list[Dict[str, object]],
@@ -823,6 +835,14 @@ def _write_product(
     summary, trace_summary = _update_reconstructed_summaries(
         candidate, features, trace_rows, selected_from
     )
+    # If only the other provider changed, keep the checked-but-identical
+    # component's original observation bytes and successful source clocks.
+    for provider, selection in selected_from.items():
+        if selection == "unchanged":
+            for target in (summary, trace_summary):
+                target["refresh"]["providers"][provider] = copy.deepcopy(
+                    canonical.summary["refresh"]["providers"][provider]
+                )
     geojson = {"type": "FeatureCollection", "features": features}
 
     (worktree / GEOJSON_PATH).write_text(
@@ -884,8 +904,15 @@ def reconcile() -> None:
         outcome = _compare_provider(
             candidate.provider_states[provider], canonical.provider_states[provider]
         )
+        selection = "canonical" if outcome == "stale" else "candidate"
+        if outcome != "stale" and candidate.summary["fetch_end_date"] == canonical.summary["fetch_end_date"]:
+            if canonical.actions[provider] == "carried_forward":
+                # A genuine successful recheck can retire a partial outcome.
+                outcome = "new"
+            elif _observations(candidate, provider) == _observations(canonical, provider):
+                outcome, selection = "same", "unchanged"
         outcomes[provider] = outcome
-        selected_from[provider] = "canonical" if outcome == "stale" else "candidate"
+        selected_from[provider] = selection
 
     new_providers = [provider for provider, outcome in outcomes.items() if outcome == "new"]
     if not new_providers:

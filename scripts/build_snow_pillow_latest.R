@@ -2030,6 +2030,19 @@ if (identical(initial_refresh_decision$mode, "partial")) {
       call. = FALSE
     )
   }
+
+  # Use the same floor for assembly, the QA summary and staged readback.
+  # Require every retained row plus the fresh provider's full minimum.
+  # An explicit absolute combined limit remains binding.
+  failed <- initial_refresh_decision$failed_provider_ids
+  fresh <- initial_refresh_decision$successful_provider_ids
+  retained_rows <- sum(prior_outputs$trace$live_provider_key == failed)
+  included_min <- retained_rows + provider_results[[fresh]]$qa$min_rows
+  qa_min_trace_rows <- if (nzchar(trimws(Sys.getenv("SNOW_PILLOW_QA_MIN_CURRENT_WY_TRACE_ROWS")))) {
+    max(qa_min_trace_rows, included_min)
+  } else {
+    included_min
+  }
 }
 
 resolved_refresh <- snow_resolve_publication(

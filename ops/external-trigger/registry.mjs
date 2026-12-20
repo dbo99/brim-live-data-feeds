@@ -19,8 +19,7 @@ export const feeds = {
   snotel: build('snotel-sms-current-wy', [at(13,37), at(18,11)], {window_end: ''}),
   scan: build('scan-soil-moisture-latest', [at(14,30), at(19,43)],
               {acquire_only: false, source_cutoff_date: ''}),
-  // Never turn SWE's intentionally deferrable early cron into a manual spend.
-  swe: build('snow-pillow-latest', [at(22,20)]),
+  swe: build('snow-pillow-latest', [at(7,7), at(23,7)], {}, pacific),
   reservoirs: build('cdec-reservoir-feed', slots(hours(3), 29)),
   streamflow: build('usgs-streamflow-latest-ca', slots(hours(4), 23)),
   groundwater: build('usgs-groundwater-latest-ca', [at(13,41)]),
@@ -64,6 +63,18 @@ export function opportunity(feed, ms) {
   throw Error('undefined opportunity');
 }
 
+const civil = new Intl.DateTimeFormat('en-CA', {
+  timeZone: pacific, year: 'numeric', month: '2-digit', day: '2-digit',
+});
+export function sweIntent(slot) {
+  if (!Number.isSafeInteger(slot) || slot % 60000 || opportunity(feeds.swe,slot) !== slot) {
+    throw Error('invalid SWE opening');
+  }
+  const parts = Object.fromEntries(civil.formatToParts(slot).map(p => [p.type,p.value]));
+  const period = minute(pacific, slot) === feeds.swe.times[0] ? 'AM' : 'PM';
+  return parts.year + '-' + parts.month + '-' + parts.day + '-' + period;
+}
+
 const modes = new Set(['off', 'cloudflare_primary', 'github_primary']);
 export function due(config, tick) {
   if (config === undefined) return [];
@@ -87,10 +98,23 @@ export function due(config, tick) {
     if (['snotel', 'scan', 'swe'].includes(name)) {
       if (!Number.isSafeInteger(config.actor) || config.actor < 1) throw Error('missing bot identity');
       route.actor = config.actor;
-      // Sorted UTC opportunities. The native lead shifts both edges equally.
-      const current = minute(feed.zone, slot);
-      const next = feed.times.find(t => t > current) ?? feed.times[0] + 1440;
-      route.until = tick + (next - current) * 60000;
+      if (name === 'swe') {
+        route.inputs = {swe_slot: sweIntent(slot)};
+        // A native lead cannot extend a grant. The next Pacific opening
+        // can be seven, eight, nine or sixteen absolute hours away.
+        for (let h = 1; h <= 16; h++) {
+          const next = slot + h * 3600000;
+          if (feed.times.includes(minute(pacific, next))) {
+            route.until = next;
+            break;
+          }
+        }
+        if (!route.until) throw Error('missing SWE closing edge');
+      } else {
+        const current = minute(feed.zone, slot);
+        const next = feed.times.find(t => t > current) ?? feed.times[0] + 1440;
+        route.until = tick + (next - current) * 60000;
+      }
     }
     route.names.push(name);
     routes.set(feed.workflow, route);

@@ -8,13 +8,19 @@ on:
         type: choice
         options: [refresh, certify-existing]
         default: refresh
+      swe_slot:
+        description: "App only. Leave blank for ordinary manual refresh or certification."
+        type: string
+        default: ""
       certification_approval:
         description: "Owner only. Leave empty for refresh. Certification requires exact source, anchor and core inventory JSON."
         type: string
         default: ""
   schedule:
-    - cron: "20 22 * * *"
-    - cron: "47 19 * * *"
+    - cron: "7 7 * * *"
+      timezone: America/Los_Angeles
+    - cron: "7 23 * * *"
+      timezone: America/Los_Angeles
 
 permissions: {}
 
@@ -25,11 +31,12 @@ env:
   CDEC_COMPLETIONS: ${{ toJSON(fromJSON(vars.CDEC_LIVE_CONTROL || '{}').completions || fromJSON('{}')) }}
   SWE_CLEARANCE: ${{ vars.SWE_PROVIDER_CLEARANCE }}
   NRCS_HOLD: ${{ vars.SCAN_PROVIDER_HOLD }}
+  SWE_SLOT: ${{ inputs.swe_slot }}
   SWE_CRON: ${{ github.event.schedule }}
 
 jobs:
   prepare-candidate:
-    if: ${{ (inputs.release_mode == '' || inputs.release_mode == 'refresh') && inputs.certification_approval == '' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.SWE_PROVIDER_CLEARANCE != '' && (github.event_name != 'schedule' || github.event.schedule == '20 22 * * *' || startsWith(vars.SWE_PROVIDER_CLEARANCE, 'standing/')) }}
+    if: ${{ (inputs.release_mode == '' || inputs.release_mode == 'refresh') && inputs.certification_approval == '' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && startsWith(vars.SWE_PROVIDER_CLEARANCE, 'slots-v1/') }}
     runs-on: ubuntu-24.04
     concurrency:
       group: nrcs-provider-preparation
@@ -225,7 +232,7 @@ jobs:
     if: >-
       ${{ !cancelled() && github.ref == 'refs/heads/main' &&
         ((needs.prepare-candidate.result == 'success' && needs.prepare-candidate.outputs.decision == 'acquire') ||
-        (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'certify-existing' &&
+        (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'certify-existing' && inputs.swe_slot == '' &&
          inputs.certification_approval != '' && github.actor == github.repository_owner &&
          github.run_attempt == '1' && needs.prepare-candidate.result == 'skipped')) }}
     needs: prepare-candidate

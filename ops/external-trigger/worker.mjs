@@ -1,5 +1,5 @@
-import {due, graceMinutes, repoId, watchdog} from './registry.mjs';
-import {dispatch, history, installation, run} from './github.mjs';
+import {feeds, due, graceMinutes, repoId, watchdog} from './registry.mjs';
+import {firstJobs, dispatch, history, installation, run} from './github.mjs';
 
 const minute = 60000;
 function visible(rows, route) {
@@ -16,9 +16,32 @@ function visible(rows, route) {
   });
 }
 
+// A delayed, wrong-period native schedule can finish without work just
+// after the real opening. Only a positive, terminal skip can yield to the
+// App. Never disregard a visible App dispatch or retry an ambiguous send.
+async function sweDeferred(row, token) {
+  if (row.event !== 'schedule' || row.status !== 'completed' || row.conclusion !== 'success'
+      || row.workflow_id !== 288862661 || row.head_branch !== 'main') return false;
+  const jobs = await firstJobs(row, token);
+  const prep = jobs.find(j => j.name === 'prepare-candidate');
+  const pub = jobs.find(j => j.name === 'publish-to-main');
+  if (jobs.length !== 2 || !jobs.every(j => j.status === 'completed' && j.head_branch === 'main')
+      || prep?.conclusion !== 'success' || pub?.conclusion !== 'skipped' || pub.steps.length) return false;
+  const outcome = (name,value) => {
+    const steps = prep.steps.filter(s => s.name === name);
+    return steps.length === 1 && steps[0].status === 'completed' && steps[0].conclusion === value;
+  };
+  return outcome('Refuse an expired or unbound slot before setup','success') &&
+    ['Prefer Canonical Ubuntu APT mirror with Azure fallback', 'Check finite slot and shared provider activity',
+     'Build isolated Snow Pillow candidate', 'Validate and describe Snow Pillow candidate artifact',
+     'Upload validated Snow Pillow publication candidate'].every(n => outcome(n,'skipped'));
+}
+
 async function wake(route, token, limit, clocks) {
   const rows = await history(route.workflow, token, route.slot);
-  if (visible(rows, route)) return 'existing-run';
+  const seen = rows.filter(r => visible([r], route));
+  if (seen.length && !(route.workflow === feeds.swe.workflow && seen.length === 1
+      && await sweDeferred(seen[0], token))) return 'existing-run';
   const send = Date.now();
   if (send < clocks.scheduled || send >= limit) return 'expired-tick';
   let id;

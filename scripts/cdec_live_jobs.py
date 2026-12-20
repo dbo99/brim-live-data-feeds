@@ -269,9 +269,9 @@ def component_jobs(api, env, owner, *, readback=False):
           and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
           and run["event"] in ("schedule","workflow_dispatch"), "Unbound component producer")
     if source != env["GITHUB_SHA"]:
-        # A retained pre-Pages child may still restrict CDEC. Never authorize
+        # A retained historical child may still restrict CDEC. Never authorize
         # creation of a new accounting child under a superseded source.
-        previous = (PR123_SOURCE,) if readback and run["status"] == "completed" else ()
+        previous = (PR124_SOURCE, PR123_SOURCE) if readback and run["status"] == "completed" else ()
         check(reviewed_terminal_source(api, source, env["GITHUB_SHA"], SOURCE, releases=previous),
               "Unreviewed component source")
     page = api("GET", base + "/jobs?per_page=100")
@@ -628,8 +628,9 @@ PR114_SOURCE = "fc3df14765b748d4cc86787fd932975845bb7cd7"
 PR121_SOURCE = "ed5fd758a5cdb187dcd33abe48057be1421b5b8f"
 PR122_SOURCE = "f5c2772bc26682c72106b140ffa05dd514e51407"
 PR123_SOURCE = "90cad69e65b91275e28248ee5c3cbf18382b15d5"
+PR124_SOURCE = "be64e75a7ef56415a82bf0da2c3299008847024f"
 PAGES_HELPER = "scripts/pages_release_record.py"
-TERMINAL_RELEASES = (PR123_SOURCE, PR122_SOURCE, PR121_SOURCE, "9f5ef518d4c292f4167de08332e781fd122b57c0", PR114_SOURCE, "ee8782c136bf46b051120c709846ab1394c66421", PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
+TERMINAL_RELEASES = (PR124_SOURCE, PR123_SOURCE, PR122_SOURCE, PR121_SOURCE, "9f5ef518d4c292f4167de08332e781fd122b57c0", PR114_SOURCE, "ee8782c136bf46b051120c709846ab1394c66421", PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
 
 
 def reviewed_terminal_source(api, historical, current, paths, *, releases=TERMINAL_RELEASES):
@@ -642,7 +643,10 @@ def reviewed_terminal_source(api, historical, current, paths, *, releases=TERMIN
     complete = tuple(dict.fromkeys((*SOURCE, *paths)))
     observed = source_identity(api, historical, complete)
     if observed[PAGES_HELPER] is not None:
-        return observed == source_identity(api, current, complete)
+        if observed == source_identity(api, current, complete):
+            return True
+        # Only terminal readers opt in to this earlier Pages-enabled closure.
+        return PR124_SOURCE in releases and observed == source_identity(api, PR124_SOURCE, complete)
     # Only pinned pre-Pages witnesses can match an absent helper. Compare
     # every original path, including any additional Reservoirs dependencies.
     return any(observed == source_identity(api, release, complete) for release in releases)

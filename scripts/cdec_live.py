@@ -3,6 +3,7 @@ from datetime import datetime
 import json
 import math
 import re
+import sys
 import time
 
 from cdec_backoff import CLEAR, ORIGIN, ROUTES, Hold, check, timestamp, validate_owner
@@ -195,6 +196,11 @@ class CollectorRecord:
         # The existing classifier checks a private receipt digest. Public reads
         # are admitted here by their own exact schema and finite expiry.
         if state["state"] != "owned":
+            # The child announces an attempt before begin() and sees only HOLD.
+            # Report the observed state without exposing the receipt or error text.
+            if state["state"] == "unresolved":
+                print("CDEC claim blocked before transfer by unresolved accounting",
+                      file=sys.stderr, flush=True)
             can_claim(state, math.floor(self.utc()))
             self.authenticate(self.reader, rev, state)
             return rev, CLEAR
