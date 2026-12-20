@@ -234,9 +234,34 @@ build and publication graph, with no artifacts. A failed build requires
 its original policy-bound terminal log and empty artifact inventory.
 Charge its original day. Neither outcome advances the predecessor.
 
-SWE already closes at Pacific midnight with strict 80, 50 and 20 minute
-start, acquisition and publication margins. External automation targets
-only 22:20 UTC. The earlier scheduled backup retains its deferral rule.
+SWE opens at 07:07 and 23:07 America/Los_Angeles. These two slots require
+a separate source-bound authority. Each closes at the next Pacific opening,
+with strictly more than 80, 50 and 20 minutes left at start, acquisition
+and publication. Use actual elapsed time across daylight transitions.
+An event created before 07:07 belongs to the preceding evening. Delayed
+native cron must match the open period. The App supplies its exact slot.
+Leave the slot input empty for an ordinary manual refresh.
+
+The evening query includes its provisional Pacific date. The next morning
+rechecks that same date. Preserve native source dates and coverage tests.
+The September 30 evening has only 53 minutes before rollover. October 1
+morning would query the preceding water year. Defer both without spending.
+Do not start the new water year on an unsupported predecessor.
+
+One first attempt per slot is shared across routes. Keep the 32 NRCS and
+288 CDEC request caps, 4 MiB per response and 64 MiB total per slot.
+Two slots permit at most 64 NRCS and 576 CDEC requests and 128 MiB per
+intended date. Count an authenticated charged build interval against each
+Pacific date touched. Refuse a third physical start. Verify even a skipped
+run before treating it as unspent. Failure and no-change receipts consume
+the slot. Ambiguous spending or unresolved provider directives cannot grant
+a retry. CDEC exclusion and exact-ticket accounting still apply independently.
+
+On a repeated cutoff, compare validated source features and full traces.
+Build clocks and elapsed age alone leave canonical bytes unchanged. Changed
+observations, substantive quality changes and valid provider recovery can
+publish. Use run history and the slot-bound receipt for a successful check
+without a product change. Preserve the observation and last-good timestamps.
 
 Schedules are owned by the workflow files and summarized in
 [PRODUCTS.md](PRODUCTS.md). Treat cron as an opportunity. Measure actual event
@@ -404,15 +429,17 @@ The repository has product-specific, not universal, QA:
   proximity.
 - NBM validates field sets, grid coverage, masks and retained point counts.
 - SCAN validates endpoint access, canary retrieval and station coverage.
-- Snow attempts AWDB and CDEC independently; validates provider-specific
-  row/site coverage, required fields, dates, SWE bounds, source selection and
-  duplicates; requires NRCS coverage of at least 90% of indexed stations and
-  90% of expected station-days and CDEC coverage of at least 92% of indexed
-  stations and 85% of expected station-days; validates any required prior
-  four-file product set; and reruns combined latest/trace QA before replacement.
-  A response near 20% station or row coverage is a provider failure. Environment
-  overrides may tighten these gates but invalid, impossible, or weaker values
-  stop the build.
+- Snow checks fresh SNOTEL-SWE and CDEC-SWE observations independently.
+  NRCS needs 90% of indexed stations and 90% of expected station-days.
+  CDEC needs 92% and 85%, respectively. Required fields, source selection,
+  dates, bounds, duplicate checks and stricter overrides still apply.
+  When one provider fails, verify the accepted four-file generation and
+  retain its exact component. Compare retained row and site counts with
+  the component included in both prior summaries. A longer failed query
+  adds no days to that history. Apply the fresh provider's full minimum
+  plus all retained trace rows at assembly and staged readback. Honor
+  explicit combined limits. Refuse replacement if either the predecessor
+  or combined set fails validation, or if both providers fail.
 - Groundwater validates index, API and output counts, requires every request
   chunk to complete as usable data or a valid empty response, aggregates
   structured request/parser diagnostics, and stages and validates the GeoJSON
@@ -881,11 +908,22 @@ evidence and enforce current restrictions before admitting a later eligible day.
 An unreconciled charge holds acquisition. A fully reconciled failure still
 consumes its original day. Scientific rejection retains the last-good product.
 
+A ready artifact requests CDEC ownership. It does not prove a provider transfer.
+`Competing CDEC claim on same parent` means the controller read a different
+run's owned child of the requested parent. `CDEC claim unconfirmed` means
+the readback did not establish that race or the requested claim. In either
+case keep the collector stopped. Check the protected lineage, both jobs and
+any spending receipts before attributing traffic. Never repeat the write or
+clear a competing owner's restriction on the strength of either diagnostic.
+
 When the SWE supervisor verifies an active CDEC backoff, it can exclude CDEC
 for the entire attempt. The isolated builder can use validated NRCS observations
-and the existing provider-specific carry-forward rule. The supervisor refuses a
-CDEC transfer even if the hold expires during that attempt. An ambiguous owner,
-unverified restriction or unreconciled preceding spend still holds admission.
+and the existing provider-specific carry-forward rule. Inspect each provider's
+fetch status, QA and publication action alongside the dates of the included
+observations. A later failed attempt leaves historical gaps and source clocks
+intact. The supervisor refuses CDEC transfers for the whole attempt, even
+if the hold expires. An ambiguous owner, unverified restriction or
+unreconciled preceding spend still holds admission.
 
 When CDEC is interrupted after independently valid NRCS observations, the
 supervisor seals its metered transfers and the four candidate hashes. A trusted
@@ -903,7 +941,10 @@ SWE releases settle the outgoing standing authority against the last terminal
 run, the four-file Git generation and the protected CDEC outcome. Use the
 incumbent release verifier before switching source and recheck the boundary at
 cutover. The successor starts on a later Pacific day and uses the settled
-standing format in [the product contract](PRODUCTS.md#11-snow-pillow-swe).
+slot format `slots-v1/<first-date>/<reviewed-source>/<generation>/after-<run-id>`
+in `SWE_PROVIDER_CLEARANCE`. An old daily grant cannot authorize two slots.
+Close the prior source and every prior charge first. Check both soil peers'
+reviewed SWE workflow identities and restore matching clearances last.
 Keep original receipts in custody. Exact-ticket recovery and the shared
 publisher remain part of ordinary operation.
 

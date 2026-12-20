@@ -168,14 +168,14 @@ test('all 16 reviewed producers, typed publication inputs, actual lock and publi
   assert.equal(scan.steps.filter(s => s.if?.includes('always()') && s.if.includes("source_checkout.outcome == 'success'")).length,2);
 });
 
-test('overrides, native head start, early SWE deferral and no replay', () => {
+test('overrides, native head start, retired SWE crons and no replay', () => {
   const cfg = config(['groundwater'],'off',{groundwater:'github_primary'});
   assert.equal(due(cfg,now).length,0);
   assert.equal(due(cfg,now+7*60000).length,1);
   assert.equal(due(cfg,now+8*60000).length,0);
   assert.equal(due(env.TRIGGERS,now).length,1);
   assert.equal(due(config(['swe']),Date.parse('2026-12-13T19:47:00Z')).length,0);
-  assert.equal(due(config(['swe']),Date.parse('2026-12-13T22:20:00Z')).length,1);
+  assert.equal(due(config(['swe']),Date.parse('2026-12-13T22:20:00Z')).length,0);
 });
 
 test('only the genuine scheduled minute can carry into the next slot', async () => {
@@ -202,7 +202,7 @@ test('clock crossing during history, late delivery, actor and final expiry', asy
   for (const [name,stamp,entry,send,expected] of [
     ['snotel','13:37',59549,61000,'created-1002'],
     ['scan','19:43',14*3600000,14*3600000+100,'created-1002'],
-    ['swe','22:20',12*3600000,12*3600000+100,'created-1002'],
+    ['swe','15:07',12*3600000,12*3600000+100,'created-1002'],
     ['scan','14:30',1000,2000,'accepted-unconfirmed'],
     ['snotel','13:37',1000,274*60000,'expired-tick'],
   ]) {
@@ -212,7 +212,7 @@ test('clock crossing during history, late delivery, actor and final expiry', asy
     const rows = [{...row(1,1440,true,feeds[name]),status:'completed'}];
     let posts = 0;
     simulate(rows, options => {
-      assert.deepEqual(JSON.parse(options.body), {ref:'main', inputs:feeds[name].inputs});
+      assert.deepEqual(JSON.parse(options.body), {ref:'main', inputs:due(config([name]),t)[0].inputs});
       posts++;
       const created = row(2,0,true,feeds[name]);
       if (expected === 'accepted-unconfirmed') created.actor.id++;
@@ -514,18 +514,76 @@ test('inconsistent page boundaries never complete the prefix', async () => {
 });
 
 test('one failed route cannot block a concurrent independent tick decision', async () => {
-  const t = Date.parse('2026-12-13T22:20Z');
+  // With the former 22:20 coincidence gone, exercise a genuine overlap:
+  // 09:30 PDT Delta and the 16:23 UTC streamflow backup.
+  const t = Date.parse('2027-06-13T16:30Z');
   Date.now = () => t;
   const events = [];
-  const old = {...row(1,0,true,feeds.swe),status:'completed',created_at:new Date(t-86400000).toISOString()};
+  const old = {...row(1,0,true,feeds.delta),status:'completed',created_at:new Date(t-86400000).toISOString()};
   simulate([old],()=>new Response(null,{status:204}));
   const base = respond;
   respond = (url,options) => {
-    if (url.includes(watchdog)) throw Error('mock transport');
+    if (url.includes(feeds.streamflow.workflow)) throw Error('mock transport');
     return base(url,options);
   };
-  await tick(t,{...env,TRIGGERS:config(['swe','gfs'])},(file,slot,clocks,status)=>events.push([file,status]));
+  const routes = config(['delta','streamflow'],'cloudflare_primary',{streamflow:'github_primary'});
+  await tick(t,{...env,TRIGGERS:routes},(file,slot,clocks,status)=>events.push([file,status]));
   assert.equal(events.length,2);
-  assert.ok(events.some(([f,s])=>f===watchdog && s==='read-or-confirmation-deferred'));
-  assert.ok(events.some(([f,s])=>f===feeds.swe.workflow && s==='ambiguous-defer'));
+  assert.ok(events.some(([f,s])=>f===feeds.streamflow.workflow && s==='read-or-confirmation-deferred'));
+  assert.ok(events.some(([f,s])=>f===feeds.delta.workflow && s==='ambiguous-defer'));
+});
+
+test('SWE native, App and Pacific DST openings agree without extending the previous slot', async () => {
+  const [workflow] = readWorkflows([feeds.swe.workflow]);
+  const on = workflow.on || workflow.true;
+  assert.deepEqual(on.schedule,[7,23].map(h => ({cron:'7 '+h+' * * *',timezone:'America/Los_Angeles'})));
+  assert.equal(on.workflow_dispatch.inputs.swe_slot.default,'');
+  for (const [utc,key,hours] of [
+    ['2026-12-13T15:07Z','2026-12-13-AM',16],
+    ['2026-12-14T07:07Z','2026-12-13-PM',8],
+    ['2027-03-14T07:07Z','2027-03-13-PM',7],
+    ['2027-07-14T14:07Z','2027-07-14-AM',16],
+    ['2027-11-07T06:07Z','2027-11-06-PM',9],
+  ]) {
+    for (const lag of [0,7]) {
+      const start = Date.parse(utc), tickAt = start + lag*60000;
+      const prefs = config(['swe'],lag ? 'github_primary' : 'cloudflare_primary');
+      const [target] = due(prefs,tickAt);
+      assert.deepEqual(target.inputs,{swe_slot:key});
+      assert.equal(target.until,start+hours*3600000);
+      assert.equal(opportunity(feeds.swe,target.until-1),start);
+      assert.equal(opportunity(feeds.swe,target.until),target.until);
+      await assert.rejects(dispatch({...target,inputs:{swe_slot:'invalid'}},'fixture'));
+      await assert.rejects(dispatch({...target,inputs:{swe_slot:key,release_mode:'refresh'}},'fixture'));
+      Date.now = () => target.until;
+      await tick(tickAt,{...env,TRIGGERS:prefs});
+      assert.deepEqual(records,[]);
+    }
+  }
+});
+
+test('SWE fallback accepts only completed pre-provider deferral and sends one bound intent', async () => {
+  const start = Date.parse('2026-12-13T15:07Z');
+  const [doc] = readWorkflows([feeds.swe.workflow]);
+  const names = doc.jobs['prepare-candidate'].steps.map(s=>s.name);
+  for (const outcome of ['skipped','success','missing','running','app']) {
+    const r = {...row(1,0,outcome==='app',feeds.swe),workflow_id:288862661,status:'completed',
+      created_at:new Date(start).toISOString(), conclusion:'success'};
+    const shared = {run_id:r.id,head_sha:r.head_sha,head_branch:'main',run_attempt:1,status:'completed'};
+    const steps = names.map((name,i)=>({name,conclusion:i<2?'success':'skipped',status:'completed'}));
+    const build = steps.find(s=>s.name==='Build isolated Snow Pillow candidate');
+    if (outcome==='missing') steps.splice(steps.indexOf(build),1);
+    if (outcome==='success') build.conclusion='success';
+    if (outcome==='running') r.status='in_progress';
+    let sent = 0;
+    simulate([r], options=>{
+      assert.deepEqual(JSON.parse(options.body),{ref:'main',inputs:{swe_slot:'2026-12-13-AM'}});
+      sent++;
+      return new Response(null,{status:204});
+    }, {total_count:2,jobs:[{...shared,name:'prepare-candidate',steps,conclusion:'success'},
+         {...shared,name:'publish-to-main',steps:[],conclusion:'skipped'}]});
+    Date.now = () => start+420005;
+    await tick(start+420000,{...env,TRIGGERS:config(['swe'],'github_primary')},()=>{});
+    assert.equal(sent, outcome==='skipped'?1:0);
+  }
 });

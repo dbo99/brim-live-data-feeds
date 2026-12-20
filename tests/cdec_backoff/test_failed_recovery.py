@@ -30,7 +30,7 @@ class FailureRecovery(unittest.TestCase):
         def identity(api, revision, subset):
             version = release if revision == historical else revision
             result = dict.fromkeys(subset, version)
-            if version in jobs.TERMINAL_RELEASES:
+            if version in jobs.TERMINAL_RELEASES and version != jobs.PR124_SOURCE:
                 result[jobs.PAGES_HELPER] = None
             if revision == historical:
                 result.update(dict.fromkeys(changed, "e"*40))
@@ -42,6 +42,14 @@ class FailureRecovery(unittest.TestCase):
                 jobs.reviewed_terminal_source(None, "unknown", "unknown", paths)
             for path in (*gate.SOURCE, *paths):
                 with self.subTest(path=path):
+                    changed.add(path)
+                    self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
+                    changed.clear()
+            release = jobs.PR124_SOURCE
+            self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
+            self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths, releases=()))
+            for path in set(gate.SOURCE + paths):
+                with self.subTest(pages_path=path):
                     changed.add(path)
                     self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
                     changed.clear()
@@ -203,7 +211,7 @@ class FailureRecovery(unittest.TestCase):
             return dict(status="identical", commits=[], merge_base_commit=dict(sha=self.ticket))
         for option, reason in (("", "NRCS"), (";nrcs="+"0"*64, "NRCS"),
                                (";nrcs="+digest, "CDEC failure ticket")):
-            with self.subTest(option=option), patch.dict(os.environ, SWE_CLEARANCE="standing/test"+option), \
+            with self.subTest(option=option), patch.dict(os.environ, SWE_CLEARANCE="slots-v1/test"+option), \
                     patch.object(gate, "GitRecord", return_value=store), self.assertRaisesRegex(ValueError,reason):
                 gate.spent_failure(run, prep, pub, get, download=lambda _:raw)
 
@@ -261,7 +269,7 @@ class FailureRecovery(unittest.TestCase):
 
 
     def test_decision_extensions_do_not_restart_rolling_lineage(self):
-        base = "standing/eligible"
+        base = "slots-v1/eligible"
         option = "nrcs="+"a"*64
         self.assertEqual(gate.standing_bindings(base+";"+option), (base,{option}))
         for raw in (base+";"+option+";"+option, base+";cdec="+"a"*64, "schedule/...;"+option):
@@ -357,9 +365,45 @@ class InterruptedControl(unittest.TestCase):
                                                    {"sha": child, "force": False}))
             raise OSError("lost reply")
         record = GitRecord(Mock(side_effect=api))
-        with patch.object(record, "read", side_effect=[Hold("Control API response unavailable"), (child, CLEAR)]):
+        with patch.object(record, "_read_tip", side_effect=[
+                Hold("Control API response unavailable"), (child, {"parents": [{"sha": parent}]}, CLEAR)]):
             self.assertEqual(record.replace(parent, CLEAR), child)
         self.assertEqual(len([c for c in record.api.call_args_list if c.args[0] == "PATCH"]), 1)
+
+    def test_claim_requires_exact_child_and_distinguishes_direct_competition(self):
+        from cdec_control_entry import public_reason
+        from cdec_record import GitRecord
+
+        parent, child, sibling, tree = (s * 40 for s in "1234")
+        owner = dict(feed="reservoir", run=9, attempt=1, job=10, source="a"*40)
+        request = dict(CLEAR, state="owned", owner=owner)
+        peer = dict(request, owner=dict(owner, feed="swe", run=11, job=12))
+        unknown = "CDEC claim unconfirmed"
+        for rev, base, actual, refusal in (
+                (child, parent, request, None),
+                (sibling, parent, peer, "Competing CDEC claim on same parent"),
+                (sibling, child, peer, unknown),
+                (parent, sibling, CLEAR, unknown),
+                (child, sibling, request, unknown),
+                (child, parent, peer, unknown),
+                (sibling, parent, dict(request, owner=dict(owner, source="b"*40)), unknown),
+                (sibling, parent, request, unknown)):
+            for response in ({"object": {"sha": child}}, OSError("lost response")):
+                with self.subTest(rev=rev, base=base, refusal=refusal, lost=isinstance(response, OSError)):
+                    api = Mock(side_effect=[{"sha": tree}, {"sha": child, "tree": {"sha": tree},
+                                            "parents": [{"sha": parent}]}, response])
+                    store = GitRecord(api)
+                    observed = {"parents": [{"sha": base}]}
+                    with patch.object(store, "_read_tip", return_value=(rev, observed, actual)):
+                        if refusal is None:
+                            self.assertEqual(store.replace(parent, request), child)
+                        else:
+                            with self.assertRaises(Hold) as caught:
+                                store.replace(parent, request)
+                            self.assertEqual(public_reason(caught.exception), refusal)
+                    self.assertEqual(api.call_count, 3)
+                    api.assert_called_with("PATCH", "git/refs/heads/ops/cdec-backoff",
+                                           {"sha": child, "force": False})
 
     def test_unavailable_output_does_not_claim_success(self):
         with patch.dict(os.environ, GITHUB_OUTPUT="/dev/null/unavailable"):

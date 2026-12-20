@@ -25,6 +25,7 @@ SAFE_REFUSALS = frozenset({
     "Collector ended before ownership", "Expired or unbound demand", "Unbound immutable signal",
     "Qualification must descend from the authorized seed", "Controller deadline reached",
     "Interrupted owner; durable reconciliation required", "Control update unconfirmed",
+    "Competing CDEC claim on same parent", "CDEC claim unconfirmed",
     "Missing recovery child", "Recovery output unavailable", "Changed original recovery log",
     "Missing original recovery intent", "Original resolution decision mismatch",
     "Unverified interrupted controller", "Wrong interrupted job", "Unknown interrupted controller source",

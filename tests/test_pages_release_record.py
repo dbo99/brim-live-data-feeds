@@ -1,5 +1,6 @@
 """Pages v1 integration with synthetic science inputs and disposable local Git remotes."""
 import copy
+import csv
 from contextlib import chdir
 from datetime import date
 import hashlib
@@ -72,7 +73,7 @@ class WorkflowRouting(unittest.TestCase):
                 "github.run_attempt": "1", "github.event_name": "workflow_dispatch", "github.event.schedule": "",
                 "inputs.release_mode": "certify-existing", "inputs.certification_approval": "inventory",
                 "inputs.acquire_only": False, "inputs.source_cutoff_date": "",
-                "vars.SWE_PROVIDER_CLEARANCE": "standing/example", "needs.prepare-candidate.result": "skipped",
+                "inputs.swe_slot": "", "vars.SWE_PROVIDER_CLEARANCE": "slots-v1/example", "needs.prepare-candidate.result": "skipped",
                 "needs.prepare-candidate.outputs.no_work": "", "needs.prepare-candidate.outputs.decision": "acquire",
             }
             self.assertFalse(self.evaluate(prepare["if"], context))
@@ -232,6 +233,92 @@ class PagesTransaction(unittest.TestCase):
         self.assertEqual(cdec["included_state"], snow.validate_product(self.repo).provider_states["cdec_snow_sensor"])
         self.assertEqual(cdec["included_state"]["observation_date"], "2025-10-03")
         self.assertNotEqual(cdec["included_state"]["observation_date"], record["data_time"]["fetch_end_date"])
+
+    def test_swe_assembled_carry_recovery_and_parent_binding(self):
+        # Local file-only origin. Feed each committed product back through the R
+        # builder, including the combined and staged floors, then all callbacks.
+        cdec, nrcs = snow.PROVIDERS
+        record_path = pages.PRODUCTS[snow.PRODUCT_ID][1]
+
+        def publish(mode, instant, *, same=False):
+            destination = self.f.root / (mode + instant[:10] + instant[11:13]) / "candidate"
+            command = ["Rscript", "--vanilla", "tests/snow_pillow_carry_fixture.R",
+                       str(destination), instant, mode, str(self.repo)]
+            shared.run(command, cwd=ROOT)
+            self.f.candidate = destination
+            self.f.metadata = destination.parent / "candidate-metadata.json"
+            before = self.f.remote_head()
+            self.env["GITHUB_RUN_ID"] = str(int(self.env["GITHUB_RUN_ID"]) + 1)
+            result = self.ordinary(snow)
+            if same:
+                self.assertIn("no-op", result)
+                self.assertEqual(before, self.f.remote_head())
+                return
+            record = self.remote(snow)
+            self.assertTrue(pages.verify_publication(
+                self.f.remote, snow, self.f.remote_head(), self.source,
+                int(self.env["GITHUB_RUN_ID"]), 1))
+            self.advance()
+            final = snow.validate_product(self.repo)
+            self.assertEqual(record["provider_state"], snow.semantic_payload(final))
+            return final
+
+        original = publish("full", "2025-10-14 08:00:00")
+        for mode, day in (("held", "2025-11-04"), ("short", "2025-11-05"), ("invalid", "2025-11-06")):
+            partial = publish(mode, day + " 08:00:00")
+            self.assertEqual(partial.actions, {cdec: "carried_forward", nrcs: "refreshed"})
+            self.assertEqual(partial.provider_features[cdec], original.provider_features[cdec])
+            self.assertEqual(partial.provider_trace[cdec], original.provider_trace[cdec])
+            self.assertEqual(partial.provider_states[cdec], original.provider_states[cdec])
+            self.assertEqual(partial.provider_states[nrcs]["observation_date"], day)
+            self.assertEqual(partial.summary["refresh"]["providers"][cdec]["qa_status"],
+                             "not_run" if mode == "held" else "failed")
+            qa = partial.summary["qa_guardrails"]
+            self.assertLess(len(partial.trace_rows), qa["min_snotel_wteq_rows"] + qa["min_cdec_swe_rows"])
+            self.assertEqual(qa["min_current_wy_trace_rows"],
+                             qa["min_snotel_wteq_rows"] + len(original.provider_trace[cdec]))
+            latest = [row["properties"] for row in partial.provider_features[nrcs]]
+            self.assertTrue(any(row["latest_swe_in"] == 0 for row in latest))
+            self.assertTrue(any(row["latest_swe_in"] is None for row in latest))
+            stale = [row for row in latest if row["swe_delta_suppressed_stale_latest"]]
+            self.assertTrue(stale)
+            self.assertTrue(all(row[f"swe_delta_{n}day_in"] is None
+                                for row in stale for n in (1, 2, 3, 7)))
+
+        recovered = publish("recover", "2025-11-06 09:00:00")
+        self.assertEqual(recovered.actions[cdec], "refreshed")
+        publish("recover", "2025-11-06 10:00:00", same=True)
+        corrected = publish("correct", "2025-11-06 11:00:00")
+        self.assertNotEqual(corrected.provider_trace[cdec], recovered.provider_trace[cdec])
+        self.assertEqual(corrected.provider_states[nrcs], recovered.provider_states[nrcs])
+
+        # The exact Git generation is authoritative even if someone recomputes
+        # the entire record over a plausible altered observation.
+        wire = (self.repo / record_path).read_bytes()
+        with chdir(self.repo):
+            args = (self.source, self.source, self.source, date(2025, 11, 7))
+            gate.predecessor(*args)
+            path = self.repo / snow.TRACE_PATH
+            with path.open(newline="") as stream:
+                rows = list(csv.reader(stream))
+            for field, altered in (("swe_source_label", "Fixture millimetres"),
+                                   ("source_element", "SWE_mm"), ("swe_in", "0.75")):
+                changed = copy.deepcopy(rows)
+                changed[1][rows[0].index(field)] = altered
+                with path.open("w", newline="") as stream:
+                    csv.writer(stream, lineterminator="\n").writerows(changed)
+                if field == "swe_source_label":
+                    with self.assertRaisesRegex(snow.ProductError, "CDEC trace-source counts"):
+                        pages.verify(snow, self.repo, wire)
+                    continue
+                with self.assertRaisesRegex(ValueError, "files binding"):
+                    pages.verify(snow, self.repo, wire)
+                forged = pages.record(snow, self.repo, json.loads(wire)["provenance"])
+                pages.verify(snow, self.repo, forged)
+                (self.repo / record_path).write_bytes(forged)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    gate.predecessor(*args)
+        self.assertEqual(self.f.remote_file(record_path), wire)
 
     def test_record_only_and_repeat_both_products(self):
         for product in (scan, snow):
@@ -441,7 +528,7 @@ class PagesTransaction(unittest.TestCase):
         release = self.source
         anchor = self.run_row(snow, 1, release, 15)
         certs, jobs = self.certification_history(snow)
-        authority = f"standing/2026-08-16/{release}/{release}/after-{anchor['id']}"
+        authority = f"slots-v1/2026-08-16/{release}/{release}/after-{anchor['id']}"
         current = self.run_row(snow, 4, self.f.remote_head(), 19, active=True)
         history = [current, *reversed(certs), anchor]
         evidence = []
@@ -457,7 +544,7 @@ class PagesTransaction(unittest.TestCase):
                                             history[0], get, "start")
         self.advance()
         with chdir(self.repo), patch.dict(os.environ, SWE_CLEARANCE=authority):
-            self.assertEqual(admission(), (release, False))
+            self.assertEqual(admission(), (release, None))
             prep, pub = jobs[certs[-1]["id"]]
             for row, change in ((prep, {"conclusion":"success"}), (pub, {"conclusion":"failure"}),
                                 (certs[-1], {"actor":{"login":"other"}}),
@@ -474,7 +561,7 @@ class PagesTransaction(unittest.TestCase):
             self.ordinary(snow, subject=f"Update snow pillow SWE latest feed (run {current['id']})")
             receipt = self.f.root / "receipt-output"
             with patch.dict(os.environ, **self.env, SWE_PREDECESSOR_GENERATION=release,
-                            RUNNER_TEMP=str(self.f.root), GITHUB_OUTPUT=str(receipt)):
+                            SWE_CHECKED_SLOT="2026-08-19-AM", RUNNER_TEMP=str(self.f.root), GITHUB_OUTPUT=str(receipt)):
                 gate.main("receipt")
             published = self.f.remote_head()
             self.assertEqual((self.f.root/"swe-generation.txt").read_text().strip(), published)
@@ -483,14 +570,16 @@ class PagesTransaction(unittest.TestCase):
                      "Reconcile and publish Snow Pillow candidate onto current main",
                      "Read back the published generation", receipt.read_text().splitlines()[0].split("=",1)[1]]
             jobs[current["id"]] = self.graph(current, gate.CANDIDATE_STEPS, names)
+            jobs[current["id"]][0]["steps"][0].update(
+                started_at=current["created_at"], completed_at="2026-08-19T18:05:00Z")
             self.advance()
             # Certifying an already published set cannot refund this day's acquisition.
             matches, extra = self.certification_history(snow, day=19, start=5, actions=("matched",))
             jobs.update(extra)
             history[:0] = [self.run_row(snow, 6, published, 19, active=True), *matches]
-            self.assertEqual(admission(), (published, True))
+            self.assertEqual(admission(), (published, "already_delivered"))
             history[0]["created_at"] = "2026-08-20T18:00:00Z"
-            self.assertEqual(admission(), (published, False))
+            self.assertEqual(admission(), (published, None))
             self.assertFalse(gate.predecessor(release, published, published, date(2026,8,20),
                                               requested=date(2026,8,19)))
 

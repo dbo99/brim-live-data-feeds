@@ -1,4 +1,4 @@
-import {feeds, repo, repoId, watchdog} from './registry.mjs';
+import {sweIntent, feeds, repo, repoId, watchdog} from './registry.mjs';
 
 const targets = new Set(Object.values(feeds).map(f => f.workflow));
 const base = `/repos/${repo}/actions`;
@@ -69,7 +69,9 @@ function workflow(file) {
 export async function dispatch(route, token) {
   const target = workflow(route.workflow);
   const inputs = route.inputs;
-  const preset = Object.values(feeds).find(f => f.workflow === route.workflow).inputs;
+  const preset = route.workflow === feeds.swe.workflow
+    ? {swe_slot:sweIntent(route.slot)}
+    : Object.values(feeds).find(f => f.workflow === route.workflow).inputs;
   if (route.workflow === watchdog) {
     const names = inputs.wind_subset.split(',');
     if (Object.keys(inputs).length !== 1 || new Set(names).size !== names.length

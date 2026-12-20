@@ -54,7 +54,7 @@ supports `workflow_dispatch` unless noted otherwise.
 | USGS groundwater | Not declared | USGS Water Data API | Daily at 13:41 | GeoJSON and summary | No |
 | SNOTEL SMS | `snotel-sms-current-wy` | USDA NRCS | 13:37 and 18:11 UTC, plus manual refresh under the same standing allowance | `docs/data/snotel-sms/index.json` | Two-file index |
 | SCAN soil moisture | Not declared | USDA NRCS AWDB | 14:30 and 19:43 UTC, plus manual refresh under the same standing allowance | GeoJSON plus current-WY and historical context | No |
-| Snow-pillow SWE | Not declared | USDA NRCS AWDB and CDEC | 22:20 UTC primary and 19:47 UTC backup, plus manual refresh under the same standing allowance | GeoJSON plus current-WY and historical context | No |
+| Snow-pillow SWE | Not declared | USDA NRCS AWDB and CDEC | 07:07 and 23:07 Pacific under slot authority, shared with manual refresh | GeoJSON plus current-WY and historical context | No |
 | Winter Storm Levels | `winter_storm_levels` | NOAA/NWS/NCEP NBM | Guarded primary 02:08/08:08/14:08/20:08 and fallback 02:54/08:54/14:54/20:54; manual dry run or explicit `main` publication | `docs/data/winter-storm-levels/winter_storm_levels_manifest.json` | Yes |
 
 The absence of a declared product ID or manifest is a current contract gap,
@@ -513,15 +513,11 @@ ownership.
   and both included provider states after reconciliation. The summary fetch
   interval and build time describe the combined product. Carried data retain
   their own dates. Initial availability follows the same rule as SCAN.
-- **Standing operation:** A release may bind `SWE_PROVIDER_CLEARANCE` to
-  `standing/first-Pacific-date/reviewed-source-SHA/last-good-product-SHA/after-settled-run-ID`.
-  The last field is the literal `after-` followed by the terminal GitHub run ID.
-  The Run workflow button on main, the 22:20 UTC primary and the 19:47 UTC
-  backup share one acquisition per Pacific budget day. The start gate checks
-  authenticated spending history and the four-file predecessor before deciding
-  whether work remains. It reports an already delivered query cutoff separately
-  from a charged day whose requested cutoff is still missing. Unreconciled
-  spending blocks all three entry points.
+- **Standing operation** — The two-slot release requires `SWE_PROVIDER_CLEARANCE`
+  bound to `slots-v1/first-Pacific-date/reviewed-source-SHA/last-good-product-SHA/after-settled-run-ID`.
+  Native, App and ordinary manual starts share one acquisition per slot.
+  Verify the four-file predecessor and authenticated spending before setup.
+  An unresolved charge blocks further spending.
 - **Source release:** Run `python3 -B scripts/snow_pillow_daily_gate.py review-checkpoint`
   with read access to the repository and the incumbent main history available locally.
   Before replacing authority, reconcile under the incumbent source, verify the
@@ -538,25 +534,19 @@ ownership.
 - **History and admission:** Successors check consecutive first attempts back
   to the last authenticated delivery or the explicit settlement. Successful
   publisher job metadata binds the read-back Git generation and authority digest.
-  A validated no-op also consumes the day. New failure ledgers and their provider
+  A checked no-change result consumes its slot. Failure ledgers and provider
   dispositions still require independent authentication. Generation artifacts
   remain available for 35 days as evidence. Admission reads the authenticated
   publisher step and Git product history for a delivery. It no longer reads the
   SWE406 artifact or accepts finite terms, numeric bootstrap grants, or historical
   generation-receipt overrides. Exact failed-transfer receipts and provider
   dispositions remain necessary for unsettled spending after the checkpoint.
-- **Timing:** For standing operation the actual event creation fixes the
-  Pacific budget day and query cutoff. A backup created before 22:20 UTC on
-  that budget day defers any outstanding work without spending, even if queued
-  until afternoon. A backup created at or after 22:20 UTC can serve that day.
-  Manual and primary events created before 22:20 UTC keep the preceding Pacific
-  date as their cutoff. At or after that threshold all entries use the budget
-  date, subject to native completed-day eligibility. Outstanding acquisition
-  requires strictly more than 80 minutes at start, 50 before acquisition and
-  20 before publication, measured to midnight ending the original budget day.
-  An uncovered, unspent opportunity with insufficient time fails. Authenticated
-  delivery, a reconciled charge or an early deferral skips setup and publication. Check actual main, the four predecessor blobs, current-water-year
-  continuity and an explicitly false `SCAN_PROVIDER_HOLD` before spending.
+- **Timing** — Event creation fixes the Pacific slot. The 23:07 opening
+  queries its provisional date. The next 07:07 opening checks that date again.
+  Each closes at the next opening. Require more than 80 minutes at start,
+  50 before acquisition and 20 before publication. Preserve the two-start
+  civil-date limit, completed-day coverage, water-year boundaries and
+  `SCAN_PROVIDER_HOLD` check described in [operations](PUBLISHING_AND_OPERATIONS.md).
 - **Coordination and revocation:** Serialize SWE preparation. Before acquisition,
   inspect actual SWE, SCAN, SNOTEL SMS and CDEC reservoir preparation jobs.
   A completed preparation may publish independently. If an active-run listing
@@ -638,7 +628,11 @@ ownership.
   The default NRCS gates require at least 90% of indexed stations and 90% of
   expected station-days. The default CDEC gates require at least 92% of indexed
   stations and 85% of expected station-days. Expected station-days are indexed
-  stations multiplied by days in the requested fetch window. The thresholds
+  stations multiplied by completed Pacific days in the requested window,
+  with a one-day minimum. These gates apply to fresh observations. For
+  a retained provider, check the included counts from the accepted
+  predecessor, including when it was already partial. Preserve every
+  retained observation, gap and row-level source clock. The thresholds
   leave 2.92–4.93 percentage points below the observed healthy row minima and
   3.35–3.71 points below the observed healthy station fractions, while responses
   near 20% fail both gates.

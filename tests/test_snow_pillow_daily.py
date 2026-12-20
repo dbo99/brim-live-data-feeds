@@ -18,8 +18,8 @@ import snow_pillow_daily_gate as gate
 
 class DailySlot(unittest.TestCase):
     def setUp(self):
-        self.env = dict(SWE_CLEARANCE="standing/2026-11-26/" + "a"*40 + "/" + "b"*40 + "/after-123",
-                        GITHUB_EVENT_NAME="schedule", SWE_CRON="20 22 * * *",
+        self.env = dict(SWE_CLEARANCE="slots-v1/2026-11-26/" + "a"*40 + "/" + "b"*40 + "/after-123",
+                        GITHUB_EVENT_NAME="schedule", SWE_CRON=gate.AM_CRON,
                         GITHUB_REPOSITORY="dbo99/brim-live-data-feeds", GITHUB_REF="refs/heads/main",
                         GITHUB_WORKFLOW_REF=f"dbo99/brim-live-data-feeds/{gate.WORKFLOW}@refs/heads/main",
                         GITHUB_RETENTION_DAYS="35", NRCS_HOLD="false", GITHUB_RUN_ATTEMPT="1")
@@ -27,33 +27,58 @@ class DailySlot(unittest.TestCase):
 
     def test_delayed_event_uses_pacific_day(self):
         result = gate.slot(self.env, self.created, self.created)
-        self.assertEqual(result[-1], date(2026, 11, 26))
+        self.assertEqual(result[-1].key, "2026-11-26-AM")
 
     def test_standing_day_84_delayed_duplicate_cron_and_water_year(self):
-        env = dict(self.env, SWE_CRON="47 19 * * *")
+        env = dict(self.env, SWE_CRON=gate.AM_CRON)
         later = self.created + timedelta(days=83)
         day = gate.slot(env, later, later)[-1]
-        self.assertEqual(day, later.astimezone(gate.PACIFIC).date())
+        self.assertEqual(day.day, later.astimezone(gate.PACIFIC).date())
         with self.assertRaisesRegex(ValueError, "headroom"):
-            gate.require_headroom(day, "acquire", later.replace(hour=21, minute=30))
+            gate.require_headroom(day, "acquire", day.release - timedelta(minutes=50))
         with self.assertRaisesRegex(ValueError, "Outside"):
             gate.slot(env, later.replace(year=2028), later.replace(year=2028))
 
     def test_manual_button_and_crons_share_one_standing_slot(self):
         expected = gate.slot(self.env, self.created, self.created)
-        for event, cron in (("workflow_dispatch", ""), ("schedule", "47 19 * * *")):
+        for event, cron in (("workflow_dispatch", ""), ("schedule", gate.AM_CRON)):
             env = dict(self.env, GITHUB_EVENT_NAME=event, SWE_CRON=cron)
-            self.assertEqual(gate.slot(env, self.created, self.created), expected)
+            self.assertEqual(gate.slot(env, self.created, self.created, {"type": "User"}), expected)
             for overrides in (dict(NRCS_HOLD="true"), dict(GITHUB_RUN_ATTEMPT="2"), dict(SWE_CLEARANCE="")):
                 with self.assertRaises(ValueError):
                     gate.slot(dict(env, **overrides), self.created, self.created)
 
+    def test_app_intent_cannot_cross_openings_or_be_supplied_by_operator(self):
+        bot = {"type":"Bot", "id":gate.TRIGGER_ACTOR}
+        env = dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch", SWE_SLOT="2026-11-26-AM")
+        self.assertEqual(gate.slot(env, self.created, self.created, bot)[-1].key, env["SWE_SLOT"])
+        for actor, key in ((bot, ""), (bot, "2026-11-26-PM"), (bot, "2026-11-25-AM"),
+                           (dict(bot,id=30),env["SWE_SLOT"]), ({"type":"User"},env["SWE_SLOT"])):
+            with self.assertRaises(ValueError):
+                gate.slot(dict(env,SWE_SLOT=key), self.created, self.created, actor)
+        with self.assertRaises(ValueError):
+            gate.slot(dict(self.env,SWE_CLEARANCE=self.env["SWE_CLEARANCE"].replace("slots-v1/", "standing/")),
+                      self.created, self.created)
+
+    def test_dst_pm_length_and_absolute_reserves(self):
+        for stamp, hours in (("2027-03-14T07:07Z",7), ("2027-11-07T06:07Z",9),
+                             ("2026-12-18T07:07Z",8), ("2027-03-14T14:07Z",16)):
+            start = datetime.fromisoformat(stamp.replace("Z","+00:00"))
+            win = gate.opportunity(start)
+            self.assertEqual(win.release-start,timedelta(hours=hours))
+            self.assertEqual(gate.opportunity(win.release-timedelta(seconds=1)),win)
+            self.assertNotEqual(gate.opportunity(win.release),win)
+            for phase, minutes in (("start",80), ("acquire",50), ("publish",20)):
+                edge = win.release-timedelta(minutes=minutes)
+                with self.assertRaises(ValueError): gate.require_headroom(win,phase,edge)
+                gate.require_headroom(win,phase,edge-timedelta(seconds=1))
+
     def test_blocked_cdec_before_manual_acquisition(self):
         from cdec_backoff import Hold, ORIGIN
         source = "a"*40
-        policy = f"standing/2026-11-26/{source}/{'b'*40}/after-123"
+        policy = f"slots-v1/2026-11-26/{source}/{'b'*40}/after-123"
         owner = dict(feed="reservoir",run=7,attempt=1,job=8,source=source)
-        current = dict(id=9,workflow_id=gate.SWE_ID,head_sha=source,head_branch="main",
+        current = dict(id=9,actor=dict(type="User"),workflow_id=gate.SWE_ID,head_sha=source,head_branch="main",
                        event="workflow_dispatch",run_attempt=1,status="in_progress",
                        created_at=self.created.isoformat(),run_number=12)
         with tempfile.TemporaryDirectory() as tmp:
@@ -79,18 +104,18 @@ class DailySlot(unittest.TestCase):
                       "2026-12-04T08:00:00+00:00"):
             created = datetime.fromisoformat(stamp)
             day = gate.slot(env, created, created)[-1]
-            self.assertEqual(day, date(2026, 12, 4))
+            self.assertEqual(day.key, "2026-12-03-PM")
             self.assertEqual(gate.fetch_cutoff(created), date(2026, 12, 3))
             with self.assertRaisesRegex(ValueError, "publish headroom"):
                 gate.require_headroom(day, "publish", created.replace(day=5, hour=22))
-        nominal = created.replace(hour=22, minute=20)
+        nominal = created.replace(day=5, hour=7, minute=7)
         self.assertEqual(gate.fetch_cutoff(nominal), date(2026, 12, 4))
 
     def test_reject_retired_authority_and_preserve_receipt_retention(self):
         env = self.env
         late = self.created
         standing = env["SWE_CLEARANCE"]
-        for raw in (standing.replace("standing/2026-11-26", "schedule/2026-11-26/2026-11-30").replace("after-", ""),
+        for raw in (standing.replace("slots-v1/2026-11-26", "schedule/2026-11-26/2026-11-30").replace("after-", ""),
                     standing.replace("after-", ""), standing + ";archive406=" + "1"*64,
                     standing + ";anchor_policy=" + "2"*64):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
@@ -153,15 +178,15 @@ class DailySlot(unittest.TestCase):
         for stamp in ("2027-03-14T10:00:00+00:00", "2027-06-05T09:00:00+00:00"):
             created = datetime.fromisoformat(stamp)
             env = dict(self.env, GITHUB_EVENT_NAME="workflow_dispatch")
-            day = gate.slot(env, created, created)[-1]
-            self.assertEqual(day, created.date())
-            self.assertEqual(gate.fetch_cutoff(created), day-timedelta(days=1))
+            window = gate.slot(env, created, created, {"type":"User"})[-1]
+            self.assertEqual(window.day, created.date()-timedelta(days=1))
+            self.assertEqual(gate.fetch_cutoff(created), window.day)
         with self.assertRaisesRegex(ValueError, "publish headroom"):
-            gate.require_headroom(date(2027, 9, 30), "publish",
+            gate.require_headroom(gate.Opportunity(date(2027, 9, 30),"PM"), "publish",
                                   datetime(2027, 10, 1, 7, tzinfo=timezone.utc))
 
     def test_headroom_and_stale_day(self):
-        release = self.created.replace(hour=22, minute=20)
+        release = self.created.replace(hour=7, minute=7)
         day = gate.slot(self.env, self.created, self.created)[-1]
         for phase, minutes in (("start", 80), ("acquire", 50), ("publish", 20)):
             boundary = release - timedelta(minutes=minutes)
@@ -241,7 +266,7 @@ class ActiveInventory(unittest.TestCase):
     def setUp(self):
         self.current = dict(id=13, head_sha="a"*40, run_attempt=1)
         self.now = datetime(2026, 12, 15, 22, 25, tzinfo=timezone.utc)
-        self.day = self.now.date()
+        self.day = gate.opportunity(self.now)
         self.prep = dict(id=14, run_id=13, head_sha="a"*40, run_attempt=1,
                          name="prepare-candidate", status="in_progress", started_at=self.now.isoformat())
         self.prefix = f"actions/workflows/{gate.SWE_ID}/runs?per_page=100&status="
@@ -369,7 +394,7 @@ class GenerationChain(unittest.TestCase):
         gate.git("add", ".")
         gate.git("commit", "-qm", "Accepted saved predecessor")
         self.anchor = gate.git("rev-parse", "HEAD")
-        self.current = dict(id=57, run_number=409, run_attempt=1, head_sha=self.anchor,
+        self.current = dict(id=57, actor={"type":"User"}, run_number=409, run_attempt=1, head_sha=self.anchor,
                           head_branch="main", event="schedule", workflow_id=gate.SWE_ID,
                           created_at="2026-11-28T02:00:00Z", status="in_progress", path=gate.WORKFLOW,
                           repository=dict(id=gate.REPO_ID), head_repository=dict(id=gate.REPO_ID))
@@ -407,7 +432,7 @@ class GenerationChain(unittest.TestCase):
         import hashlib
         # The latest successful acquisition was a publisher no-op. Its held
         # product date is older, but its charged day still cannot be acquired again.
-        clearance = f"standing/2026-11-01/{self.anchor}/{self.anchor}/after-1"
+        clearance = f"slots-v1/2026-11-01/{self.anchor}/{self.anchor}/after-1"
         prior = dict(self.prior, run_number=550, created_at="2027-01-12T23:21:00Z")
         failed = dict(prior, id=54, run_number=551, conclusion="failure", created_at="2027-01-13T00:30:00Z")
         current = dict(self.current, run_number=552, created_at="2027-01-13T01:00:00Z")
@@ -416,10 +441,11 @@ class GenerationChain(unittest.TestCase):
         digest = hashlib.sha256(clearance.encode()).hexdigest()
         pub_names = ["Verify SWE term and predecessor before publication",
                      "Reconcile and publish Snow Pillow candidate onto current main",
-                     "Read back the published generation", "Retain SWE generation "+self.anchor+"-"+digest]
+                     "Read back the published generation", "Retain SWE generation "+self.anchor+"-"+digest+"-2027-01-12-AM"]
         def steps(names, outcome):
             return [dict(name=n, conclusion=outcome, status="completed", number=i+1) for i,n in enumerate(names)]
         self.prep["steps"] = steps(names, "success")
+        self.prep["steps"][0].update(started_at=prior["created_at"], completed_at="2027-01-12T23:30:00Z")
         self.pub["steps"] = steps(pub_names, "success")
         stopped = dict(self.prep, id=60, run_id=54, conclusion="failure", steps=steps(names, "skipped"))
         skipped = dict(self.pub, id=61, run_id=54, conclusion="skipped", steps=[])
@@ -427,7 +453,10 @@ class GenerationChain(unittest.TestCase):
         history = [current, failed, prior]
         # The API serves at most 100 recent rows. The bootstrap run is hundreds
         # of runs back and would refuse if requested.
-        history.extend(dict(prior,id=700+i,run_number=549-i) for i in range(97))
+        # An earlier delivery before the physical-date boundary anchors the debit scan.
+        earlier = dict(prior, id=699, run_number=549, created_at="2027-01-11T22:15:00Z")
+        history.append(earlier)
+        history.extend(dict(prior,id=700+i,run_number=548-i) for i in range(96))
         def get(path):
             if path.endswith("/runs?per_page=100"):
                 return dict(total_count=552, workflow_runs=history)
@@ -437,17 +466,23 @@ class GenerationChain(unittest.TestCase):
                 return dict(total_count=2, jobs=[self.prep,self.pub])
             if path.endswith("/54/artifacts?per_page=100"):
                 return dict(total_count=len(artifacts), artifacts=artifacts)
+            if path.endswith("/699/jobs?filter=all&per_page=100"):
+                previous = steps(names, "success")
+                previous[0].update(started_at=earlier["created_at"], completed_at="2027-01-11T22:25:00Z")
+                marks = steps([n.replace("01-12-AM","01-11-AM") for n in pub_names],"success")
+                return dict(total_count=2,jobs=[dict(self.prep,run_id=699,id=28,steps=previous),
+                                                dict(self.pub,run_id=699,id=29,steps=marks)])
             self.fail("Unexpected historical read "+path)
         def admit(phase="start"):
             with patch.dict(os.environ, SWE_CLEARANCE=clearance):
                 return gate.standing_generation(self.anchor,self.anchor,1,date(2026,11,1),current,get,phase)
-        self.assertEqual(admit(), (self.anchor, True))
+        self.assertEqual(admit(), (self.anchor, "slot_spent"))
         with patch.dict(current,created_at="2027-01-16T01:00:00Z"):
-            self.assertEqual(admit(), (self.anchor, False))
+            self.assertEqual(admit(), (self.anchor, None))
         with patch.dict(failed,conclusion="success"), patch.dict(stopped,conclusion="success"):
-            self.assertEqual(admit(), (self.anchor, True))
+            self.assertEqual(admit(), (self.anchor, "slot_spent"))
             with patch.dict(current,created_at="2027-01-16T01:00:00Z"):
-                self.assertEqual(admit(), (self.anchor, False))
+                self.assertEqual(admit(), (self.anchor, None))
         for change in ({"conclusion":"success"},{"conclusion":"cancelled"}):
             with patch.dict(stopped["steps"][0],change), self.assertRaisesRegex(ValueError,"spending"):
                 admit()
@@ -466,17 +501,18 @@ class GenerationChain(unittest.TestCase):
 
     def test_settled_events_share_day_and_authenticate_publisher_readback(self):
         import hashlib
-        policy = f"standing/2026-11-26/{self.anchor}/{self.anchor}/after-31"
+        policy = f"slots-v1/2026-11-26/{self.anchor}/{self.anchor}/after-31"
         identity = dict(path=gate.WORKFLOW, repository=dict(id=gate.REPO_ID),
                         head_repository=dict(id=gate.REPO_ID))
         current = dict(self.current, **identity, created_at="2026-11-27T02:00:00Z")
         prior = dict(self.prior, **identity)
         boundary = dict(self.anchor_run, **identity)
-        marker = "Retain SWE generation " + self.anchor + "-" + hashlib.sha256(policy.encode()).hexdigest()
+        marker = "Retain SWE generation " + self.anchor + "-" + hashlib.sha256(policy.encode()).hexdigest()+"-2026-11-26-AM"
         def steps(names):
             return [dict(number=i, status="completed", name=n, conclusion="success")
                     for i, n in enumerate(names, 1)]
         self.prep["steps"] = steps(gate.CANDIDATE_STEPS)
+        self.prep["steps"][0].update(started_at=prior["created_at"], completed_at="2026-11-27T01:10:00Z")
         self.pub["steps"] = steps(("Verify SWE term and predecessor before publication",
                                    "Reconcile and publish Snow Pillow candidate onto current main",
                                    "Read back the published generation", marker))
@@ -495,9 +531,9 @@ class GenerationChain(unittest.TestCase):
                                                 current, get, "acquire")
         for earlier, later in (("schedule", "workflow_dispatch"), ("workflow_dispatch", "schedule")):
             prior["event"], current["event"] = earlier, later
-            self.assertEqual(admit(), (self.anchor, True))
+            self.assertEqual(admit(), (self.anchor, "slot_spent"))
             with patch.dict(current, created_at="2026-11-28T02:00:00Z"):
-                self.assertEqual(admit(), (self.anchor, False))
+                self.assertEqual(admit(), (self.anchor, None))
         with patch.dict(self.pub["steps"][-1], name=marker[:-1]), self.assertRaisesRegex(ValueError, "readback"):
             admit()
         for field in (dict(status="in_progress"), dict(run_attempt=2), dict(path="other"),
@@ -507,10 +543,10 @@ class GenerationChain(unittest.TestCase):
         pending = dict(current, id=99, run_number=current["run_number"]+1, status="queued")
         rows.insert(0, pending)
         with patch.object(gate, "queued_under_lock", return_value=True):
-            self.assertEqual(admit(), (self.anchor, True))
+            self.assertEqual(admit(), (self.anchor, "slot_spent"))
             with patch.dict(pending, status="in_progress"):
                 waiting_status = "pending"
-                self.assertEqual(admit(), (self.anchor, True))
+                self.assertEqual(admit(), (self.anchor, "slot_spent"))
                 waiting_status = "in_progress"
                 with self.assertRaisesRegex(ValueError, "superseded"):
                     admit()
@@ -521,6 +557,49 @@ class GenerationChain(unittest.TestCase):
         rows.pop(0)
         rows.remove(prior)
         with self.assertRaisesRegex(ValueError, "history"):
+            admit()
+
+    def test_midnight_build_and_morning_debit_survive_latest_noop(self):
+        import hashlib
+        policy = f"slots-v1/2026-11-26/{self.anchor}/{self.anchor}/after-31"
+        digest = hashlib.sha256(policy.encode()).hexdigest()
+        # The previous PM ran across midnight. AM rechecked the same
+        # cutoff. A third physical start that evening would exceed the cap.
+        pm = dict(self.prior, created_at="2026-11-27T07:10:00Z")
+        am = dict(pm, id=33, run_number=409, event="workflow_dispatch", created_at="2026-11-27T15:07:00Z")
+        current = dict(self.current, run_number=410, created_at="2026-11-28T07:07:00Z")
+        records = [current, am, pm, self.anchor_run]
+        def steps(names):
+            return [dict(name=n, number=i, status="completed", conclusion="success")
+                    for i,n in enumerate(names, 1)]
+        def make_jobs(row, start, end):
+            window = gate.opportunity(gate.created_at(row))
+            build = steps(gate.CANDIDATE_STEPS)
+            build[0].update(started_at=start, completed_at=end)
+            names = ["Verify SWE term and predecessor before publication",
+                     "Reconcile and publish Snow Pillow candidate onto current main",
+                     "Read back the published generation", f"Retain SWE generation {self.anchor}-{digest}-{window.key}"]
+            return [dict(self.prep, id=row["id"]*2, run_id=row["id"], steps=build),
+                    dict(self.pub, id=row["id"]*2+1, run_id=row["id"], steps=steps(names))]
+        jobs = {32: make_jobs(pm,"2026-11-27T07:58:00Z","2026-11-27T08:10:00Z"),
+                33: make_jobs(am,"2026-11-27T15:22:00Z","2026-11-27T15:40:00Z")}
+        def get(path):
+            if path.startswith("actions/workflows/"):
+                return dict(total_count=len(records),workflow_runs=records)
+            return dict(total_count=2,jobs=jobs[int(path.split("/")[2])])
+        def admit():
+            with patch.dict(os.environ, SWE_CLEARANCE=policy):
+                return gate.standing_generation(self.anchor,self.anchor,31,date(2026,11,26),current,get,"acquire")
+        self.assertEqual(admit(),(self.anchor,"physical_limit"))
+        with patch.dict(current,created_at="2026-11-28T08:01:00Z"):
+            self.assertEqual(admit(),(self.anchor,None))
+        with patch.dict(jobs[32][0]["steps"][0],completed_at="2026-11-27T07:59:00Z"):
+            self.assertEqual(admit(),(self.anchor,None))
+        with patch.dict(jobs[32][0]["steps"][0],completed_at=None), self.assertRaisesRegex(ValueError,"spending"):
+            admit()
+        with patch.dict(jobs[33][1]["steps"][-1],name="wrong slot"), self.assertRaisesRegex(ValueError,"readback"):
+            admit()
+        with patch.dict(pm,created_at=am["created_at"]), self.assertRaisesRegex(ValueError,"Duplicate SWE slot"):
             admit()
 
     def test_settlement_handles_release_without_accepting_post_release_drift(self):
@@ -535,11 +614,11 @@ class GenerationChain(unittest.TestCase):
         def get(path):
             self.assertEqual(path, f"actions/workflows/{gate.SWE_ID}/runs?per_page=100")
             return dict(total_count=len(rows), workflow_runs=rows)
-        policy = f"standing/2026-11-27/{source}/{self.anchor}/after-32"
+        policy = f"slots-v1/2026-11-27/{source}/{self.anchor}/after-32"
         def admit():
             with patch.dict(os.environ, SWE_CLEARANCE=policy):
                 return gate.standing_generation(source, self.anchor, 32, date(2026,11,27), current,get,"start")
-        self.assertEqual(admit(), (self.anchor, False))
+        self.assertEqual(admit(), (self.anchor, None))
         with patch.dict(boundary, created_at=current["created_at"]), self.assertRaisesRegex(ValueError, "checkpoint"):
             admit()
         current["run_number"] += 1
@@ -553,13 +632,13 @@ class GenerationChain(unittest.TestCase):
         for step in prep.split("      - name: ")[3:]:
             self.assertIn("steps.gate.outputs.decision == 'acquire'",step.splitlines()[1])
         self.assertIn("needs.prepare-candidate.outputs.decision == 'acquire'",publish)
-        self.assertIn("47 19 * * *",prep)
-        self.assertIn("20 22 * * *",prep)
+        self.assertIn(gate.AM_CRON,prep)
+        self.assertIn(gate.PM_CRON,prep)
         current = self.current
-        authority = f"standing/2026-11-01/{self.anchor}/{self.anchor}/after-1"
+        authority = f"slots-v1/2026-11-01/{self.anchor}/{self.anchor}/after-1"
         created = gate.created_at(current)
         env = dict(GITHUB_SHA=self.anchor, GITHUB_RUN_ID=str(current["id"]), SWE_CLEARANCE=authority,
-                   GITHUB_EVENT_NAME="schedule", SWE_CRON="47 19 * * *", GITHUB_REPOSITORY="dbo99/brim-live-data-feeds",
+                   GITHUB_EVENT_NAME="schedule", SWE_CRON=gate.AM_CRON, GITHUB_REPOSITORY="dbo99/brim-live-data-feeds",
                    GITHUB_REF="refs/heads/main", GITHUB_WORKFLOW_REF=f"dbo99/brim-live-data-feeds/{gate.WORKFLOW}@refs/heads/main",
                    GITHUB_RETENTION_DAYS="90", NRCS_HOLD="false", GITHUB_RUN_ATTEMPT="1",
                    GITHUB_ENV="runner.env",GITHUB_OUTPUT="runner.out",RUNNER_TEMP=".")
@@ -568,42 +647,43 @@ class GenerationChain(unittest.TestCase):
             if path == f"actions/workflows/{gate.SWE_ID}":return dict(state="active")
             self.fail("Unexpected API read "+path)
         with patch.dict(os.environ,env), patch.object(gate,"github",get), \
-                patch.object(gate,"standing_generation",return_value=(self.anchor,True)), \
+                patch.object(gate,"standing_generation",return_value=(self.anchor,"slot_spent")), \
                 patch.object(gate,"datetime",wraps=datetime) as clock:
             clock.now.return_value=created
             gate.main("start")
-            self.assertEqual(Path("runner.out").read_text(),"decision=budget_day_spent\n")
+            self.assertEqual(Path("runner.out").read_text(),"decision=slot_spent\n")
             self.assertFalse(Path("runner.env").exists())
-            with self.assertRaisesRegex(ValueError,"budget_day_spent"):gate.main("acquire")
+            with self.assertRaisesRegex(ValueError,"slot_spent"):gate.main("acquire")
             with patch.object(gate,"check_enabled",side_effect=ValueError("revoked")),self.assertRaisesRegex(ValueError,"revoked"):
                 gate.main("start")
-            with patch.dict(os.environ,SWE_PREDECESSOR_GENERATION=self.anchor):
+            with patch.dict(os.environ,SWE_PREDECESSOR_GENERATION=self.anchor,SWE_CHECKED_SLOT="2026-11-27-AM"):
                 gate.main("receipt")
                 label=Path("runner.out").read_text().splitlines()[-1]
                 import hashlib
-                self.assertEqual(label,"generation="+self.anchor+"-"+hashlib.sha256(authority.encode()).hexdigest())
+                self.assertEqual(label,"generation="+self.anchor+"-"+hashlib.sha256(authority.encode()).hexdigest()+"-2026-11-27-AM")
 
-    def test_published_afternoon_then_late_duplicate_requires_complete_readback(self):
+    def test_published_evening_then_late_duplicate_requires_complete_readback(self):
         import hashlib
         for path in (gate.PRODUCT[1], gate.PRODUCT[3]):
             Path(path).write_text(json.dumps({"current_water_year": 2027, "fetch_end_date": "2026-11-27"}))
         gate.git("commit", "-qam", "Update snow pillow SWE latest feed (run 32)")
         published = gate.git("rev-parse", "HEAD")
         current = dict(self.current, head_sha=published, created_at="2026-11-28T07:10:00Z")
-        prior = dict(self.prior, event="workflow_dispatch", created_at="2026-11-27T22:25:00Z")
-        policy = f"standing/2026-11-26/{self.anchor}/{self.anchor}/after-31"
+        prior = dict(self.prior, event="workflow_dispatch", created_at="2026-11-28T07:07:00Z")
+        policy = f"slots-v1/2026-11-26/{self.anchor}/{self.anchor}/after-31"
         digest = hashlib.sha256(policy.encode()).hexdigest()
         publish = ("Verify SWE term and predecessor before publication",
                    "Reconcile and publish Snow Pillow candidate onto current main",
-                   "Read back the published generation", f"Retain SWE generation {published}-{digest}")
+                   "Read back the published generation", f"Retain SWE generation {published}-{digest}-2026-11-27-PM")
         for job, names in ((self.prep, gate.CANDIDATE_STEPS), (self.pub, publish)):
             job["steps"] = [dict(number=i, name=n, status="completed", conclusion="success")
                             for i, n in enumerate(names, 1)]
+        self.prep["steps"][0].update(started_at=prior["created_at"],completed_at="2026-11-28T07:09:00Z")
         api = {"actions/runs/57": current, f"actions/workflows/{gate.SWE_ID}": {"state": "active"},
                f"actions/workflows/{gate.SWE_ID}/runs?per_page=100":
                    {"total_count": 3, "workflow_runs": [current, prior, self.anchor_run]},
                "actions/runs/32/jobs?filter=all&per_page=100": {"total_count": 2, "jobs": [self.prep, self.pub]}}
-        env = dict(GITHUB_EVENT_NAME="schedule", SWE_CRON=gate.EARLY_CRON, GITHUB_SHA=published,
+        env = dict(GITHUB_EVENT_NAME="schedule", SWE_CRON=gate.PM_CRON, GITHUB_SHA=published,
                    GITHUB_RUN_ID="57", GITHUB_RUN_ATTEMPT="1", GITHUB_REF="refs/heads/main",
                    GITHUB_REPOSITORY="dbo99/brim-live-data-feeds", GITHUB_RETENTION_DAYS="35",
                    GITHUB_WORKFLOW_REF=f"dbo99/brim-live-data-feeds/{gate.WORKFLOW}@refs/heads/main",
@@ -623,7 +703,7 @@ class GenerationChain(unittest.TestCase):
         # Real predecessor checks use the local fixture remote and its November 25 product.
         event = "workflow_dispatch" if cron is None else "schedule"
         current = dict(self.current, created_at=created, event=event)
-        policy = f"standing/{first}/{self.anchor}/{self.anchor}/after-31"
+        policy = f"slots-v1/{first}/{self.anchor}/{self.anchor}/after-31"
         env = dict(GITHUB_SHA=self.anchor, GITHUB_RUN_ID=str(current["id"]), SWE_CLEARANCE=policy,
                    GITHUB_EVENT_NAME=event, SWE_CRON=cron or "", NRCS_HOLD="false",
                    GITHUB_REF="refs/heads/main", GITHUB_RETENTION_DAYS="35", GITHUB_RUN_ATTEMPT="1",
@@ -640,55 +720,59 @@ class GenerationChain(unittest.TestCase):
             gate.main("start")
         return output.read_text().strip()
 
-    def test_early_backup_reserves_afternoon_allowance_and_manual_keeps_cutoff(self):
-        early = "2026-11-27T19:47:00+00:00"
-        primary = "2026-11-27T22:20:00+00:00"
-        for created, admitted, cron, expected in (
-            (early, early, gate.EARLY_CRON, "early_deferred"),
-            (early, primary, gate.EARLY_CRON, "early_deferred"),
-            (primary, primary, gate.EARLY_CRON, "acquire"),
-            (primary, primary, "20 22 * * *", "acquire"),
-            (early, early, None, "acquire"),
-            (early, early, "20 22 * * *", "acquire"),
+    def test_slot_progression_and_no_banking(self):
+        am = "2026-11-26T15:07:00+00:00"
+        pm = "2026-11-27T07:07:00+00:00"
+        midnight = "2026-11-27T08:01:43+00:00"
+        for created, now, cron, expected in (
+            (am, am, gate.AM_CRON, "acquire"),  # recheck the exact Nov 25 predecessor
+            (am, am, gate.PM_CRON, "slot_deferred"),
+            (pm, midnight, gate.AM_CRON, "slot_deferred"),
+            (pm, midnight, gate.PM_CRON, "acquire"),
+            (midnight, midnight, None, "acquire"),
         ):
-            with self.subTest(created=created, admitted=admitted, cron=cron):
-                self.assertEqual(self.start_at(created, admitted, cron), "decision=" + expected)
-        self.assertEqual(gate.fetch_cutoff(datetime.fromisoformat(early)), date(2026, 11, 26))
-        self.assertEqual(gate.fetch_cutoff(datetime.fromisoformat(primary)), date(2026, 11, 27))
-        with self.assertRaisesRegex(ValueError, "Uncleared SWE event"):
-            self.start_at(early, early, "47 23 * * *")
+            with self.subTest(created=created, admitted=now, cron=cron):
+                self.assertEqual(self.start_at(created, now, cron), "decision=" + expected)
+        self.assertEqual(gate.fetch_cutoff(datetime.fromisoformat(am)), date(2026,11,25))
+        self.assertEqual(gate.fetch_cutoff(datetime.fromisoformat(pm)), date(2026,11,26))
+        for retired in ("47 19 * * *", "20 22 * * *"):
+            with self.assertRaisesRegex(ValueError, "Uncleared SWE event"):
+                self.start_at(am, am, retired)
+        with self.assertRaisesRegex(ValueError, "start headroom"):
+            self.start_at(am, midnight, gate.AM_CRON)
 
     def test_late_no_work_requires_verified_history_and_matching_product(self):
-        early = "2026-11-26T19:47:00+00:00"
-        primary = "2026-11-26T22:20:00+00:00"
-        after_midnight = "2026-11-27T08:01:43+00:00"
-        self.assertEqual(self.start_at(early, after_midnight, gate.EARLY_CRON), "decision=already_delivered")
-        self.assertEqual(self.start_at(primary, after_midnight, None, spent=True), "decision=budget_day_spent")
-        self.assertEqual(self.start_at(primary, after_midnight, "20 22 * * *"), "decision=acquire")
-        # A late no-op still fails on a changed working product.
+        evening = "2026-11-27T07:07:00+00:00"
+        late = "2026-11-27T15:06:30+00:00"
+        self.assertEqual(self.start_at(evening, late, None, spent="slot_spent"), "decision=slot_spent")
         Path(gate.PRODUCT[0]).write_text("unverified product")
         with self.assertRaises(subprocess.CalledProcessError):
-            self.start_at(early, after_midnight, gate.EARLY_CRON)
+            self.start_at(evening, late, gate.PM_CRON, spent="slot_spent")
         self.assertEqual(Path("runner.out").read_text(), "")
 
     def test_fresh_headroom_and_water_year_refusals_produce_no_grant(self):
-        primary = "2026-11-27T22:20:00+00:00"
+        am = "2026-11-27T15:07:00+00:00"
         with self.assertRaisesRegex(ValueError, "start headroom"):
-            self.start_at(primary, "2026-11-28T20:59:59+00:00", "20 22 * * *",
-                          final_now="2026-11-28T21:00:00+00:00")
-        oct_first = "2027-10-01T19:47:00+00:00"
+            self.start_at(am, "2026-11-28T05:46:59+00:00", gate.AM_CRON,
+                          final_now="2026-11-28T05:47:00+00:00")
+        sept = "2027-10-01T06:07:00+00:00"
+        first = "2027-10-01T14:07:00+00:00"
+        self.assertEqual(self.start_at(sept,sept,gate.PM_CRON),"decision=water_year_deferred")
         with self.assertRaisesRegex(ValueError, "Outside standing SWE water year"):
-            self.start_at(oct_first, oct_first, gate.EARLY_CRON)
-        with self.assertRaisesRegex(ValueError, "Fetch cutoff outside current SWE water year"):
-            self.start_at(oct_first, oct_first, gate.EARLY_CRON, first="2027-10-01")
-        self.assertEqual(Path("runner.out").read_text(), "")
+            self.start_at(first,first,gate.AM_CRON)
+        self.assertEqual(self.start_at(first,first,gate.AM_CRON,first="2027-10-01"),
+                         "decision=water_year_deferred")
+        # The deferral cannot make a retained WY2027 product a WY2028 anchor.
+        pm = "2027-10-02T06:07:00+00:00"
+        with self.assertRaisesRegex(ValueError, "unsupported SWE source day"):
+            self.start_at(pm,pm,gate.PM_CRON,first="2027-10-01")
 
     def test_normal_entry_points_with_late_event(self):
         now = datetime(2026, 11, 28, 10, 0, tzinfo=timezone.utc)
-        current = dict(self.current, run_number=408, created_at="2026-11-28T06:00:00Z")
+        current = dict(self.current, run_number=408, created_at="2026-11-28T07:08:00Z")
         env = dict(GITHUB_SHA=self.anchor, GITHUB_RUN_ID=str(current["id"]),
-                   SWE_CLEARANCE=f"standing/2026-11-27/{self.anchor}/{self.anchor}/after-31",
-                   GITHUB_EVENT_NAME="schedule", SWE_CRON="20 22 * * *",
+                   SWE_CLEARANCE=f"slots-v1/2026-11-27/{self.anchor}/{self.anchor}/after-31",
+                   GITHUB_EVENT_NAME="schedule", SWE_CRON=gate.PM_CRON,
                    GITHUB_REPOSITORY="dbo99/brim-live-data-feeds", GITHUB_REF="refs/heads/main",
                    GITHUB_WORKFLOW_REF=f"dbo99/brim-live-data-feeds/{gate.WORKFLOW}@refs/heads/main",
                    GITHUB_RETENTION_DAYS="35", NRCS_HOLD="false", GITHUB_RUN_ATTEMPT="1", GITHUB_ENV="runner.env",
@@ -720,11 +804,11 @@ class GenerationChain(unittest.TestCase):
                 gate.main(phase)
             self.assertEqual(Path("runner.env").read_text().splitlines(),
                              ["SNOW_PILLOW_FETCH_END_DATE=2026-11-27",
-                              f"SWE_PREDECESSOR_GENERATION={self.anchor}"])
+                              f"SWE_PREDECESSOR_GENERATION={self.anchor}", "SWE_CHECKED_SLOT=2026-11-27-PM"])
             candidate.write_text(json.dumps({"fetch_end_date": "2026-11-26"}))
             with self.assertRaisesRegex(ValueError, "candidate fetch cutoff"):
                 gate.main("publish")
-            with patch.dict(os.environ, SWE_PREDECESSOR_GENERATION=self.anchor):
+            with patch.dict(os.environ, SWE_PREDECESSOR_GENERATION=self.anchor, SWE_CHECKED_SLOT="2026-11-27-PM"):
                 gate.main("receipt")
             self.assertEqual(Path("swe-generation.txt").read_text().strip(), self.anchor)
 
@@ -923,7 +1007,7 @@ class FailureAccounting(unittest.TestCase):
         failed=event(100,410,"2026-12-04T10:00:00Z",conclusion="failure")
         published="c"*40
         raw=self.measured_exit()
-        for stamp,expected in (("2026-12-04T11:00:00Z",True),("2026-12-05T11:00:00Z",False)):
+        for stamp,expected in (("2026-12-04T11:00:00Z","slot_spent"),("2026-12-04T15:07:00Z",None),("2026-12-05T11:00:00Z",None)):
             failed["event"]="schedule"
             current=event(112,411,stamp,status="in_progress")
             def get(path):
@@ -937,7 +1021,7 @@ class FailureAccounting(unittest.TestCase):
                            head_repository=dict(id=gate.REPO_ID))
             for failed_event in ("schedule", "workflow_dispatch"):
                 failed["event"]=failed_event
-                with (patch.dict(os.environ,SWE_CLEARANCE=f"standing/2026-12-01/{'a'*40}/{published}/after-{anchor_id}"),
+                with (patch.dict(os.environ,SWE_CLEARANCE=f"slots-v1/2026-12-01/{'a'*40}/{published}/after-{anchor_id}"),
                       patch.object(gate,"git",return_value=""), patch.object(gate,"product_commit",return_value=published),
                       patch.object(gate,"completed_jobs",return_value=(prep,pub)),
                       patch.object(gate,"artifact_bytes",return_value=raw)):

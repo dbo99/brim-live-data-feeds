@@ -380,6 +380,41 @@ class SnowPillowPublisherTests(unittest.TestCase):
             self.assertEqual(result["candidate_state"], "same")
             self.assertEqual(before, [(worktree / path).read_bytes() for path in snow.ALLOWLIST])
 
+    def test_recheck_ignores_clocks_but_corrects_zero_and_restores_partial(self):
+        cdec, nrcs = "cdec_snow_sensor", "nrcs_snotel"
+        later = {p: dict(v, build_time_local="2026-08-18 07:20 AM PDT") for p, v in self.new.items()}
+        for case in ("clock", "partial", "zero", "trace"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                candidate, worktree, metadata = root/"candidate", root/"worktree", root/"metadata"
+                actions = {cdec: "carried_forward", nrcs: "refreshed"} if case == "partial" else None
+                write_product(worktree, self.new, actions=actions)
+                changed = copy.deepcopy(later)
+                if case == "zero":
+                    changed[cdec]["value"] = 0
+                write_product(candidate, changed)
+                if case == "trace":
+                    path = candidate / snow.TRACE_PATH
+                    with path.open(newline="") as f:
+                        rows = list(csv.DictReader(f))
+                    next(r for r in rows if r["live_provider_key"] == cdec)["swe_source_note"] = "revised"
+                    with path.open("w", newline="") as f:
+                        writer = csv.DictWriter(f, fieldnames=snow.TRACE_FIELDS)
+                        writer.writeheader()
+                        writer.writerows(rows)
+                before = snow.validate_product(worktree)
+                previous = [(worktree / p).read_bytes() for p in snow.ALLOWLIST]
+                write_metadata(metadata, candidate)
+                result = self.reconcile(candidate, worktree, metadata, root/"result")
+                self.assertEqual(result["decision"], "no-op" if case == "clock" else "publish")
+                after = snow.validate_product(worktree)
+                self.assertEqual(after.provider_states[nrcs], before.provider_states[nrcs])
+                if case == "clock":
+                    self.assertEqual(previous, [(worktree / p).read_bytes() for p in snow.ALLOWLIST])
+                else:
+                    self.assertEqual(after.actions[cdec], "refreshed")
+                    self.assertEqual(after.provider_states[cdec], snow.validate_product(candidate).provider_states[cdec])
+
     def test_03_globally_stale_candidate_is_no_op(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

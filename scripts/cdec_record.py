@@ -37,9 +37,13 @@ class GitRecord:
         check(ref["ref"] == REF and ref["object"]["type"] == "commit", "Invalid control ref")
         return oid(ref["object"]["sha"])
 
-    def read(self):
+    def _read_tip(self):
         rev = self.tip()
-        _, state = self.read_commit(rev)
+        commit, state = self.read_commit(rev)
+        return rev, commit, state
+
+    def read(self):
+        rev, _, state = self._read_tip()
         return rev, state
 
     def read_commit(self, rev):
@@ -83,16 +87,24 @@ class GitRecord:
             # A dropped reply may follow a successful update. No second PATCH.
             pass
         try:
-            actual, content = self.read()
+            actual, observed, content = self._read_tip()
         except Hold as exc:
             if str(exc) != "Control API response unavailable":
                 raise
-            actual, content = self.read()
+            actual, observed, content = self._read_tip()
+        if record.get("state") == "owned":
+            # Only a different run's direct sibling proves contention. Never
+            # use a successor, an unchanged parent or the PATCH reply as a grant.
+            direct = [p["sha"] for p in observed["parents"]] == [expected]
+            if (direct and actual not in (expected, child) and content.get("state") == "owned"
+                    and content["owner"]["run"] != record["owner"]["run"]):
+                raise Hold("Competing CDEC claim on same parent")
+            check(direct and actual == child and content == record, "CDEC claim unconfirmed")
+            return child
         if actual != child and record.get("state") in ("hold", "clear"):
             # An immediately eligible peer may already own the next revision.
             # A terminal transition may use positive ancestry proof. A claim may not.
-            successor, _ = self.read_commit(actual)
-            if [p["sha"] for p in successor["parents"]] == [child]:
+            if [p["sha"] for p in observed["parents"]] == [child]:
                 _, content = self.read_commit(child)
                 actual = child
         check(actual == child and content == record, "Control update unconfirmed")

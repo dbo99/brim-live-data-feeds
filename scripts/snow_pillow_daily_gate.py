@@ -1,6 +1,7 @@
-"""Admit one bounded SWE acquisition for an eligible Pacific source day."""
+"""Admit one bounded SWE acquisition per eligible Pacific slot."""
 from datetime import date, datetime, time, timedelta, timezone
 from itertools import product
+from typing import NamedTuple
 from pathlib import Path
 from time import sleep
 from zoneinfo import ZoneInfo
@@ -38,7 +39,8 @@ PRODUCT = tuple("docs/data/snow_pillow_" + suffix for suffix in
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 SWE_ID = 288862661
-EARLY_CRON = "47 19 * * *"
+AM_CRON, PM_CRON = "7 7 * * *", "7 23 * * *"
+TRIGGER_ACTOR = 369188323
 BUILD = "Build isolated Snow Pillow candidate"
 
 
@@ -74,20 +76,47 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+class Opportunity(NamedTuple):
+    day: date
+    period: str
+
+    @property
+    def key(self):
+        return f"{self.day}-{self.period}"
+
+    @property
+    def cutoff(self):
+        return self.day if self.period == "PM" else self.day - timedelta(days=1)
+
+    @property
+    def release(self):
+        if self.period == "AM":
+            edge = datetime.combine(self.day, time(23, 7), PACIFIC)
+        else:
+            tomorrow = self.day + timedelta(days=1)
+            edge = datetime.combine(tomorrow, time.min if (tomorrow.month, tomorrow.day) == (10, 1)
+                                    else time(7, 7), PACIFIC)
+        return edge.astimezone(timezone.utc)
+
+
+def opportunity(created):
+    # Creation owns the opportunity for all phases. An overnight PM is
+    # yesterday's grant, even if the runner or a second route starts today.
+    local = created.astimezone(PACIFIC)
+    if local.time() < time(7, 7):
+        return Opportunity(local.date() - timedelta(days=1), "PM")
+    return Opportunity(local.date(), "AM" if local.time() < time(23, 7) else "PM")
+
+
 def fetch_cutoff(created):
-    # Before the ordinary afternoon opportunity, use the last completed
-    # Pacific day. Later arrivals keep the existing provider query window.
-    day = created.astimezone(PACIFIC).date()
-    if created < datetime.combine(day, time(22, 20), timezone.utc):
-        return day - timedelta(days=1)
-    return day
+    return opportunity(created).cutoff
 
 
 def standing_bindings(raw):
     # Only an exact, separately authorized NRCS spent receipt may resolve
     # missing directive evidence. A known restriction is checked independently.
     base, *items = raw.split(";")
-    require(not items or base.startswith("standing/"), "Invalid historical decisions")
+    require(not items or base.startswith("slots-v1/"), "Invalid historical decisions")
     require(len(items) <= 32 and len(set(items)) == len(items)
             and all(re.fullmatch(r"nrcs=[0-9a-f]{64}", item) for item in items),
             "Invalid historical decisions")
@@ -96,14 +125,14 @@ def standing_bindings(raw):
 
 def checkpoint_fields(base):
     fields = base.split("/")
-    require(len(fields) == 5 and fields[0] == "standing"
+    require(len(fields) == 5 and fields[0] == "slots-v1"
             and re.fullmatch(r"after-[1-9][0-9]{0,19}", fields[4]),
             "Expected settled standing SWE authority")
     _, first, source, prior, anchor = fields
     return date.fromisoformat(first), oid(source), oid(prior), int(anchor[6:])
 
 
-def slot(env, now, created):
+def slot(env, now, created, actor=None):
     retention = env.get("GITHUB_RETENTION_DAYS", "")
     require(re.fullmatch(r"[1-9][0-9]{0,3}", retention) and int(retention) >= 35,
             "Repository receipt retention below 35 days or unknown")
@@ -111,28 +140,30 @@ def slot(env, now, created):
     first, source, prior, anchor = checkpoint_fields(base)
     event = env["GITHUB_EVENT_NAME"]
     require(event in {"schedule", "workflow_dispatch"}
-            and (event != "schedule" or env["SWE_CRON"] in {"20 22 * * *", EARLY_CRON})
+            and (event != "schedule" or env["SWE_CRON"] in {AM_CRON, PM_CRON})
             and env["GITHUB_REPOSITORY"] == "dbo99/brim-live-data-feeds"
             and env["GITHUB_REF"] == "refs/heads/main"
             and env["GITHUB_WORKFLOW_REF"] == f'dbo99/brim-live-data-feeds/{WORKFLOW}@refs/heads/main'
             and env["GITHUB_RUN_ATTEMPT"] == "1" and env.get("NRCS_HOLD") == "false",
             "Uncleared SWE event")
-    day = created.astimezone(PACIFIC).date()
+    window = opportunity(created)
+    intended = env.get("SWE_SLOT", "")
+    if event == "workflow_dispatch" and (actor or {}).get("type") == "Bot":
+        require(actor["id"] == TRIGGER_ACTOR and intended == window.key, "Unbound SWE App slot")
+    else:
+        require(not intended and (event == "schedule" or (actor or {}).get("type") == "User"),
+                "Unexpected SWE slot selection")
+    day = window.day
     require(first <= day and first.year + (first.month >= 10) == day.year + (day.month >= 10),
             "Outside standing SWE water year")
     require(created <= now, "SWE event creation in the future")
-    return source, prior, anchor, first, day
+    return source, prior, anchor, first, window
 
 
-def require_headroom(day, phase, now):
-    # The authenticated creation day owns every phase, including queued publication.
-    tomorrow = day + timedelta(days=1)
-    release = datetime.combine(tomorrow, time(22, 20), timezone.utc)
-    if (tomorrow.month, tomorrow.day) == (10, 1):
-        release = datetime.combine(tomorrow, time.min, PACIFIC)
-    require(now + timedelta(minutes={
-        "start": 80, "acquire": 50, "publish": 20
-    }[phase]) < release, f"Insufficient SWE {phase} headroom before release for {day}")
+def require_headroom(window, phase, now):
+    reserve = {"start": 80, "acquire": 50, "publish": 20}[phase]
+    require(now.astimezone(timezone.utc) + timedelta(minutes=reserve) < window.release,
+            f"Insufficient SWE {phase} headroom before release for {window.key}")
 
 
 def github(endpoint):
@@ -228,7 +259,7 @@ def nonconflict(run_id, get, source=None):
             raise MovingInventory(mismatch)
 
 
-def check_shared_activity(current, get, source, day):
+def check_shared_activity(current, get, source, window):
     try:
         return nonconflict(current["id"], get, source)
     except MovingInventory as error:
@@ -244,7 +275,7 @@ def check_shared_activity(current, get, source, day):
     signal.alarm(seconds)
     try:
         end = datetime.now(timezone.utc) + timedelta(seconds=seconds)
-        require_headroom(day, "acquire", end)
+        require_headroom(window, "acquire", end)
         prep, = [j for j in jobs(current, get) if j["name"] == "prepare-candidate"]
         # Leave 25 minutes for the build and five for binding and validation.
         started = utc(prep["started_at"])
@@ -524,7 +555,25 @@ def spent_failure(run, prep, pub, get, *, download=None, now=None):
     reconciled_tip(store, tip, current, commit["sha"], api, now)
 
 
-def standing_generation(source, bootstrap, anchor_id, first, current, get, phase, *, release_head=None):
+def debit(window, stamp, prep, usage, physical):
+    # No provider timestamps are inferred. The authenticated build interval
+    # conservatively counts on BOTH civil days if it straddles midnight.
+    require(window not in usage, "Duplicate SWE slot spending")
+    builds = [s for s in prep["steps"] if s["name"] == BUILD]
+    require(len(builds) == 1 and all(isinstance(builds[0].get(k), str)
+            for k in ("started_at", "completed_at")), "Incomplete SWE spending interval")
+    start, end = (datetime.fromtimestamp(utc(builds[0][k]), timezone.utc)
+                  for k in ("started_at", "completed_at"))
+    require(stamp <= start <= end and start < window.release
+            and end - start < timedelta(days=1), "Unbound SWE spending interval")
+    for day in {t.astimezone(PACIFIC).date() for t in (start, end)}:
+        physical[day] = physical.get(day, 0) + 1
+        require(physical[day] <= 2, "Excess physical SWE starts")
+    usage[window] = "slot_spent"
+    return end.astimezone(PACIFIC).date()
+
+
+def standing_generation(source, bootstrap, anchor_id, first, current, get, phase, *, release_head=None, checked=None):
     """Reconcile backwards to the most recent delivery authenticated by this authority."""
     page = get(f"actions/workflows/{SWE_ID}/runs?per_page=100")
     rows = sorted(page["workflow_runs"], key=lambda r: r["run_number"], reverse=True)
@@ -547,9 +596,18 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
     history = rows if release_head else rows[1:]
     expected = current["run_number"] if release_head else current["run_number"] - 1
     latest = created_at(current)
-    day = latest.astimezone(PACIFIC).date()
+    window = opportunity(latest)
+    # The execution date can restrict a grant, never create or reassign one.
+    physical_day = (checked or latest).astimezone(PACIFIC).date()
     digest = hashlib.sha256(base.encode()).hexdigest()
-    spent_days = set()
+    usage, physical = {}, {}
+    generation = live_product
+
+    def result():
+        decision = usage.get(window)
+        if not decision and not release_head and physical.get(physical_day, 0) >= 2:
+            decision = "physical_limit"
+        return generation, decision
     for run in history:
         stamp = created_at(run)
         require(run["run_number"] == expected and stamp <= latest and run["workflow_id"] == SWE_ID
@@ -566,7 +624,7 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
                     and product_commit(bootstrap) == bootstrap
                     and run["conclusion"] in ("success", "failure", "skipped"),
                     "Wrong settled SWE checkpoint")
-            return live_product, day in spent_days
+            return result()
         require(not git("diff", "--name-only", source, run["head_sha"], "--", *SOURCE),
                 "Unreviewed post-checkpoint SWE execution")
         prep, pub = completed_jobs(run, get)
@@ -586,7 +644,9 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
             artifacts = complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
             require(not artifacts, "Conflicting evidence for previous unspent SWE run")
             continue
-        require(stamp.astimezone(PACIFIC).date() >= first, "Pre-term SWE spending")
+        previous_slot = opportunity(stamp)
+        require(previous_slot.day >= first, "Pre-term SWE spending")
+        last_date = debit(previous_slot, stamp, prep, usage, physical)
         from cdec_live_jobs import component_marker
         marker = component_marker(prep)
         component = None
@@ -606,27 +666,28 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
                              or (pub["conclusion"] in ("failure","cancelled")
                                  and prep["conclusion"] == "success" and actual[2][1] == "success"))
                         and product_commit(run["head_sha"]) == live_product, "Partial publication outcome uncertain")
-            failed_day = stamp.astimezone(PACIFIC).date()
-            require(failed_day not in spent_days, "Duplicate failed SWE spending")
-            spent_days.add(failed_day)
             continue
         require(run["conclusion"] == prep["conclusion"] == pub["conclusion"] == "success"
                 and outcomes(prep, CANDIDATE_STEPS) == [(name, "success") for name in CANDIDATE_STEPS],
                 "Unreconciled SWE spending")
-        retention_step = "Retain SWE generation " + live_product + "-" + digest
+        retention_step = f"Retain SWE generation {live_product}-{digest}-{previous_slot.key}"
         publish = ("Verify SWE term and predecessor before publication",
                    "Reconcile and publish Snow Pillow candidate onto current main",
                    "Read back the published generation", retention_step)
         require(outcomes(pub, publish) == [(name, "success") for name in publish],
                 "Incomplete SWE publication readback")
-        # A no-op may retain the exact event predecessor and still consumed its day.
+        # A publisher no-op retains the generation and consumes the slot.
         previous = product_commit(run["head_sha"])
         if previous != live_product:
             require(len(git("show", "-s", "--format=%P", live_product).split()) == 1, "Unexpected SWE publication parents")
         verify_successor(previous, live_product, run["id"], run["head_sha"], run["run_attempt"])
-        delivered_day = stamp.astimezone(PACIFIC).date()
-        require(delivered_day not in spent_days, "Conflicting SWE spending and delivery")
-        return live_product, day in spent_days or delivered_day == day
+        if previous != live_product:
+            usage[previous_slot] = "already_delivered"
+        # Include earlier starts on the same physical day, even behind a
+        # successful publication. Roll only behind a verified older receipt.
+        if last_date < physical_day and previous_slot < window:
+            return result()
+        live_product = previous
     raise ValueError("No authenticated delivery in bounded SWE history")
 
 
@@ -647,11 +708,16 @@ def predecessor(source, prior, head, day, spent=False, *, requested=None):
         summary = json.loads(Path(path).read_text())
         cutoff = date.fromisoformat(summary["fetch_end_date"])
         cutoffs.add(cutoff)
-        require(summary["current_water_year"] == day.year + (day.month >= 10)
+        # October 1 AM verifies the retained prior WY solely for a no-spend
+        # deferral. Every provider-capable phase still requires the current WY.
+        deferred = (day.month, day.day) == (10, 1) and requested == day - timedelta(days=1)
+        require(summary["current_water_year"] == cutoff.year + (cutoff.month >= 10)
+                and (deferred or summary["current_water_year"] == day.year + (day.month >= 10))
                 and (cutoff < day or (spent and cutoff == day)),
                 "Duplicate, stale or unsupported SWE source day")
     require(len(cutoffs) == 1, "Inconsistent SWE predecessor fetch dates")
-    return requested is not None and requested in cutoffs
+    if requested is not None:
+        require(next(iter(cutoffs)) <= requested, "Predecessor later than requested SWE cutoff")
 
 
 def check_enabled(get):
@@ -702,9 +768,11 @@ def review_checkpoint(get):
             and get(latest_path)["workflow_runs"] == [latest],
             "SWE release boundary moved")
     return dict(through_run=latest["id"], through_number=latest["run_number"], last_good=generation,
-                budget_day_spent=None if latest["id"] == anchor else spent,
+                latest_slot=opportunity(created_at(latest)).key,
+                slot_spent=None if latest["id"] == anchor else bool(spent),
                 protected_tip=tip, incumbent_source=source,
-                earliest_first_day=str(created_at(latest).astimezone(PACIFIC).date() + timedelta(days=1)))
+                earliest_first_day=str(datetime.fromisoformat(latest["updated_at"].replace("Z", "+00:00"))
+                                       .astimezone(PACIFIC).date() + timedelta(days=1)))
 
 
 def main(phase):
@@ -723,7 +791,7 @@ def main(phase):
         with open(env["GITHUB_OUTPUT"], "a") as out:
             base, _ = standing_bindings(env["SWE_CLEARANCE"])
             checkpoint_fields(base)
-            label = commit + "-" + hashlib.sha256(base.encode()).hexdigest()
+            label = commit + "-" + hashlib.sha256(base.encode()).hexdigest() + "-" + env["SWE_CHECKED_SLOT"]
             print("receipt_step=Retain SWE generation " + label, file=out)
             print("generation=" + label, file=out)
         return
@@ -735,28 +803,28 @@ def main(phase):
             and current["status"] == "in_progress",
             "Unbound SWE run")
     created = created_at(current)
-    source, prior, anchor_id, first, budget_day = slot(env, datetime.now(timezone.utc), created)
-    prior, spent = standing_generation(source, prior, anchor_id, first, current, github, phase)
-    cutoff = fetch_cutoff(created)
-    require(cutoff.year + (cutoff.month >= 10) == budget_day.year + (budget_day.month >= 10),
-            "Fetch cutoff outside current SWE water year")
-    covered = predecessor(source, prior, head, budget_day, spent, requested=cutoff)
-    if covered:
-        decision = "already_delivered"
-    elif spent:
-        decision = "budget_day_spent"
-    elif current["event"] == "schedule" and env["SWE_CRON"] == EARLY_CRON and cutoff < budget_day:
-        # A punctual backup must leave the afternoon query its daily allowance.
-        decision = "early_deferred"
+    checked = datetime.now(timezone.utc)
+    source, prior, anchor_id, first, window = slot(env, checked, created, current.get("actor"))
+    prior, spent = standing_generation(source, prior, anchor_id, first, current, github, phase, checked=checked)
+    cutoff = window.cutoff
+    predecessor(source, prior, head, window.day, spent, requested=cutoff)
+    # Matching yesterday's provisional query end is NOT a morning debit.
+    # A late native cron may only wake its own period, never the next.
+    if spent:
+        decision = spent
+    elif (window.day.month, window.day.day, window.period) in ((9, 30, "PM"), (10, 1, "AM")):
+        decision = "water_year_deferred"
+    elif current["event"] == "schedule" and env["SWE_CRON"] != (AM_CRON if window.period == "AM" else PM_CRON):
+        decision = "slot_deferred"
     else:
         decision = "acquire"
 
     if decision == "acquire":
-        require_headroom(budget_day, phase, datetime.now(timezone.utc))
+        require_headroom(window, phase, datetime.now(timezone.utc))
     else:
         require(phase == "start", f"SWE {phase} refused: {decision}")
     if phase == "acquire":
-        check_shared_activity(current, github, source, budget_day)
+        check_shared_activity(current, github, source, window)
         # The supervisor authenticates a provider-local hold immediately before
         # starting the child. An owned or unclassified record still stops preparation.
         _, state = GitRecord(lambda method, path: github(path)).read()
@@ -771,17 +839,18 @@ def main(phase):
         check_component_files(candidate, env, github)
     check_enabled(github)
     if decision == "acquire":
-        require_headroom(budget_day, phase, datetime.now(timezone.utc))
+        require_headroom(window, phase, datetime.now(timezone.utc))
     if phase == "start":
         with open(env["GITHUB_OUTPUT"], "a") as out:
             print(f"decision={decision}", file=out)
-        print(f"SWE {decision}: Pacific budget day {budget_day}, query cutoff {cutoff}")
+        print(f"SWE {decision}: Pacific slot {window.key}, query cutoff {cutoff}")
     elif phase == "acquire":
         with open(env["GITHUB_ENV"], "a") as out:
             print(f"SNOW_PILLOW_FETCH_END_DATE={cutoff}", file=out)
     elif phase == "publish":
         with open(env["GITHUB_ENV"], "a") as out:
             print(f"SWE_PREDECESSOR_GENERATION={prior}", file=out)
+            print(f"SWE_CHECKED_SLOT={window.key}", file=out)
 
 
 if __name__ == "__main__":

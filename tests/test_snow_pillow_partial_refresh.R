@@ -165,13 +165,18 @@ make_result <- function(provider_id,
 }
 
 make_prior_outputs <- function(valid = TRUE) {
+  included <- list(publication_action = "refreshed", fresh_latest_rows = 2L,
+                   fresh_trace_rows = 4L, fresh_site_count = 2L)
+  summary <- list(refresh = list(providers = list(
+    cdec_snow_sensor = included, nrcs_snotel = included
+  )))
   list(
     valid = valid,
     problems = if (valid) character() else "invalid prior fixture",
     latest = prior_latest,
     trace = prior_trace,
-    latest_summary = list(),
-    trace_summary = list()
+    latest_summary = summary,
+    trace_summary = summary
   )
 }
 
@@ -687,6 +692,31 @@ scenario("Both providers fail: publication refused and files unchanged", {
 
   assert_true(!resolved$publish, "Both-provider failure must refuse publication.")
   assert_equal(before, after, "Both-provider failure must leave all files unchanged.")
+})
+
+scenario("Retained inventory survives longer failed windows but cannot shrink", {
+  results <- list(
+    nrcs_snotel = make_result("nrcs_snotel", FALSE, tibble(), tibble(), "unavailable"),
+    cdec_snow_sensor = make_result("cdec_snow_sensor", TRUE, fresh_cdec_latest, fresh_cdec_trace)
+  )
+  prior <- make_prior_outputs()
+  for (days in c(6L, 12L)) {
+    results$nrcs_snotel$qa <- snow_provider_completeness_minimums(
+      "nrcs_snotel", 2L, days, 0.9, 0.9
+    )
+    resolved <- resolve(results, prior)
+    assert_true(resolved$publish, resolved$refusal_reason)
+    assert_equal(filter(resolved$trace, live_provider_key == "nrcs_snotel"),
+                 filter(prior_trace, live_provider_key == "nrcs_snotel"),
+                 "Retained observations changed.")
+    refresh <- snow_build_refresh_metadata(results, resolved, "2025-10-12T00:02:00Z")
+    prior$latest_summary$refresh <- prior$trace_summary$refresh <- refresh
+  }
+  missing <- prior
+  missing$trace <- head(prior$trace, -1L)
+  assert_true(!resolve(results, missing)$publish, "Silent trace loss was admitted.")
+  prior$trace_summary$refresh$providers$nrcs_snotel <- NULL
+  assert_true(!resolve(results, prior)$publish, "Unbound prior counts were admitted.")
 })
 
 scenario("Failed provider without valid prior rows: publication refused", {
@@ -1398,6 +1428,24 @@ scenario("Prior latest, summary, trace, and trace-summary validation", {
   assert_equal(validation$trace$obs_date_local, as.character(prior_trace$obs_date_local),
                "Saved observation dates must bind to fresh text labels without changing the day.")
 
+  for (defect in c("identity", "duplicate", "date", "wrong WY", "invalid SWE")) {
+    damaged <- prior_trace
+    switch(defect,
+      identity = damaged$provider_station_id[1] <- "wrong",
+      duplicate = damaged[1, ] <- damaged[2, ],
+      date = damaged$obs_date_local[1] <- "2025-10-03",
+      "wrong WY" = damaged$water_year[1] <- current_water_year - 1L,
+      "invalid SWE" = damaged$swe_in[1] <- max_valid_swe_in + 1
+    )
+    readr::write_csv(damaged, paths[["trace_csv"]])
+    check <- snow_validate_prior_outputs(
+      paths, stations, current_water_year, max_valid_swe_in,
+      required_latest_columns, required_trace_columns, prior_latest
+    )
+    assert_true(!check$valid, paste("Invalid predecessor accepted:", defect))
+  }
+  readr::write_csv(prior_trace, paths[["trace_csv"]])
+
   malformed <- jsonlite::fromJSON(paths[["latest_geojson"]], simplifyVector = FALSE)
   malformed$features[[1]]$properties <-
     malformed$features[[1]]$properties[
@@ -1451,11 +1499,16 @@ scenario("Current full-size tracked product passes provider and combined QA", {
     current_paths[["latest_summary"]],
     "Current latest summary"
   )
-  current_expected_days <- as.integer(
-    as.Date(current_summary$fetch_end_date) -
-      as.Date(current_summary$fetch_start_date) +
-      1L
+  # The tracked product may itself be partial. Exercise its actual action
+  # and recorded completed-day floor, never simulate a new fetch of old rows.
+  current_prior <- snow_validate_prior_outputs(
+    current_paths, current_stations, as.integer(current_summary$current_water_year),
+    max_valid_swe_in, setdiff(names(current_latest), c(".geometry_longitude", ".geometry_latitude")),
+    names(current_trace)
   )
+  assert_true(current_prior$valid, paste(current_prior$problems, collapse = "; "))
+  current_latest <- current_prior$latest
+  current_trace <- current_prior$trace
 
   current_results <- list()
   current_min_trace_rows <- 0L
@@ -1463,13 +1516,17 @@ scenario("Current full-size tracked product passes provider and combined QA", {
     policy <- coverage_defaults[[provider_id]]
     provider_stations <- current_stations |>
       dplyr::filter(.data$live_provider_key == provider_id)
-    minimums <- snow_provider_completeness_minimums(
-      provider_id = provider_id,
-      indexed_station_count = nrow(provider_stations),
-      expected_fetch_days = current_expected_days,
-      station_fraction = policy$station_fraction,
-      row_fraction = policy$row_fraction
-    )
+    status <- current_summary$refresh$providers[[provider_id]]
+    if (identical(status$publication_action, "carried_forward")) {
+      current_min_trace_rows <- current_min_trace_rows + status$carried_forward_trace_rows
+      current_results[[provider_id]] <- snow_provider_result(
+        provider_id, success = FALSE, failure_reason = status$failure_reason
+      )
+      next
+    }
+    minimums <- current_summary$qa_guardrails$provider_qa[[provider_id]]
+    stopifnot(minimums$passed, minimums$min_row_fraction >= policy$row_fraction,
+              minimums$min_station_fraction >= policy$station_fraction)
     observations <- current_trace |>
       dplyr::filter(.data$live_provider_key == provider_id) |>
       dplyr::transmute(
@@ -1508,19 +1565,19 @@ scenario("Current full-size tracked product passes provider and combined QA", {
       trace_rows = current_trace |>
         dplyr::filter(.data$live_provider_key == provider_id),
       qa = qa,
-      fetch_started_at_utc = "2026-07-25T00:00:00Z",
-      fetch_completed_at_utc = "2026-07-25T00:01:00Z"
+      fetch_started_at_utc = status$fetch_started_at_utc,
+      fetch_completed_at_utc = status$fetch_completed_at_utc
     )
   }
 
   resolved <- snow_resolve_publication(
     provider_results = current_results,
-    prior_outputs = NULL,
+    prior_outputs = current_prior,
     stations = current_stations,
     current_water_year = as.integer(current_summary$current_water_year),
     max_valid_swe_in = max_valid_swe_in,
     min_trace_rows = current_min_trace_rows,
-    min_latest_swe_rows = 10L,
+    min_latest_swe_rows = current_summary$qa_guardrails$min_latest_swe_rows,
     required_latest_columns = names(current_latest),
     required_trace_columns = names(current_trace)
   )
@@ -1528,7 +1585,8 @@ scenario("Current full-size tracked product passes provider and combined QA", {
     resolved$publish,
     paste("Current full-size product simulation failed:", resolved$refusal_reason)
   )
-  assert_equal(resolved$decision$mode, "full", "Current product should simulate a full refresh.")
+  assert_equal(resolved$decision$mode, current_summary$refresh$mode,
+               "Tracked provider outcome changed.")
 })
 
 message("All deterministic snow partial-refresh tests passed.")

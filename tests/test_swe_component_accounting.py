@@ -1,6 +1,8 @@
 """Focused provider-free checks for component closure, restricted custody and exact publication."""
+from contextlib import redirect_stderr
 import copy
 import hashlib
+import io
 from pathlib import Path
 import sys
 import unittest
@@ -9,7 +11,7 @@ from unittest.mock import Mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import cdec_live_jobs as jobs
 from cdec_backoff import CLEAR, Hold
-from cdec_live import can_claim, component_receipt, public_state
+from cdec_live import CollectorRecord, can_claim, component_receipt, public_state
 from cdec_record import encode
 from cdec_session import Session
 
@@ -37,6 +39,30 @@ class ComponentAccounting(unittest.TestCase):
         changed["component"]["receipt"]["products"][0] = "0"*64
         with self.assertRaises(Hold):
             public_state(changed)
+
+    def test_reservoir_begin_reports_only_valid_unresolved_accounting(self):
+        state = dict(CLEAR, state="unresolved", owner=self.owner, ticket=self.ticket,
+                     spent_sha256=hashlib.sha256(encode(self.receipt)).hexdigest(),
+                     component=dict(controller=81, artifact=91, receipt=self.receipt))
+        hold = dict(CLEAR, state="hold", owner=self.owner, route="/dynamicapp/req/JSONDataServlet",
+                    http_status=429, observed=100, until=300, redirected=False)
+        owner = dict(self.owner, feed="reservoir", run=42, job=20)
+        for prior, expected in (
+            (state, "CDEC claim blocked before transfer by unresolved accounting\n"),
+            (dict(state, spent_sha256="0"*64), ""),
+            (hold, ""),
+        ):
+            with self.subTest(state=prior["state"]), redirect_stderr(io.StringIO()) as err:
+                reader, demand, terminal = Mock(), Mock(), Mock()
+                reader.read.return_value = ("d"*40, prior)
+                store = CollectorRecord(reader, owner, demand, terminal, Mock(), utc=lambda: 200)
+                session = Session(store, owner)
+                self.assertEqual(session.message(b'{"op":"begin","route":"/dynamicapp/getAll"}'), b"HOLD\n")
+                self.assertTrue(session.failed and session.closed)
+                self.assertIsNone(session.ticket)
+                demand.assert_not_called()
+                terminal.assert_not_called()
+                self.assertEqual(err.getvalue(), expected)
 
     def test_independent_nrcs_evidence_and_complete_order(self):
         for rows in ([self.rows[-1]], self.rows[::-1], self.rows + [self.rows[0]],

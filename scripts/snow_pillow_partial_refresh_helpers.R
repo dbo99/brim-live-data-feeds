@@ -1237,25 +1237,20 @@ snow_resolve_publication <- function(provider_results,
         ))
       }
 
-      min_prior_sites <- as.integer(result$qa$min_sites %||% 1L)
-      min_prior_rows <- as.integer(result$qa$min_rows %||% 1L)
-      prior_sites <- dplyr::n_distinct(trace_piece$station_uid)
-      if (nrow(trace_piece) < min_prior_rows || prior_sites < min_prior_sites) {
+      # Admission binds the four predecessor files to the accepted Git generation.
+      # Check the inventory actually included, even after several partial builds.
+      # The failed request's minimums apply only to its fresh observations.
+      prior <- prior_outputs$latest_summary$refresh$providers[[provider_id]]
+      prefix <- if (identical(prior$publication_action, "refreshed")) "fresh_" else "carried_forward_"
+      if (!isTRUE(prior$publication_action %in% c("refreshed", "carried_forward")) ||
+          !identical(prior, prior_outputs$trace_summary$refresh$providers[[provider_id]]) ||
+          !identical(prior[[paste0(prefix, "latest_rows")]], nrow(latest_piece)) ||
+          !identical(prior[[paste0(prefix, "trace_rows")]], nrow(trace_piece)) ||
+          !identical(prior[[paste0(prefix, "site_count")]], dplyr::n_distinct(trace_piece$station_uid))) {
         return(list(
           publish = FALSE,
           decision = decision,
-          refusal_reason = paste0(
-            "partial refresh refused because prior trace coverage is too low for ",
-            provider_id,
-            ": rows ",
-            nrow(trace_piece),
-            " < ",
-            min_prior_rows,
-            " or sites ",
-            prior_sites,
-            " < ",
-            min_prior_sites
-          )
+          refusal_reason = paste0("prior included counts are inconsistent for ", provider_id)
         ))
       }
     }
