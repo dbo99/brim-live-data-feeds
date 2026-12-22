@@ -234,6 +234,23 @@ build and publication graph, with no artifacts. A failed build requires
 its original policy-bound terminal log and empty artifact inventory.
 Charge its original day. Neither outcome advances the predecessor.
 
+SNOTEL SMS publication has a 20-minute job limit. Count setup from the
+authenticated job start, allow up to ten minutes for it and reserve ten
+minutes for completion. The 25-minute remaining-slot check still applies.
+
+A completed preparation and upload followed by failure at publication
+admission can be charged without advancing the product. Require the exact
+skipped publish and acknowledgment steps, original terminal and upload
+proofs, matching source, parent, catalog and complete spending. A missing
+recent artifact or conflicting evidence holds admission. The two-day upload
+can expire without refunding spent attempts. For a source transition before
+a successor lands, bind the outgoing reviewed commit and policy digest as
+`prior_unpublished.source` and `prior_unpublished.policy_sha256`. These
+authenticate history only. If an intervening provider-free gate refusal
+used that source, also include it in `prior_gate_source` and verify the
+skipped-build graph and empty artifact list. Remove the binding on settlement beyond that
+history. Never rerun an acquisition to deliver its saved files.
+
 SWE opens at 07:07 and 23:07 America/Los_Angeles. These two slots require
 a separate source-bound authority. Each closes at the next Pacific opening,
 with strictly more than 80, 50 and 20 minutes left at start, acquisition
