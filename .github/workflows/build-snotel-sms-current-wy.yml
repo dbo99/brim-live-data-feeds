@@ -121,7 +121,7 @@ jobs:
     needs: prepare-candidate
     if: ${{ github.ref == 'refs/heads/main' && needs.prepare-candidate.outputs.candidate_ready == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: write
       actions: read
