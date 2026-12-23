@@ -106,7 +106,9 @@ ownership.
   control ref for covered requests, retries and redirects. The trusted controller
   authenticates ownership and records completion or backoff. A timed hold expires
   at its verified UTC deadline. Unresolved ownership or ambiguous directives
-  block further CDEC transfers. Reservoir scheduling and publication are independent.
+  block Reservoirs. Only SWE can qualify for the narrowly scoped continuation
+  in section 11, pending deployment. Reservoir scheduling and publication
+  remain independent.
 - **Sources:** CDEC latest sensor-15 table, CDEC daily reservoir report,
   curated station/capacity inputs, selective CNRFC observed storage fallback,
   and USACE availability context.
@@ -567,7 +569,19 @@ ownership.
   controller records unresolved CDEC ownership and the original ledger on the
   protected ticket. Publication requires independent confirmation of that
   accounting. Future eligible NRCS-only preparation authenticates the durable
-  record and native job attestations. Covered CDEC transfers remain blocked.
+  record and native job attestations. Covered CDEC transfers remain blocked
+  except for the following pending SWE rule.
+- **SWE continuation pending deployment.** Under an active, source-bound
+  `swe-recv-next-day-v1` grant, one otherwise admitted later SWE opportunity
+  may claim the exact unresolved component directly. Require a verified
+  clear origin, terminal accounting and publication, successful earlier
+  transfers without restrictions, and one final CDEC receive failure with
+  zero captured headers and no established status. The intended Pacific day
+  must follow the failed slot day and the last civil date charged. Keep
+  UNKNOWN and every charge. A second interruption without an authenticated
+  release still requires reconciliation. The accepted risk is an unseen
+  provider directive. This rule establishes neither consent nor expiry.
+- **Other failures.**
   An ordinary failed build retains its ordered failure ledger for 35
   days. Incomplete bodies consume the full outstanding allowance. Only the
   independent terminal job graph, immutable artifact and applicable protected

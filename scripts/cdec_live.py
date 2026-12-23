@@ -136,10 +136,10 @@ class PublicGitRecord(GitRecord):
         commit, state = super().read_commit(rev)
         return commit, public_state(state)
 
-    def replace(self, expected, state):
+    def replace(self, expected, state, *, before_claim=None):
         public_state(state)
         verify_rules(self.api, self.ruleset_id, self.rule_time)
-        return super().replace(expected, state)
+        return super().replace(expected, state, before_claim=before_claim)
 
 
 def can_claim(prior, now):
@@ -186,6 +186,8 @@ class CollectorRecord:
         self.signal, self.terminal = signal, terminal
         self.clock, self.pause, self.wait_seconds = clock, pause, wait_seconds
         self.authenticate = authenticate
+        self.receive_parent = None
+        self.receive_rule = ""
         self.utc = utc
         self.ticket = None
         self.closed = False
@@ -193,6 +195,13 @@ class CollectorRecord:
     def read(self):
         rev, state = self.reader.read()
         public_state(state)
+        if self.receive_parent and self.ticket is None:
+            check(self.owner["feed"] == "swe" and rev == self.receive_parent
+                  and state["state"] == "unresolved" and "component" in state,
+                  "Continuation parent changed before demand")
+            # As for an expired hold, this local projection permits only a
+            # request. Keep the real unresolved SHA for the signal and CAS.
+            return rev, CLEAR
         # The existing classifier checks a private receipt digest. Public reads
         # are admitted here by their own exact schema and finite expiry.
         if state["state"] != "owned":

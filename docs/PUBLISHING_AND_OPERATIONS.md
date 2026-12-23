@@ -951,8 +951,37 @@ bytes. Both the preparation and publisher verify controller attestation and
 candidate hashes. The shared publisher reconciles the carried CDEC rows against
 fresh main. A missing confirmation blocks publication and the original day stays
 charged. Later eligible NRCS preparation checks the producer and controller
-job records against durable accounting. CDEC and Reservoirs continue to honor
-the same unresolved restriction until separately authorized exact-ticket recovery.
+job records against durable accounting. The deployed default continues to
+require separate exact-ticket reconciliation.
+
+**SWE receive continuation pending release and activation.** Only a
+successful first-attempt partial SWE delivery from a verified clear origin
+can qualify. Authenticate the terminal producer, publisher and controller,
+direct child, complete charge, ordered successful HTTP 200 transfers and
+one final unknown CDEC receive error. Require the original build log to
+show zero captured headers, status zero and the matching adjacent debit.
+A generic ledger error, absent diagnostic, conflicting status, known
+restriction or uncertain ownership cannot grant a transfer.
+
+The next otherwise admitted SWE slot must have an intended Pacific day
+later than both the failed slot day and the last civil day charged.
+The optional `swe_receive` field of `CDEC_LIVE_CONTROL` joins the version
+`swe-recv-next-day-v1`, lowercase SHA-256 of the exact source-bound SWE
+clearance and either `standing` or an exclusive Unix-seconds deadline
+with slashes. Omit the field to keep the default. To change or revoke
+the rule, first disable SWE and drain its outstanding work and paired
+controllers. Reconcile reserved transfers before replacing or removing
+the field and restoring valid routes. Variables are queue snapshots.
+Editing a variable alone cannot revoke an in-flight job.
+
+The supervisor binds its existing demand to the rule and parent. The
+controller rechecks live enablement, ordinary build admission, demand
+age, restrictions and the exact tip before a non-force claim. Only
+authenticated ownership permits transfer. Preserve UNKNOWN and all
+charges in history. An unseen provider directive could still conflict
+with a later request. No known restriction can be waived. A crash or
+another interruption before verified release requires reconciliation.
+Reservoirs cannot use this rule. Neither schedules nor budgets change.
 
 SWE releases settle the outgoing standing authority against the last terminal
 run, the four-file Git generation and the protected CDEC outcome. Use the
