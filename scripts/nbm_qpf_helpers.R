@@ -1261,19 +1261,38 @@ qpf_numeric_raw <- function(qpf_mm) {
   if (any(values_in[finite] < 0)) {
     qpf_stop("validation_failed", "Numeric QPF values cannot be negative.")
   }
-  stored <- rep.int(QPF_NUMERIC_NODATA, length(values_in))
-  stored[finite] <- as.integer(round(
-    (values_in[finite] - QPF_NUMERIC_OFFSET) / QPF_NUMERIC_SCALE
-  ))
-  if (anyNA(stored[finite]) || any(stored[finite] > QPF_NUMERIC_VALID_MAX)) {
+  x <- values_in[finite]
+  scaled <- x * 1000
+  if (any(scaled >= QPF_NUMERIC_NODATA)) {
     qpf_stop("validation_failed", "Numeric QPF uint16 encoding overflow.")
   }
-  decoded <- stored[finite] * QPF_NUMERIC_SCALE + QPF_NUMERIC_OFFSET
-  errors <- abs(decoded - values_in[finite])
-  maximum_error <- if (length(errors)) max(errors) else 0
-  if (!is.finite(maximum_error) || maximum_error >= QPF_NUMERIC_SCALE / 2) {
-    qpf_stop("validation_failed", "Numeric QPF quantization error is not below 0.0005 inches.")
+
+  # Every half integer here is exactly representable. Only a product rounded
+  # ONTO a half step can hide the side of the mathematical midpoint. Recover
+  # 1000*x - scaled there using 1000 = 1024 - 16 - 8. The subtractions
+  # compare operands within a factor of two and are exact (Sterbenz).
+  lower <- floor(scaled)
+  half <- scaled - lower == 0.5
+  v <- x[half]
+  tail <- ((v * 1024 - scaled[half]) - v * 16) - v * 8
+  up <- scaled - lower > 0.5
+  up[half] <- tail > 0 | (tail == 0 & lower[half] %% 2 == 1)
+  code <- as.integer(lower + up)
+  if (anyNA(code) || any(code > QPF_NUMERIC_VALID_MAX)) {
+    qpf_stop("validation_failed", "Numeric QPF uint16 encoding overflow.")
   }
+
+  # Validate in exact half-step units. The decoded double error reported
+  # below is a machine diagnostic and can exceed 1/2000 at a valid tie.
+  delta <- scaled - code
+  if (any(abs(delta) > 0.5) || any(delta[half] * tail > 0) ||
+      any(tail == 0 & code[half] %% 2 != 0)) {
+    qpf_stop("validation_failed", "Numeric QPF nearest-thousandth check failed (stage=numeric_encode).")
+  }
+  stored <- rep.int(QPF_NUMERIC_NODATA, length(values_in))
+  stored[finite] <- code
+  decoded <- code * QPF_NUMERIC_SCALE + QPF_NUMERIC_OFFSET
+  maximum_error <- if (length(code)) max(abs(decoded - x)) else 0
   payload <- raw(length(stored) * 2L)
   low <- seq.int(1L, length(payload), by = 2L)
   payload[low] <- as.raw(stored %% 256L)
