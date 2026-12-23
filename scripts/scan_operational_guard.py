@@ -618,10 +618,10 @@ def skipped_job(job):
     return job["conclusion"] == "skipped" and job["steps"] == []
 
 
-def control_archive(run):
+def control_archive(run, *, validated=False):
     """Read the single original control archive, bound to this run and source."""
     require(run["head_repository"]["id"] == REPOSITORY_ID, "UNKNOWN_REFUSAL_REPOSITORY")
-    artifact = original_control(run)
+    artifact = original_control(run, validated=validated)
     require(artifact["workflow_run"]["head_branch"] == "main" and type(artifact["id"]) is int
             and artifact["id"] > 0 and 0 < artifact["size_in_bytes"] <= 1024**2, "INVALID_REFUSAL_ARCHIVE")
     data = subprocess.check_output(["gh", "api", f"repos/{REPOSITORY}/actions/artifacts/{artifact['id']}/zip"],
@@ -659,6 +659,29 @@ def verify_runtime_refusal(run, digests):
             and summary["runtime_status"] == summary["account_refusal"] == "UNVERIFIED"
             and summary["acquisition_supervision"] == "MISSING" and summary["build_step"] == "skipped"
             and summary["validation_step"] == summary["metadata_step"] == "skipped", "UNPROVED_RUNTIME_REFUSAL")
+
+
+PUBLISH_JOB = dt.timedelta(minutes=20)
+PUBLISH_RESERVE = dt.timedelta(minutes=10)
+# Leave the existing 30 minutes for queueing, Pages and closure.
+RELEASE_FIT = dt.timedelta(seconds=BUDGETS["SCAN_HTTP_CAMPAIGN_SECONDS"]) + PUBLISH_JOB + dt.timedelta(minutes=30)
+
+
+def require_publication_fit():
+    """Count setup, checkout, download and guard time against the actual job."""
+    run = int(os.environ["GITHUB_RUN_ID"])
+    jobs = complete_history(github(f"actions/runs/{run}/jobs?filter=all&per_page=100"), "jobs")
+    publishers = [j for j in jobs if j["name"] == "publish-to-main"]
+    require(len(publishers) == 1, "UNKNOWN_PUBLISHER_CLOCK")
+    job = publishers[0]
+    require(job["run_id"] == run and job["run_attempt"] == 1 and os.environ["GITHUB_RUN_ATTEMPT"] == "1"
+            and job["head_branch"] == "main" and job["head_sha"] == os.environ["GITHUB_SHA"]
+            and job["status"] == "in_progress", "UNKNOWN_PUBLISHER_CLOCK")
+    now = dt.datetime.now(dt.timezone.utc)
+    elapsed = now - stamp(job["started_at"])
+    require(dt.timedelta() <= elapsed <= PUBLISH_JOB - PUBLISH_RESERVE, "INSUFFICIENT_PUBLISH_JOB")
+    require(now + dt.timedelta(minutes=30) < stamp(os.environ["SCAN_RELEASE_NOT_AFTER"]),
+            "INSUFFICIENT_PUBLICATION_WINDOW")
 
 
 def standing_deadlines(day):
@@ -717,7 +740,7 @@ def measured_failure(account, plan, *, repeat=False):
     return statuses
 
 
-def failed_capture(records, run_id, source, day, digest, predecessor, *, repeat=False):
+def failed_capture(records, run_id, source, day, digest, predecessor, *, repeat=False, validated=False):
     """Shared by the finalizer and historical replay. Never grants product acceptance."""
     initial, approval, reservation, qualification, lock, runtime = (records[k] for k in FAILURE_INPUTS)
     cutoff = supported_cutoff(day).isoformat()
@@ -741,11 +764,25 @@ def failed_capture(records, run_id, source, day, digest, predecessor, *, repeat=
             and reservation == campaign_reservation(run_id, cutoff, plan, repeat), "UNBOUND_FAILED_RESERVATION")
     account = runtime["account"]
     statuses = measured_failure(account, plan, repeat=repeat)
-    if len(statuses) > len(plan):
-        require(statuses[-1] != 200, "STATION_REPEAT_SUCCEEDED")
     # The pinned transport latches directives even for COMPLETE responses.
     # Measured bytes alone cannot clear a stop or an unknown transport outcome.
     require(account["fatal"] is None, "FAILED_PROVIDER_OR_TRANSPORT_STOP")
+    if validated:
+        # A validated upload proves a debit, never a replacement generation.
+        # measured_failure already bound any repeat to the one eligible 503.
+        expected = [200] * len(plan)
+        if len(statuses) > len(plan):
+            expected[repeated_station(account["receipts"], plan)] = 503
+            expected.append(200)
+        require(statuses == expected and runtime == dict(
+            source_sha=source, run_id=str(run_id), run_attempt="1", account=account,
+            status="BUILT_ACCOUNT_COMPLETE", phase="COMPLETE", builder_state="RETURNED",
+            exception_class="NONE", account_refusal="NONE", account_predicate=True,
+            raw_provider_errors_disclosed=False) and runtime["account_predicate"] is True
+            and runtime["raw_provider_errors_disclosed"] is False, "UNPROVED_CANDIDATE_ACCOUNT")
+        return "VALIDATED_CANDIDATE"
+    if len(statuses) > len(plan):
+        require(statuses[-1] != 200, "STATION_REPEAT_SUCCEEDED")
     if statuses == [504]:
         expected = dict(status="BUILDER_EXCEPTION", phase="BUILDER", builder_state="EXCEPTION",
                         exception_class="SIMPLE_ERROR", account_refusal="REQUEST_COUNT_TYPE")
@@ -768,15 +805,16 @@ def failed_capture(records, run_id, source, day, digest, predecessor, *, repeat=
     return outcome
 
 
-def verify_failed_capture(run, step, digest, predecessor, *, repeat=False):
+def verify_failed_capture(run, step, digest, predecessor, *, repeat=False, validated=False):
     files = (*FAILURE_INPUTS, "failure-summary")
     day = operating_day(run)
     try:
-        with zipfile.ZipFile(io.BytesIO(control_archive(run))) as archive:
+        with zipfile.ZipFile(io.BytesIO(control_archive(run, validated=validated))) as archive:
             require(sorted(archive.namelist()) == sorted(k + ".json" for k in files)
                     and all(0 < e.file_size <= 65536 for e in archive.infolist()), "AMBIGUOUS_FAILED_CONTROL")
             records = {k: json.loads(archive.read(k + ".json"), object_pairs_hook=unique_fields) for k in files}
-        outcome = failed_capture(records, run["id"], run["head_sha"], day, digest, predecessor, repeat=repeat)
+        outcome = failed_capture(records, run["id"], run["head_sha"], day, digest, predecessor,
+                                 repeat=repeat, validated=validated)
         # Earlier finalizers faithfully reported the R rejection but failed their
         # own accounting step. Recount independently, retaining both failures.
         if not repeat and step == "failure" and outcome == "ACCOUNTED_STATION_HTTP_FAILURE":
@@ -787,8 +825,9 @@ def verify_failed_capture(run, step, digest, predecessor, *, repeat=False):
         summary = records["failure-summary"]
         require(summary == dict(schema="scan-safe-failure-1", outcome=outcome, runtime_status=runtime["status"],
                 phase=runtime["phase"], exception_class=runtime["exception_class"], account_refusal=runtime["account_refusal"],
-                build_step="failure", validation_step="skipped", metadata_step="skipped",
-                acquisition_supervision="CHILD_FAILURE", raw_logs_public=False)
+                build_step="success" if validated else "failure", validation_step="success" if validated else "skipped",
+                metadata_step="success" if validated else "skipped",
+                acquisition_supervision="SUCCESS" if validated else "CHILD_FAILURE", raw_logs_public=False)
                 and summary["raw_logs_public"] is False, "UNPROVED_FAILED_SUPERVISION")
     except (KeyError, ValueError, TypeError, AttributeError, zipfile.BadZipFile) as exc:
         raise Refused("INVALID_FAILED_CONTROL") from exc
@@ -873,7 +912,10 @@ def verify_spent_refusal(run, spent_days):
                 and all(0 < e.file_size <= 16384 for e in archive.infolist()), "AMBIGUOUS_SPENT_REFUSAL")
         initial, summary = (json.loads(archive.read(name), object_pairs_hook=unique_fields)
                             for name in sorted(archive.namelist()))
-    require(initial == dict(status="BUDGET_DAY_SPENT", provider_invoked_by_guard=False,
+    # Older guards stopped on an unrecognized spent outcome. The earlier
+    # day debit and this sealed, pre-reservation graph are both required.
+    require(initial["status"] in ("BUDGET_DAY_SPENT", "PRIOR_SPEND_OR_UNKNOWN")
+            and initial == dict(status=initial["status"], provider_invoked_by_guard=False,
                             run_id=str(run["id"]), run_attempt="1", source_sha=run["head_sha"])
             and initial["provider_invoked_by_guard"] is False
             and summary == dict(schema="scan-safe-failure-1", outcome="NOT_RUN", phase="UNVERIFIED",
@@ -957,7 +999,18 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *
         require(not artifacts, "UNEXPECTED_ACQUIRE_ONLY_ARTIFACT")
         return
     results = steps_for(prepare, PREP_STEPS)
-    require(skipped_job(publish), "PRIOR_SPEND_OR_UNKNOWN")
+    validated = not skipped_job(publish)
+    if validated:
+        from pages_release_record import CERT_STEP
+        # Only failed setup with the entire write step skipped is conclusive.
+        # A failed write step can follow a successful push.
+        graph = PUBLISH_STEPS[:-2] + (CERT_STEP,) + PUBLISH_STEPS[-2:]
+        require(run["conclusion"] == publish["conclusion"] == "failure"
+                and prepare["conclusion"] == "success" and results == ["success"] * len(PREP_STEPS)
+                and steps_for(publish, graph) in (
+                    ["success", "failure", "skipped", "skipped", "skipped", "success", "success"],
+                    ["success", "success", "failure", "skipped", "skipped", "success", "success"]),
+                "PRIOR_SPEND_OR_UNKNOWN")
     # Dispatch and cron can both stop at initial admission without a reservation.
     if run["conclusion"] == "success":
         require((current_code or prior_code) and prepare["conclusion"] == "success"
@@ -978,10 +1031,11 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *
                     and receipt["run_id"] == str(run["id"]) and receipt["run_attempt"] == "1"
                     and receipt["provider_invoked_by_guard"] is False, "UNBOUND_PRIOR_DUPLICATE")
         return
-    if results[8:10] == ["success", "failure"]:
-        require(run["conclusion"] == prepare["conclusion"] == "failure" and
-                results == ["success"]*9 + ["failure","skipped","skipped",results[12],"skipped"] + ["success"]*3,
-                "PRIOR_SPEND_OR_UNKNOWN")
+    if validated or results[8:10] == ["success", "failure"]:
+        if not validated:
+            require(run["conclusion"] == prepare["conclusion"] == "failure" and
+                    results == ["success"]*9 + ["failure","skipped","skipped",results[12],"skipped"] + ["success"]*3,
+                    "PRIOR_SPEND_OR_UNKNOWN")
         require(current_code or prior_code, "UNBOUND_FAILED_SOURCE")
         if prior_code:
             require(predecessor_commit == transition["generation"], "UNBOUND_FAILED_PREDECESSOR")
@@ -991,7 +1045,8 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *
             repeat = transition.get("station_503_retry") == STATION_503
         else:
             ancestor(root, reviewed, run["head_sha"])
-        return verify_failed_capture(run, results[12], policy_digest, predecessor_commit, repeat=repeat)
+        return verify_failed_capture(run, results[12], policy_digest, predecessor_commit,
+                                     repeat=repeat, validated=validated)
     if bound_days is not None:
         require(run["conclusion"] == prepare["conclusion"] == "failure"
                 and results == ["success"] * 2 + ["failure"] + ["skipped"] * 9
@@ -1012,8 +1067,20 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *
     original_control(run)
 
 
-def original_control(run):
+def original_control(run, *, validated=False):
     artifacts = complete_history(github(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
+    if validated and len(artifacts) == 2:
+        # The successful upload and finalizer survive two-day candidate expiry.
+        # Validate any listed candidate, but never require its payload for a debit.
+        name = f"scan-soil-moisture-candidate-{run['id']}-1"
+        candidates = [a for a in artifacts if a["name"] == name]
+        require(len(candidates) == 1, "AMBIGUOUS_CANDIDATE")
+        candidate = candidates[0]
+        artifacts = [a for a in artifacts if a["name"] != name]
+        require(candidate["workflow_run"] == artifacts[0]["workflow_run"]
+                and type(candidate["id"]) is int and candidate["id"] > 0 and candidate["id"] != artifacts[0]["id"]
+                and candidate["size_in_bytes"] > 0 and re.fullmatch("sha256:[0-9a-f]{64}", candidate["digest"]),
+                "UNBOUND_CANDIDATE")
     require(len(artifacts) == 1, "MISSING_PRESPEND_CONTROL")
     artifact = artifacts[0]
     bound = artifact["workflow_run"]
@@ -1237,7 +1304,7 @@ def admit(policy, env, now, pins, current, history, *, root=None, manual=None, p
     require(env.get("SCAN_ACQUIRE_ONLY", "false") == "false", "WRONG_MODE_OR_YEAR")
     cutoff, end, release = renewable_slot(policy, env, now, current, history, root=root, manual=manual, predecessor=predecessor)
     require(now + dt.timedelta(seconds=BUDGETS["SCAN_HTTP_CAMPAIGN_SECONDS"]+30) < end and
-            now + dt.timedelta(seconds=1200+900+1800) < release, "INSUFFICIENT_REMAINING_WINDOW")
+            now + RELEASE_FIT < release, "INSUFFICIENT_REMAINING_WINDOW")
     return {"status":"ADMITTED", "kind":policy["kind"], "source_cutoff_date":cutoff,
             "not_after_utc":end.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "release_not_after_utc":release.strftime("%Y-%m-%dT%H:%M:%SZ"), "budgets":BUDGETS}
@@ -1410,12 +1477,11 @@ def main():
                     and first["policy_sha256"] == receipt["policy_sha256"]
                     and first["source_cutoff_date"] == receipt["source_cutoff_date"], "STANDING_BINDING_CHANGED")
         require(now + dt.timedelta(seconds=BUDGETS["SCAN_HTTP_CAMPAIGN_SECONDS"]+30) < stamp(receipt["not_after_utc"]) and
-                now + dt.timedelta(seconds=1200+900+1800) < stamp(receipt["release_not_after_utc"]),
+                now + RELEASE_FIT < stamp(receipt["release_not_after_utc"]),
                 "INSUFFICIENT_REMAINING_WINDOW")
-        # Setup/provision/qualification 60 min + acquisition 20 + publisher 15 + queue/Pages/
-        # closure reserve 30. This is configured fit, not a runtime prediction.
-        if phase == 'initial':
-            require(now + dt.timedelta(seconds=3600+1200+900+1800) < stamp(receipt['release_not_after_utc']), 'INSUFFICIENT_COMPLETE_RUN_FIT')
+        if phase == "initial":
+            require(now + dt.timedelta(hours=1) + RELEASE_FIT < stamp(receipt["release_not_after_utc"]),
+                    "INSUFFICIENT_COMPLETE_RUN_FIT")
         stage = "DISK_HEADROOM"
         require(shutil.disk_usage(root).free >= 12*1024**3, "INSUFFICIENT_HOST_HEADROOM")
         if phase == 'initial':
@@ -1434,7 +1500,7 @@ def main():
                 active_authority(os.environ, receipt["policy_sha256"])
                 now = dt.datetime.now(dt.timezone.utc)
                 require(now + dt.timedelta(seconds=BUDGETS["SCAN_HTTP_CAMPAIGN_SECONDS"] + 30) < stamp(receipt["not_after_utc"])
-                        and now + dt.timedelta(minutes=65) < stamp(receipt["release_not_after_utc"]),
+                        and now + RELEASE_FIT < stamp(receipt["release_not_after_utc"]),
                         "INSUFFICIENT_REMAINING_WINDOW")
             stage = "RESERVATION"
             cutoff_date = receipt["source_cutoff_date"]

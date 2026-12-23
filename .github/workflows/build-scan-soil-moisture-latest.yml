@@ -256,7 +256,7 @@ jobs:
          github.run_attempt == '1' && needs.prepare-candidate.result == 'skipped' && inputs.source_cutoff_date == '')) }}
     needs: prepare-candidate
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: write
       actions: read
@@ -267,7 +267,9 @@ jobs:
 
     steps:
       - name: Check out source event
-        timeout-minutes: 5
+        # Both the rolling generation and record-only certification walk the
+        # first-parent chain. Finish history acquisition before any write step.
+        timeout-minutes: 8
         uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
@@ -304,12 +306,6 @@ jobs:
               --product-id scan-soil-moisture-latest --release-record docs/data/scan_soil_moisture_release.json
           fi
 
-          python3 - <<'PYDEADLINE'
-          import datetime, os
-          end=datetime.datetime.fromisoformat(os.environ['SCAN_RELEASE_NOT_AFTER'].replace('Z','+00:00'))
-          assert datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=900+900)<end, 'Publication/delivery fit unavailable'
-          PYDEADLINE
-
           candidate_artifact_root="${RUNNER_TEMP}/scan-soil-moisture-candidate"
 
           if [[ "${SCAN_PUBLICATION_MODE}" == standing ]]; then
@@ -319,6 +315,7 @@ jobs:
           else
             exit 1
           fi
+          python3 -B -c 'from scripts.scan_operational_guard import require_publication_fit; require_publication_fit()'
           unset GH_TOKEN SCAN_DAILY_PILOT_JSON
           python3 scripts/main_publisher.py publish \
             --release-record docs/data/scan_soil_moisture_release.json \
