@@ -1013,10 +1013,13 @@ even before the first acquisition day or after the acquisition window closes.
 The event keeps its original eligible Pacific day across a queue delay.
 Release is due by 14:30 UTC the following day, except that September 30
 closes at Pacific midnight for the water-year change. Acquisition closes
-45 minutes before release. Initial admission needs more than 125 minutes
-until release. Reservation needs more than 65 minutes until release and
-more than 20 minutes 30 seconds until acquisition closes. Publication
-requires more than 30 minutes before release and the original predecessor.
+45 minutes before release. Initial admission needs more than 130 minutes
+until release. Reservation needs more than 70 minutes until release and
+more than 20 minutes 30 seconds until acquisition closes. The 20-minute
+publisher allows eight minutes for full-history checkout. Before starting
+the shared transaction, require the original predecessor, more than 30
+minutes until release and at least ten minutes left in the publisher job.
+Use its authenticated start time, including setup and candidate download.
 Missed triggers create no spend. A subsequent successful
 full-WY acquisition may supply genuine observations for earlier gaps.
 
@@ -1045,6 +1048,13 @@ digest, prior product commit and a digest of the five candidate file hashes.
 The publisher checks the predecessor under the shared publication lock.
 Unrelated publications can advance main. A pre-reservation failure requires
 the trusted skipped spending path and original control-artifact receipt.
+A validated upload followed by publisher checkout or download failure also
+consumes the original Pacific day. Verify the successful preparation graph,
+skipped write and certification steps, original control archive and complete
+request accounting. Keep the published predecessor. The two-day candidate
+payload may expire independently. If the write step ran, reconcile the
+actual main history before drawing a conclusion about publication.
+
 A fully accounted failed acquisition remains charged to its original Pacific day.
 For a complete initial GET 504 or a complete plan with a successful GET and
 canary followed by station 5xx responses among otherwise successful requests,
@@ -1067,7 +1077,9 @@ Use the guard's `execution_seal` over the authenticated generation, range
 and original ordered run identities, including actors and creation times.
 Check ancestry, executable closure, jobs and original controls independently.
 A spent-day refusal from either trigger requires the prior debit and
-matching no-work files. `prior_admission` cannot authorize spending.
+matching no-work files. This includes an earlier guard's
+`PRIOR_SPEND_OR_UNKNOWN` only for a sealed initial refusal on an
+independently accounted day with reservation and collection skipped. `prior_admission` cannot authorize spending.
 Old policies without ranges retain their original checks. Close only the
 necessary ranges at upgrade. The 16,384-byte policy limit, latest 100 runs
 (including anchor and current event) and original evidence availability

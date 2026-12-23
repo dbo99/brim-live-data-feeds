@@ -124,6 +124,14 @@ class FiniteTests(unittest.TestCase):
         self.assertEqual(pub['permissions'],{'contents':'write','actions':'read'})
         self.assertEqual(pub['concurrency'],{'group':'brim-live-main-publish','cancel-in-progress':False,'queue':'max'})
         self.assertNotIn('concurrency',w)
+        self.assertEqual(pub['timeout-minutes'] * 60, g.PUBLISH_JOB.total_seconds())
+        checkout = pub['steps'][0]
+        self.assertEqual(checkout['timeout-minutes'], steps[0]['timeout-minutes'])
+        self.assertEqual(checkout['with'], {'ref': '${{ github.sha }}', 'fetch-depth': 0})
+        self.assertLess(dt.timedelta(minutes=checkout['timeout-minutes']) + g.PUBLISH_RESERVE, g.PUBLISH_JOB)
+        publish = pub['steps'][2]['run']
+        self.assertLess(publish.index('guard.py publication'), publish.index('require_publication_fit()'))
+        self.assertLess(publish.index('require_publication_fit()'), publish.index('main_publisher.py publish'))
         self.assertEqual(prepare['concurrency']['group'],'nrcs-provider-preparation')
         self.assertIn('--seconds 1200',bodies[build]);self.assertIn('SCAN_FETCH_TIMEOUT_SEC',g.BUDGETS)
         import re
@@ -1109,8 +1117,10 @@ class StandingTests(unittest.TestCase):
         env = dict(self.standing_env(), RUNNER_TEMP=str(self.root), SCAN_ADMITTED_DIGEST=self.digest,
                    SCAN_ADMITTED_PREDECESSOR=self.base, SCAN_ADMITTED_CUTOFF=grant["source_cutoff_date"],
                    SCAN_RELEASE_NOT_AFTER=grant["release_not_after_utc"])
-        block = (ROOT/g.WORKFLOW).read_text().split("<<'PYDEADLINE'")[1].split("PYDEADLINE")[0]
-        import textwrap
+        jobs = self.make_jobs(self.current)
+        self.jobs[self.current["id"]] = jobs
+        publisher = jobs[2]
+        publisher.update(status="in_progress", started_at="2026-12-13T10:10:00Z")
         class Clock(dt.datetime):
             instant = g.stamp("2026-12-13T10:20:00Z")
             @classmethod
@@ -1118,11 +1128,18 @@ class StandingTests(unittest.TestCase):
                 return cls.instant
         with chdir(self.root), patch.dict(os.environ, env), patch.object(dt, "datetime", Clock), \
                 patch.object(sys, "argv", ["guard", "publication"]):
-            exec(textwrap.dedent(block), {})
             g.main()
-            Clock.instant = g.stamp("2026-12-13T14:00:00Z")
-            with self.assertRaisesRegex(AssertionError, "fit unavailable"):
-                exec(textwrap.dedent(block), {})
+            g.require_publication_fit()  # Exactly ten minutes of job time left.
+            for change in (dict(started_at="2026-12-13T10:09:59Z"), dict(started_at="2026-12-13T10:20:01Z"),
+                           dict(head_sha="f"*40), dict(run_attempt=2), dict(status="completed")):
+                with patch.dict(publisher, change), self.assertRaises(g.Refused):
+                    g.require_publication_fit()
+            publisher["started_at"] = "2026-12-13T13:51:00Z"
+            Clock.instant = g.stamp("2026-12-13T13:59:59Z")
+            g.require_publication_fit()
+            Clock.instant += dt.timedelta(seconds=1)
+            with self.assertRaisesRegex(g.Refused, "INSUFFICIENT_PUBLICATION_WINDOW"):
+                g.require_publication_fit()
         receipt = json.loads((self.root/"scan-control/approval-publication.json").read_text())
         self.assertEqual(receipt["status"], "PUBLICATION_VERIFIED")
 
@@ -1133,7 +1150,7 @@ class StandingTests(unittest.TestCase):
         self.assertEqual(receipt["source_cutoff_date"], "2026-12-11")
         self.assertEqual(receipt["not_after_utc"], "2026-12-13T13:45:00Z")
         self.assertEqual(receipt["release_not_after_utc"], "2026-12-13T14:30:00Z")
-        self.assertGreater(g.stamp(receipt["release_not_after_utc"]) - now, dt.timedelta(minutes=125))
+        self.assertGreater(g.stamp(receipt["release_not_after_utc"]) - now, dt.timedelta(hours=1) + g.RELEASE_FIT)
         self.current["created_at"] = "2027-05-01T04:05:00Z"
         self.assertEqual(self.admit()["release_not_after_utc"], "2027-05-01T14:30:00Z")
 
@@ -1266,7 +1283,10 @@ class StandingTests(unittest.TestCase):
     def test_accounted_failure_charges_only_its_day(self):
         self.check_charged_day(repeat=False)
 
-    def check_charged_day(self, repeat):
+    def test_validated_upload_is_spent_only_before_any_possible_write(self):
+        self.check_charged_day(repeat=True, validated=True)
+
+    def check_charged_day(self, repeat, validated=False):
         failed = self.run_row(2, "2026-12-04", "schedule", self.base)
         failed["conclusion"] = "failure"
         jobs = self.make_jobs(failed)
@@ -1292,6 +1312,26 @@ class StandingTests(unittest.TestCase):
             fixture.repeat_failure(records)
             records["failure-summary"].update(runtime_status="BUILDER_EXCEPTION", phase="BUILDER",
                                               exception_class="SIMPLE_ERROR")
+        if validated:
+            from pages_release_record import CERT_STEP
+            jobs[0]["conclusion"] = "success"
+            for step in jobs[0]["steps"]:
+                step["conclusion"] = "success"
+            pub = self.make_jobs(failed)[2]
+            pub["conclusion"] = "failure"
+            graph = pub["steps"]
+            graph.insert(-2, dict(graph[-2], name=CERT_STEP))
+            for n, (step, result) in enumerate(zip(graph, ["success", "failure"] + ["skipped"]*3 + ["success"]*2)):
+                step.update(number=n+1, conclusion=result)
+            jobs[2] = pub
+            runtime = records["runtime-account"]
+            runtime.update(status="BUILT_ACCOUNT_COMPLETE", phase="COMPLETE", builder_state="RETURNED",
+                           account_refusal="NONE", account_predicate=True, exception_class="NONE")
+            runtime["account"]["receipts"][-1]["status"] = 200  # Authorized post-grid repeat.
+            records["failure-summary"].update(outcome="VALIDATED_CANDIDATE", runtime_status=runtime["status"],
+                phase="COMPLETE", exception_class="NONE", account_refusal="NONE", acquisition_supervision="SUCCESS",
+                build_step="success", validation_step="success", metadata_step="success")
+
         def package():
             raw = io.BytesIO()
             with zipfile.ZipFile(raw, "w") as archive:
@@ -1332,6 +1372,33 @@ class StandingTests(unittest.TestCase):
         with self.assertRaisesRegex(g.Refused, "PROVIDER_HOLD"):
             self.admit(SCAN_PROVIDER_HOLD="true")
 
+        if validated:
+            # The finalizer and successful upload remain evidence after the
+            # candidate expires. A failed transaction is not a failed download.
+            candidate = dict(self.control, id=992, name=f"scan-soil-moisture-candidate-{failed['id']}-1")
+            def api(path):
+                if path.endswith("/artifacts?per_page=100"):
+                    return dict(total_count=2, artifacts=[candidate, self.control])
+                return self.api(path)
+            with patch.object(g, "github", side_effect=api):
+                self.assertEqual(self.admit()["predecessor_commit"], self.base)
+                with patch.dict(candidate, expired=True):
+                    self.assertEqual(self.admit()["status"], "ADMITTED")
+                with patch.dict(candidate, name="other"), self.assertRaises(g.Refused):
+                    self.admit()
+            with patch.dict(graph[1], conclusion="success"), patch.dict(graph[2], conclusion="failure"):
+                self.assertEqual(self.admit()["status"], "ADMITTED")
+            for step in (graph[3], graph[4], jobs[0]["steps"][10], jobs[0]["steps"][13]):
+                with patch.dict(step, conclusion="failure"), self.assertRaises(g.Refused):
+                    self.admit()
+            with patch.dict(self.control, digest="sha256:"+"a"*64), self.assertRaisesRegex(g.Refused, "CHANGED"):
+                self.admit()
+            for obj, change in ((runtime["account"], dict(fatal="HOLD")), (runtime, dict(account_predicate=False)),
+                                (records["failure-summary"], dict(validation_step="failure")),
+                                (records["campaign-reservation"], dict(attempt=2))):
+                with patch.dict(obj, change), self.assertRaises(g.Refused):
+                    data = package()
+                    self.admit()
         if repeat:
             last = records["runtime-account"]["account"]["receipts"][-1]
             for changed in (dict(state="UNKNOWN"),dict(headers_verified=False),dict(status=429)):
