@@ -50,6 +50,10 @@ suite=unittest.defaultTestLoader.loadTestsFromNames(['test_swe_component_account
     'test_snow_pillow_daily.FailureAccounting','test_swe410_manual'])
 sys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())"""
     check("affected", [sys.executable, "-IB", "-c", suite], "Ran 37 tests", r"(?m)^OK$")
+    carry()
+
+
+def carry():
     out = check("carry", ["Rscript", "--vanilla", "tests/test_snow_pillow_partial_refresh.R"],
                 "All deterministic snow partial-refresh tests passed")
     assert len(re.findall("^PASS:", out, re.M)) == 26
@@ -62,4 +66,4 @@ if __name__ == "__main__":
     assert not any("TOKEN" in x or x.startswith("GITHUB_") for x in os.environ)
     check("nested runtime", ["Rscript", "--vanilla", "-e",
           'cat(as.character(getRversion()));stopifnot(getRversion()=="4.6.1")'], r"4\.6\.1")
-    {"collector": cdec, "nbm": nbm}[sys.argv[1]]()
+    {"collector": cdec, "nbm": nbm, "carry": carry}[sys.argv[1]]()

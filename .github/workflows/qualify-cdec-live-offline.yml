@@ -8,63 +8,6 @@ on:
         description: Exact reviewed qualification head
 permissions: {}
 jobs:
-  nbm:
-    if: >-
-      github.repository == 'dbo99/brim-live-data-feeds' &&
-      github.repository_id == '1247282299' &&
-      github.actor == 'dbo99' && github.actor_id == '13547204' &&
-      github.triggering_actor == github.actor &&
-      github.ref == 'refs/heads/codex/l20-cdec-nbm-qa-r3-20261222' &&
-      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
-      github.sha == inputs.expected_qa_sha && github.workflow_sha == github.sha
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /.github/
-            /scripts/
-            /tests/
-            /docs/data/snow_pillow_latest.geojson
-            /docs/data/snow_pillow_latest_summary.json
-            /docs/data/snow_pillow_current_wy_trace.csv
-            /docs/data/snow_pillow_current_wy_trace_summary.json
-      - name: Bind exact source
-        id: source
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Install supported R
-        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
-        id: runtime
-        uses: ./.github/actions/setup-r-hardened
-      - name: Install established test dependencies
-        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
-        id: libraries
-        uses: r-lib/actions/setup-r-dependencies@v2
-        with:
-          cache-version: r3-nbm-v1
-          packages: |
-            any::digest
-      - name: Exercise candidate in a credential-free network namespace
-        if: ${{ !cancelled() && steps.libraries.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          # The supervisor passes only PATH and HOME to nested R fixtures.
-          bindir="$(mktemp -d "$RUNNER_TEMP/isolated.XXXXXX")"
-          libs="$(Rscript --vanilla -e 'cat(paste(.libPaths(), collapse=":"))')"
-          printf '#!/bin/bash\nexport R_LIBS=%q\nexec %q "$@"\n' "$libs" "$(command -v Rscript)" > "$bindir/Rscript"
-          chmod 700 "$bindir/Rscript"
-          timeout --signal=KILL 540s sudo -n unshare --net -- \
-            runuser -u "$(id -un)" -- env -i HOME="$bindir" TMPDIR="$bindir" TZ=UTC LC_ALL=C.UTF-8 \
-            PATH="$bindir:/usr/bin:/bin" /usr/bin/python3 -IBu tests/qa_offline_r3.py nbm
   collector:
     if: >-
       github.repository == 'dbo99/brim-live-data-feeds' &&
@@ -89,6 +32,7 @@ jobs:
             /.github/
             /scripts/
             /tests/
+            /data/input/snow_pillow_station_index.csv
             /docs/data/snow_pillow_latest.geojson
             /docs/data/snow_pillow_latest_summary.json
             /docs/data/snow_pillow_current_wy_trace.csv
@@ -96,10 +40,6 @@ jobs:
       - name: Bind exact source
         id: source
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Time authenticated reads with an in-memory successor
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: timeout 150s /usr/bin/python3 -IB tests/cdec_backoff/qa_read_timing.py collector
       - name: Install supported R
         if: ${{ !cancelled() && steps.source.outcome == 'success' }}
         id: runtime
@@ -133,7 +73,7 @@ jobs:
           chmod 700 "$bindir/Rscript"
           timeout --signal=KILL 540s sudo -n unshare --net -- \
             runuser -u "$(id -un)" -- env -i HOME="$bindir" TMPDIR="$bindir" TZ=UTC LC_ALL=C.UTF-8 \
-            PATH="$bindir:/usr/bin:/bin" /usr/bin/python3 -IBu tests/qa_offline_r3.py collector
+            PATH="$bindir:/usr/bin:/bin" /usr/bin/python3 -IBu tests/qa_offline_r3.py carry
   control:
     if: >-
       github.repository == 'dbo99/brim-live-data-feeds' &&

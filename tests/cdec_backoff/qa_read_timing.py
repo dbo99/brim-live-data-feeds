@@ -102,7 +102,18 @@ def sample(role):
         metrics["mutable"] += 1
         if path == future + "/attempts/1":
             r = client("GET", here)
-            assert r["status"] == "in_progress" and r["head_sha"] == src and r["run_attempt"] == 1
+            assert r["head_sha"] == src and r["run_attempt"] == 1
+            # A sibling awaiting its runner can keep the QA aggregate queued.
+            # Require a fresh, matching in-progress role even in that case.
+            if r["status"] == "queued":
+                page = client("GET", here + "/jobs?per_page=100")
+                metrics["reads"] += 1
+                assert page["total_count"] == len(page["jobs"])
+                active, = [j for j in page["jobs"] if j["name"] == role]
+                assert active["status"] == "in_progress" and active["run_attempt"] == 1
+                assert active["head_sha"] == src and active["run_id"] == run_id
+            else:
+                assert r["status"] == "in_progress"
             return run
         if path == future + "/attempts/1/jobs?per_page=100":
             page = client("GET", here + "/jobs?per_page=100")
