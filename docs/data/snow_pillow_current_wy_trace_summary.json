@@ -1,49 +1,46 @@
 {
   "layer": "Snow pillows / SWE current water-year trace",
-  "build_time_local": "2026-12-23 07:13 AM PST",
-  "build_date_local": "2026-12-23",
+  "build_time_local": "2026-12-24 07:17 AM PST",
+  "build_date_local": "2026-12-24",
   "local_time_zone": "America/Los_Angeles",
   "current_water_year": 2027,
   "fetch_start_date": "2026-10-01",
-  "fetch_end_date": "2026-12-22",
-  "current_wy_trace_rows": 22299,
+  "fetch_end_date": "2026-12-23",
+  "current_wy_trace_rows": 23781,
   "stations_with_trace_rows": 288,
-  "providers": [
-    "cdec_snow_sensor",
-    "nrcs_snotel"
-  ],
+  "providers": ["cdec_snow_sensor", "nrcs_snotel"],
   "cdec_raw_tail_days": 21,
   "cdec_trace_source_counts": [
     {
       "swe_source_class": "cdec_sno_adj_82",
       "swe_source_label": "CDEC SNO ADJ (#82)",
-      "rows": 8451
+      "rows": 9737
     },
     {
       "swe_source_class": "cdec_snow_wc_3_fallback_no_82",
       "swe_source_label": "CDEC SNOW WC (#3 fallback; no #82)",
-      "rows": 170
+      "rows": 200
     },
     {
       "swe_source_class": "cdec_snow_wc_3_recent_tail",
       "swe_source_label": "CDEC SNOW WC (#3 limited raw tail <=21d)",
-      "rows": 8
+      "rows": 17
     }
   ],
   "refresh": {
-    "mode": "partial",
-    "build_time_utc": "2026-12-23T15:13:18Z",
-    "last_known_good_provider_data_preserved": true,
+    "mode": "full",
+    "build_time_utc": "2026-12-24T15:17:44Z",
+    "last_known_good_provider_data_preserved": false,
     "providers": {
       "nrcs_snotel": {
         "fetch_status": "success",
         "qa_status": "passed",
         "publication_action": "refreshed",
-        "fetch_started_at_utc": "2026-12-23T15:12:22Z",
-        "fetch_completed_at_utc": "2026-12-23T15:12:42Z",
-        "result_built_at_utc": "2026-12-23T15:13:16Z",
+        "fetch_started_at_utc": "2026-12-24T15:14:48Z",
+        "fetch_completed_at_utc": "2026-12-24T15:15:24Z",
+        "result_built_at_utc": "2026-12-24T15:17:42Z",
         "fresh_latest_rows": 175,
-        "fresh_trace_rows": 13670,
+        "fresh_trace_rows": 13827,
         "fresh_site_count": 165,
         "carried_forward_latest_rows": 0,
         "carried_forward_trace_rows": 0,
@@ -52,20 +49,20 @@
         "failure_reason": null
       },
       "cdec_snow_sensor": {
-        "fetch_status": "failed",
-        "qa_status": "not_run",
-        "publication_action": "carried_forward",
-        "fetch_started_at_utc": "2026-12-23T15:12:42Z",
-        "fetch_completed_at_utc": "2026-12-23T15:13:16Z",
-        "result_built_at_utc": "2026-12-23T15:13:16Z",
-        "fresh_latest_rows": 0,
-        "fresh_trace_rows": 0,
-        "fresh_site_count": 0,
-        "carried_forward_latest_rows": 129,
-        "carried_forward_trace_rows": 8629,
-        "carried_forward_site_count": 123,
-        "last_successful_data_preserved": true,
-        "failure_reason": "CDEC response directive is unknown; rows too low: 0 < 9101; sites too low: 0 < 119"
+        "fetch_status": "success",
+        "qa_status": "passed",
+        "publication_action": "refreshed",
+        "fetch_started_at_utc": "2026-12-24T15:15:24Z",
+        "fetch_completed_at_utc": "2026-12-24T15:17:42Z",
+        "result_built_at_utc": "2026-12-24T15:17:42Z",
+        "fresh_latest_rows": 129,
+        "fresh_trace_rows": 9954,
+        "fresh_site_count": 123,
+        "carried_forward_latest_rows": 0,
+        "carried_forward_trace_rows": 0,
+        "carried_forward_site_count": 0,
+        "last_successful_data_preserved": false,
+        "failure_reason": null
       }
     }
   }
