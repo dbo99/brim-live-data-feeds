@@ -32,7 +32,7 @@ class FailureRecovery(unittest.TestCase):
         def identity(api, revision, subset):
             version = release if revision == historical else revision
             result = dict.fromkeys(subset, version)
-            if version in jobs.TERMINAL_RELEASES and version not in (jobs.PR124_SOURCE, jobs.PR128_SOURCE):
+            if version in jobs.TERMINAL_RELEASES and version not in (jobs.PR124_SOURCE, jobs.PR128_SOURCE, jobs.PR130_SOURCE):
                 result[jobs.PAGES_HELPER] = None
             if revision == historical:
                 result.update(dict.fromkeys(changed, "e"*40))
@@ -44,6 +44,16 @@ class FailureRecovery(unittest.TestCase):
                 jobs.reviewed_terminal_source(None, "unknown", "unknown", paths)
             for path in (*gate.SOURCE, *paths):
                 with self.subTest(path=path):
+                    changed.add(path)
+                    self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
+                    changed.clear()
+            release = jobs.PR130_SOURCE
+            self.assertEqual(release, "0a81da67894475807b9f675ddcfc642cf1189355")
+            self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
+            for restricted in ((), (jobs.PR128_SOURCE, jobs.PR124_SOURCE)):
+                self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths, releases=restricted))
+            for path in sorted(set(gate.SOURCE + paths)):
+                with self.subTest(pr130_path=path):
                     changed.add(path)
                     self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
                     changed.clear()
@@ -80,6 +90,51 @@ class FailureRecovery(unittest.TestCase):
             self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
             changed.add(gate.WORKFLOW)
             self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
+
+    def test_pr130_terminal_readback_keeps_owner_ticket_and_parent_checks(self):
+        # An intervening data commit has the exact old executable tree. The
+        # credential-free reader must validate both the tree and terminal proof.
+        current, child = "b"*40, "c"*40
+        for kind in ("swe", "reservoir"):
+            owner = dict(self.owner, feed=kind)
+            def identity(api, revision, paths):
+                self.assertTrue(set(gate.SOURCE) <= set(paths))
+                self.assertIn(jobs.PATHS[kind], paths)
+                if kind == "reservoir":
+                    self.assertIn("scripts/build_cdec_reservoir_latest.R", paths)
+                return dict.fromkeys(paths, jobs.PR130_SOURCE if revision == owner["source"] else revision)
+
+            run = dict(id=owner["run"], head_sha=owner["source"], event="schedule", head_branch="main",
+                       path=jobs.PATHS[kind], workflow_id=jobs.WORKFLOW_IDS[kind], run_attempt=1,
+                       repository=dict(id=jobs.REPO_ID), head_repository=dict(id=jobs.REPO_ID),
+                       status="completed", conclusion="success")
+            build = dict(number=1, name=jobs.BUILD[kind], status="completed", conclusion="success")
+            mark = dict(build, number=2, name=f"CDEC terminal {self.ticket} clear")
+            prep = dict(id=owner["job"], run_id=owner["run"], run_attempt=1, head_sha=owner["source"],
+                        name="prepare-candidate", status="completed", conclusion="success", steps=[build, mark])
+            endpoint = f"actions/runs/{owner['run']}/attempts/1"
+            def api(method, path):
+                self.assertEqual(method, "GET")
+                return {endpoint: run, endpoint + "/jobs?per_page=100": dict(total_count=1, jobs=[prep])}[path]
+
+            release = dict(parents=[dict(sha=self.ticket)])
+            claim = dict(parents=[dict(sha="d"*40)])
+            prior = dict(CLEAR, state="owned", owner=owner)
+            records = {child: (release, CLEAR), self.ticket: (claim, prior)}
+            store = Mock(spec_set=["read_commit"])
+            store.read_commit.side_effect = records.__getitem__
+            def verify():
+                jobs.available_evidence(store, child, CLEAR, None, lambda who, ticket:
+                                        jobs.recorded_outcome(api, {"GITHUB_SHA": current}, who, ticket))
+
+            with self.subTest(feed=kind), patch.object(jobs, "source_identity", side_effect=identity):
+                verify()
+                for obj, change in ((prep, dict(id=201)), (run, dict(run_attempt=2)),
+                                    (mark, dict(name="CDEC terminal " + "e"*40 + " clear")),
+                                    (claim, dict(parents=[])), (release, dict(parents=[])),
+                                    (prior, dict(owner=dict(owner, source="f"*40)))):
+                    with patch.dict(obj, change), self.assertRaises(Hold):
+                        verify()
 
     def test_source_identity_proves_legacy_absence_and_rejects_incomplete_trees(self):
         # Mirror authenticated non-recursive trees, including a genuine missing

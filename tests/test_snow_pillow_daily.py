@@ -39,6 +39,122 @@ class DailySlot(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Outside"):
             gate.slot(env, later.replace(year=2028), later.replace(year=2028))
 
+    def test_overnight_no_work_and_successor_history(self):
+        from cdec_live_jobs import SWE_BEFORE_BUILD
+        # Synthetic ids. The two arrivals share yesterday's PM even after midnight.
+        head, prior = "a"*40, "b"*40
+        base = f"slots-v1/2026-12-24/{head}/{prior}/after-1"
+        current = dict(id=1, run_number=1, run_attempt=1, head_sha=head, head_branch="main",
+                       event="schedule", workflow_id=gate.SWE_ID, path=gate.WORKFLOW,
+                       repository=dict(id=gate.REPO_ID), head_repository=dict(id=gate.REPO_ID),
+                       created_at="2026-12-23T15:07:00Z", status="completed", conclusion="success")
+        history = [current]
+        workflow = f"actions/workflows/{gate.SWE_ID}"
+        api = {workflow: dict(state="active")}
+        def source(command, *args):
+            if command in ("fetch", "diff", "merge-base"):
+                return ""
+            if command == "rev-parse":
+                return head
+            self.assertEqual(command, "log")
+            return prior
+
+        def arrive(stamp, cron, expected, *, first=base, checked=None, phase="start", **extra):
+            key = len(history) + 1
+            bot = dict(type="Bot", id=gate.TRIGGER_ACTOR)
+            row = dict(current, id=key, run_number=key, status="in_progress", conclusion=None,
+                       event="schedule" if cron else "workflow_dispatch", created_at=stamp,
+                       run_started_at=stamp, actor=bot if extra.get("SWE_SLOT") else dict(type="User"))
+            api[f"actions/runs/{key}"] = row
+            api[workflow + "/runs?per_page=100"] = dict(total_count=key, workflow_runs=[row, *history])
+            with tempfile.TemporaryDirectory() as tmp:
+                output, summary = Path(tmp)/"runner.out", Path(tmp)/"summary"
+                env = dict(self.env, SWE_CLEARANCE=first, GITHUB_EVENT_NAME=row["event"], SWE_CRON=cron,
+                           GITHUB_RUN_ID=str(key), GITHUB_SHA=head, GITHUB_OUTPUT=str(output),
+                           GITHUB_STEP_SUMMARY=str(summary), **extra)
+                with (patch.dict(os.environ, env, clear=True), patch.object(gate, "github", api.__getitem__),
+                      patch.object(gate, "git", source), patch.object(gate, "Path") as fixture,
+                      patch.object(gate, "GitRecord") as store, patch.object(gate, "datetime", wraps=datetime) as clock):
+                    fixture.return_value.read_text.return_value = json.dumps(
+                        dict(current_water_year=2027, fetch_end_date="2026-12-22"))
+                    clock.now.return_value = gate.created_at(dict(row, created_at=checked or stamp))
+                    try:
+                        gate.main(phase)
+                    finally:
+                        store.assert_not_called()
+                        if expected is None:
+                            self.assertFalse(output.exists() or summary.exists())
+                self.assertEqual(output.read_text(), "decision=" + expected + "\n")
+                text = summary.read_text()
+                self.assertIn("Created " + stamp, text)
+                self.assertIn("Run started " + stamp, text)
+                self.assertIn("Checked " + (checked or stamp), text)
+                self.assertEqual("No new delivery" in text, expected != "acquire")
+                return row, text
+
+        pm, late, am = "2026-12-24T07:07:00Z", "2026-12-24T14:46:27Z", "2026-12-24T15:07:00Z"
+        slot = "2026-12-23-PM"
+        app, text = arrive(pm, "", "not_yet_active", SWE_SLOT=slot, checked="2026-12-24T08:01:00Z")
+        self.assertIn("Trigger-app dispatch", text)
+        self.assertIn(slot, text)
+        self.assertIn("Query cutoff 2026-12-23", text)
+        self.assertIn("No acquisition attempted. Publication skipped.", text)
+        for phase in ("acquire", "publish"):
+            with self.assertRaisesRegex(ValueError, "not_yet_active"):
+                arrive(pm, gate.PM_CRON, None, phase=phase)
+        for invalid in ("", base.replace("2026-12-24", "20261224"), base.replace("2026-", "2027-")):
+            with self.assertRaises(ValueError):
+                arrive(pm, gate.PM_CRON, None, first=invalid)
+        with self.assertRaisesRegex(ValueError, "Uncleared"):
+            arrive(pm, gate.PM_CRON, None, NRCS_HOLD="true")
+        with patch.dict(api[workflow], state="disabled_manually"), self.assertRaisesRegex(ValueError, "revoked"):
+            arrive(late, gate.PM_CRON, None)
+        with self.assertRaisesRegex(ValueError, "Unbound SWE App"):
+            arrive(pm, "", None, SWE_SLOT="2026-12-24-AM")
+
+        def finish(row):
+            history.insert(0, dict(row, status="completed", conclusion="success"))
+            key = row["id"]
+            names = SWE_BEFORE_BUILD + gate.CANDIDATE_STEPS
+            steps = [dict(number=i, status="completed", name=name, conclusion="success" if i <= 3 else "skipped")
+                     for i, name in enumerate(names, 1)]
+            prep = dict(id=2*key, run_id=key, run_attempt=1, head_sha=head, name="prepare-candidate",
+                        status="completed", conclusion="success", steps=steps)
+            pub = dict(prep, id=2*key+1, name="publish-to-main", conclusion="skipped", steps=[])
+            api[f"actions/runs/{key}/jobs?filter=all&per_page=100"] = dict(total_count=2, jobs=[prep, pub])
+            api[f"actions/runs/{key}/artifacts?per_page=100"] = dict(total_count=0, artifacts=[])
+            return prep
+
+        finish(app)
+        native, text = arrive(late, gate.PM_CRON, "not_yet_active")
+        self.assertIn("Native schedule", text)
+        self.assertIn(gate.PM_CRON, text)
+        self.assertIn(slot, text)
+        active = base.replace("2026-12-24", "2026-12-23")
+        # With an earlier authority the same 06:46 arrival misses the start reserve.
+        history[-1]["created_at"] = "2026-12-22T15:07:00Z"
+        _, text = arrive(late, gate.PM_CRON, "too_late", first=active)
+        self.assertIn("Missed the start window", text)
+        for phase, edge in (("acquire", "2026-12-24T14:17:00Z"), ("publish", "2026-12-24T14:47:00Z")):
+            with self.assertRaisesRegex(ValueError, phase + " headroom"):
+                arrive(pm, gate.PM_CRON, None, first=active, phase=phase, checked=edge)
+        history[-1]["created_at"] = "2026-12-23T15:07:00Z"
+        prep = finish(native)
+        _, text = arrive(am, "", "acquire")
+        self.assertIn("Manual dispatch", text)
+        self.assertIn("2026-12-24-AM", text)
+        self.assertIn("Query cutoff 2026-12-23", text)
+        self.assertIn("pending", text)
+        with patch.dict(prep, conclusion="failure"), patch.dict(history[0], conclusion="failure"):
+            arrive(am, gate.AM_CRON, "acquire")  # Older failed checks remain recognizable.
+        with patch.dict(prep["steps"][-3], status="in_progress"), self.assertRaisesRegex(ValueError, "terminal"):
+            arrive(am, gate.AM_CRON, None)
+        with patch.dict(api["actions/runs/3/artifacts?per_page=100"], total_count=1, artifacts=[dict(id=7)]), \
+                self.assertRaisesRegex(ValueError, "Conflicting evidence"):
+            arrive(am, gate.AM_CRON, None)
+        with patch.dict(history[0], run_attempt=2), self.assertRaisesRegex(ValueError, "Unreconciled"):
+            arrive(am, gate.AM_CRON, None)
+
     def test_manual_button_and_crons_share_one_standing_slot(self):
         expected = gate.slot(self.env, self.created, self.created)
         for event, cron in (("workflow_dispatch", ""), ("schedule", gate.AM_CRON)):
@@ -195,6 +311,23 @@ class DailySlot(unittest.TestCase):
                 gate.require_headroom(day, phase, boundary)
         with self.assertRaisesRegex(ValueError, "acquire headroom"):
             gate.require_headroom(day, "acquire", release + timedelta(hours=17))
+
+    def test_readback_reports_only_verified_provider_actions(self):
+        old, new = "a"*40, "b"*40
+        actions = dict(nrcs_snotel=dict(publication_action="refreshed", included_state=dict(observation_date="2026-12-23")),
+                       cdec_snow_sensor=dict(publication_action="carried_forward", included_state=dict(observation_date="2026-12-12")))
+        with patch.object(gate, "report") as log, patch.object(gate, "git") as local:
+            gate.report_readback(old, old, None)
+            self.assertIn("No new delivery", log.call_args.args[0])
+            gate.report_readback(old, new, False)
+            self.assertIn("not independently established", log.call_args.args[0])
+            local.assert_not_called()
+            local.return_value = json.dumps(dict(provider_state=dict(providers=actions)))
+            gate.report_readback(old, new, True)
+            local.assert_called_once_with("show", new + ":docs/data/snow_pillow_release.json")
+            text = log.call_args.args[0]
+            self.assertIn("SNOTEL-SWE refreshed (2026-12-23)", text)
+            self.assertIn("CDEC-SWE carried_forward (2026-12-12)", text)
 
     def test_expiry_identity_and_holds(self):
         for key, value in dict(SWE_CLEARANCE="", SWE_CRON="other", NRCS_HOLD="true",
@@ -650,8 +783,19 @@ class GenerationChain(unittest.TestCase):
                 patch.object(gate,"standing_generation",return_value=(self.anchor,"slot_spent")), \
                 patch.object(gate,"datetime",wraps=datetime) as clock:
             clock.now.return_value=created
-            gate.main("start")
-            self.assertEqual(Path("runner.out").read_text(),"decision=slot_spent\n")
+            for event, slot, actor in (("schedule", "", {"type": "User"}),
+                                       ("workflow_dispatch", "", {"type": "User"}),
+                                       ("workflow_dispatch", "2026-11-27-AM", {"type": "Bot", "id": gate.TRIGGER_ACTOR})):
+                Path("runner.out").write_text("")
+                Path("summary").write_text("")
+                with (patch.dict(os.environ, GITHUB_EVENT_NAME=event, SWE_SLOT=slot, GITHUB_STEP_SUMMARY="summary"),
+                      patch.dict(current, event=event, actor=actor)):
+                    gate.main("start")
+                self.assertEqual(Path("runner.out").read_text(), "decision=slot_spent\n")
+                text = Path("summary").read_text()
+                self.assertIn("Already charged", text)
+                self.assertIn("No new delivery", text)
+                self.assertNotIn("already_delivered", text)
             self.assertFalse(Path("runner.env").exists())
             with self.assertRaisesRegex(ValueError,"slot_spent"):gate.main("acquire")
             with patch.object(gate,"check_enabled",side_effect=ValueError("revoked")),self.assertRaisesRegex(ValueError,"revoked"):
@@ -716,7 +860,7 @@ class GenerationChain(unittest.TestCase):
         with (patch.dict(os.environ, env), patch.object(gate, "github", side_effect=api.__getitem__),
               patch.object(gate, "standing_generation", return_value=(self.anchor, spent)),
               patch.object(gate, "datetime", wraps=datetime) as clock):
-            clock.now.side_effect = [checked_at, checked_at, datetime.fromisoformat(final_now or now)]
+            clock.now.side_effect = [checked_at, datetime.fromisoformat(final_now or now)]
             gate.main("start")
         return output.read_text().strip()
 
@@ -738,8 +882,7 @@ class GenerationChain(unittest.TestCase):
         for retired in ("47 19 * * *", "20 22 * * *"):
             with self.assertRaisesRegex(ValueError, "Uncleared SWE event"):
                 self.start_at(am, am, retired)
-        with self.assertRaisesRegex(ValueError, "start headroom"):
-            self.start_at(am, midnight, gate.AM_CRON)
+        self.assertEqual(self.start_at(am, midnight, gate.AM_CRON), "decision=too_late")
 
     def test_late_no_work_requires_verified_history_and_matching_product(self):
         evening = "2026-11-27T07:07:00+00:00"
@@ -752,9 +895,10 @@ class GenerationChain(unittest.TestCase):
 
     def test_fresh_headroom_and_water_year_refusals_produce_no_grant(self):
         am = "2026-11-27T15:07:00+00:00"
-        with self.assertRaisesRegex(ValueError, "start headroom"):
-            self.start_at(am, "2026-11-28T05:46:59+00:00", gate.AM_CRON,
-                          final_now="2026-11-28T05:47:00+00:00")
+        early = "2026-11-28T05:46:59+00:00"
+        self.assertEqual(self.start_at(am, early, gate.AM_CRON), "decision=acquire")
+        for final in ("2026-11-28T05:47:00+00:00", "2026-11-28T05:47:01+00:00"):
+            self.assertEqual(self.start_at(am, early, gate.AM_CRON, final_now=final), "decision=too_late")
         sept = "2027-10-01T06:07:00+00:00"
         first = "2027-10-01T14:07:00+00:00"
         self.assertEqual(self.start_at(sept,sept,gate.PM_CRON),"decision=water_year_deferred")
@@ -935,6 +1079,23 @@ class FailureAccounting(unittest.TestCase):
         rc,_,raw = self.supervise(["-e",body])
         self.assertEqual(rc,11)
         return raw
+
+    def test_charged_failure_requires_unambiguous_evidence(self):
+        from cdec_backoff import Hold
+        def receipt(row):
+            return gate.encode(dict(version=1, owner=self.owner, exit=11, transfers=[row], ticket=None,
+                                    control_refused=False, accounting_error=False, disposition=None))
+        measured = receipt(["NRCS", 1, 200, "ok", "none", True])
+        self.verify(measured)
+        for item in (["NRCS", -1, 0, "transport_error", "unknown", False],
+                     ["NRCS", 1, 429, "ok", 501, True], ["NRCS", 1, 403, "ok", "none", True],
+                     ["CDEC", -1, 0, "transport_error", "unknown", False]):
+            with self.subTest(row=item), self.assertRaises((ValueError, Hold)):
+                self.verify(receipt(item))
+        with self.assertRaisesRegex(ValueError, "receipt"):
+            self.verify(measured, absent=True)
+        with self.assertRaisesRegex(ValueError, "failed acquisition"):
+            self.verify(measured, pub=dict(conclusion="failure", steps=[]))
 
     def test_authentic_receipt_identity_completeness_and_backoff(self):
         from cdec_backoff import Hold
