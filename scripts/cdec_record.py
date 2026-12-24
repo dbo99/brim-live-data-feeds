@@ -67,7 +67,7 @@ class GitRecord:
               and "component" in state)), "Noncanonical control record")
         return commit, state
 
-    def replace(self, expected, record):
+    def replace(self, expected, record, *, before_claim=None):
         expected = oid(expected)
         data = encode(record)
         entry = {"path": FILE, "type": "blob", "mode": "100644", "content": data.decode("ascii")}
@@ -81,6 +81,9 @@ class GitRecord:
         if self.record_prepared is not None and record.get("state") in ("clear", "hold", "unresolved"):
             self.record_prepared({"parent": expected, "child": child,
                                   "record_sha256": hashlib.sha256(data).hexdigest()})
+        if before_claim is not None:
+            check(record["state"] == "owned", "Expected ownership transition")
+            before_claim()  # After object creation, immediately before the sole non-force update.
         try:
             self.api("PATCH", "git/refs/heads/ops/cdec-backoff", {"sha": child, "force": False})
         except Exception:

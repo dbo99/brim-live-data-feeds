@@ -166,6 +166,8 @@ jobs:
           CDEC_ACCEPTED_PROOF_RUN: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_run }}
           CDEC_ACCEPTED_PROOF_SOURCE: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).accepted_proof_source }}
           CDEC_WORKFLOW: swe
+          CDEC_RECEIVE_RULE: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).swe_receive }}
+          SHARED_PROVIDER_HOLD: ${{ vars.SCAN_PROVIDER_HOLD }}
 
       - name: CDEC terminal ${{ steps.cdec_build.outputs.marker }}
         if: always() && steps.gate.outputs.decision == 'acquire' && steps.cdec_build.outputs.marker != ''

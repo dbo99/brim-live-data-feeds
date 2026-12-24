@@ -13,6 +13,8 @@ import cdec_live_jobs as jobs
 from cdec_backoff import CLEAR, Hold
 from cdec_live import can_claim, public_state
 from cdec_record import encode
+from cdec_session import Session, spend_totals
+import cdec_live as live
 import snow_pillow_daily_gate as gate
 
 
@@ -30,7 +32,7 @@ class FailureRecovery(unittest.TestCase):
         def identity(api, revision, subset):
             version = release if revision == historical else revision
             result = dict.fromkeys(subset, version)
-            if version in jobs.TERMINAL_RELEASES and version != jobs.PR124_SOURCE:
+            if version in jobs.TERMINAL_RELEASES and version not in (jobs.PR124_SOURCE, jobs.PR128_SOURCE):
                 result[jobs.PAGES_HELPER] = None
             if revision == historical:
                 result.update(dict.fromkeys(changed, "e"*40))
@@ -45,6 +47,13 @@ class FailureRecovery(unittest.TestCase):
                     changed.add(path)
                     self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
                     changed.clear()
+            release = jobs.PR128_SOURCE
+            self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
+            self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths, releases=()))
+            with self.subTest(source=release):
+                changed.add(gate.WORKFLOW)
+                self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
+                changed.clear()
             release = jobs.PR124_SOURCE
             self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
             self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths, releases=()))
@@ -276,6 +285,430 @@ class FailureRecovery(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 gate.standing_bindings(raw)
 
+
+
+class ReceiveReview(unittest.TestCase):
+    """Exercise the read-only screen and the separate write boundary."""
+
+    def setUp(self):
+        self.rev, self.ticket, self.base = ("1"*40, "2"*40, "3"*40)
+        old = dict(feed="swe", run=11, job=21, attempt=1, source="a"*40)
+        self.next = dict(old, run=12, job=22)
+        clearance = f"slots-v1/2026-01-01/{old['source']}/{'b'*40}/after-10"
+        self.rule = "swe-recv-next-day-v1/" + hashlib.sha256(clearance.encode()).hexdigest() + "/standing"
+        self.env = dict(GITHUB_SHA=old["source"], CDEC_RULESET_ID="12", CDEC_ROOT=self.base,
+                        CDEC_RULESET_VERSION="2025-12-01T00:00:00Z", SWE_CLEARANCE=clearance,
+                        CDEC_RECEIVE_RULE=self.rule, SHARED_PROVIDER_HOLD="false")
+        self.rows = [["NRCS", 7, 200, "ok", "none", True],
+                     ["CDEC", -1, 0, "transport_error", "unknown", False]]
+        receipt = dict(version=2, owner=old, ticket=self.ticket, transfers=self.rows, products=["b"*64]*4)
+        digest = hashlib.sha256(encode(receipt)).hexdigest()
+        self.state = dict(CLEAR, state="unresolved", owner=old, ticket=self.ticket, spent_sha256=digest,
+                          component=dict(controller=13, artifact=14, receipt=receipt))
+        self.store = Mock()
+        self.store.read.return_value = (self.rev, self.state)
+        self.store.tip.return_value = self.rev
+        self.records = {self.rev: ({"parents":[{"sha":self.ticket}]}, self.state),
+                        self.ticket: ({"parents":[{"sha":self.base}]}, dict(CLEAR, state="owned", owner=old)),
+                        self.base: ({"parents":[]}, CLEAR)}
+        self.store.read_commit.side_effect = self.records.__getitem__
+        self.log = (b"2026-01-02T16:04:00Z SWE CDEC unverified headers: result=curl_error_recv_error header_bytes=0 status=0\n"
+                    b"2026-01-02T16:04:01Z SWE_HTTP CDEC attempts=1 status=0 body_bytes=NA cumulative_charge=4194311\n")
+        self.now = gate.datetime.fromisoformat("2026-01-03T16:04:00+00:00")
+        done = dict(status="completed", conclusion="success")
+        run = dict(done, head_branch="main", head_sha=old["source"], run_attempt=1, path=gate.WORKFLOW,
+                   workflow_id=gate.SWE_ID, event="schedule", repository={"id":jobs.REPO_ID},
+                   head_repository={"id":jobs.REPO_ID}, id=11, run_number=1,
+                   created_at="2026-01-02T16:00:00Z", updated_at="2026-01-02T16:10:00Z")
+        self.current = dict(run, id=12, run_number=2, created_at="2026-01-03T16:00:00Z",
+                            status="in_progress", conclusion=None)
+        sequence = [dict(done, name=s, number=i+1) for i,s in enumerate(jobs.SWE_BEFORE_BUILD)]
+        build = dict(done, name=gate.BUILD, number=11, started_at="2026-01-02T16:03:00Z",
+                     completed_at="2026-01-02T16:05:00Z")
+        marker = dict(done, number=12, name=f"CDEC terminal component {self.ticket} {digest}")
+        prep = dict(done, run_id=11, id=21, name="prepare-candidate", head_sha=old["source"],
+                    run_attempt=1, steps=sequence + [build,marker])
+        prep["steps"].extend(dict(done, number=13+i, name=name)
+                             for i, name in enumerate(gate.CANDIDATE_STEPS[1:]))
+        pub = [dict(done, name=s) for s in ("Verify SWE term and predecessor before publication",
+               "Reconcile and publish Snow Pillow candidate onto current main",
+               "Read back the published generation", f"Retain SWE generation {'c'*40}-{'d'*64}-2026-01-02-AM")]
+        self.next_job = dict(prep, id=22, run_id=12, status="in_progress", conclusion=None,
+                             started_at="2026-01-03T16:01:00Z",
+                             steps=copy.deepcopy(sequence) + [dict(build, status="in_progress", conclusion=None,
+                                                                  started_at="2026-01-03T16:03:00Z", completed_at=None)])
+        attestation = dict(done, name="Verified CDEC component " + self.rev)
+        self.pages = {f"actions/workflows/{gate.SWE_ID}": {"state":"active"}}
+        for row, graph in [
+            (run, [prep,dict(prep,id=23,name="publish-to-main",steps=pub)]),
+            (self.current, [self.next_job]),
+            (dict(run, id=13, workflow_id=jobs.RECOVERY_ID, path=jobs.RECOVERY_WORKFLOW, event="workflow_run"),
+             [dict(prep,id=24,run_id=13,name="control",steps=[attestation])]),
+        ]:
+            path = f"actions/runs/{row['id']}/attempts/1"
+            self.pages[path] = row
+            self.pages[path+"/jobs?per_page=100"] = dict(total_count=len(graph), jobs=graph)
+        self.store.api.side_effect = lambda method,path: self.pages[path] if method=="GET" else self.fail(method)
+
+    def review(self):
+        with patch.object(jobs, "verify_rules"), patch.object(jobs, "recovery_job_log", return_value=self.log):
+            return jobs.review_receive_claim(self.store, self.env, self.next, self.now)
+
+    def test_later_day_preserves_unknown_and_duplicate_review_never_spends(self):
+        before = encode(self.state)
+        for _ in range(2):
+            self.assertEqual(self.review(), (self.rev, self.next))
+        self.assertEqual(encode(self.state), before)
+        self.store.replace.assert_not_called()
+        with self.assertRaises(Hold):
+            can_claim(self.state, int(self.now.timestamp()))
+
+    def test_revocation_and_host_wide_holds(self):
+        for rule in (None,"off","unreviewed"):
+            with patch.dict(self.env, CDEC_RECEIVE_RULE=rule), self.assertRaises(Hold):
+                self.review()
+        with patch.dict(self.env, SHARED_PROVIDER_HOLD="true"), self.assertRaises(Hold):
+            self.review()
+        with patch.dict(self.next, feed="reservoir"), self.assertRaises(Hold):
+            self.review()
+        with patch.dict(self.pages[f"actions/workflows/{gate.SWE_ID}"], state="disabled_manually"), self.assertRaises(ValueError):
+            self.review()
+        with patch.dict(self.state, state="hold"), self.assertRaises(Hold):
+            self.review()
+
+    def test_repeated_failure_crashed_owner_and_conflict(self):
+        with patch.dict(self.records, {self.base: ({}, self.state)}), self.assertRaises(Hold):
+            self.review()
+        self.store.tip.return_value = "7"*40
+        with self.assertRaises(Hold):
+            self.review()
+        self.store.read.return_value = (self.ticket, self.records[self.ticket][1])
+        with self.assertRaises(Hold):
+            self.review()
+
+    def test_spent_slot_same_day_and_failed_admission(self):
+        for created in ("2026-01-02T17:00:00Z", "2026-01-03T07:12:00Z", "2026-01-03T10:00:00Z"):
+            with patch.dict(self.current, created_at=created), \
+                    patch.dict(self.next_job["steps"][-1], started_at=created), \
+                    patch.object(self, "now", gate.created_at(self.current)), \
+                    self.assertRaisesRegex(Hold, "later ordinary SWE day"):
+                self.review()
+        with patch.dict(self.next_job["steps"][8], conclusion="failure"), self.assertRaises(Hold):
+            self.review()
+
+    def test_incomplete_or_contradictory_evidence(self):
+        original = self.log
+        for log in (b"", original*2, original.splitlines()[0], original.replace(b"recv",b"send"),
+                    original.replace(b"header_bytes=0",b"header_bytes=1"), original.replace(b"4194311",b"0")):
+            self.log = log
+            with self.assertRaises(Hold):
+                self.review()
+        self.log = original
+        with patch.dict(self.current, run_attempt=2), self.assertRaises(Hold):
+            self.review()
+        with patch.dict(self.pages["actions/runs/13/attempts/1"], conclusion="failure"), self.assertRaises(Hold):
+            self.review()
+        with patch.dict(self.state, spent_sha256="a"*64), self.assertRaises(Hold):
+            self.review()
+        for status in (403,429):
+            self.rows[0][2] = status
+            with self.assertRaises(Hold):
+                self.review()
+
+
+    def test_midnight_charge_and_publication_evidence(self):
+        prior = self.pages["actions/runs/11/attempts/1"]
+        prep, pub = self.pages["actions/runs/11/attempts/1/jobs?per_page=100"]["jobs"]
+        with patch.dict(pub["steps"][-1], conclusion="failure"), self.assertRaises(Hold):
+            self.review()
+        with patch.dict(self.records, {self.base: ({"parents":[{"sha":self.ticket}]}, CLEAR)}), self.assertRaises(Hold):
+            self.review()
+        prior.update(created_at="2026-01-03T07:08:00Z", updated_at="2026-01-03T08:08:00Z")
+        prep["steps"][10].update(started_at="2026-01-03T07:57:00Z", completed_at="2026-01-03T08:06:00Z")
+        pub["steps"][-1]["name"] = pub["steps"][-1]["name"].replace("-AM", "-PM")
+        self.log = self.log.replace(b"02T16:", b"03T08:")
+        with self.assertRaisesRegex(Hold, "later ordinary SWE day"):
+            self.review()
+        self.now += gate.timedelta(days=1)
+        self.current.update(created_at="2026-01-04T16:00:00Z")
+        self.next_job["steps"][-1].update(started_at="2026-01-04T16:03:00Z")
+        self.assertEqual(self.review()[0], self.rev)
+
+    def connected(self):
+        # Two authenticated API views, one in-memory Git ref. Exercise the
+        # actual non-force adapter including its final interlock and readback.
+        self.head, self.updates, self.artifacts = self.rev, [], []
+        self.inject = lambda: None
+        self.before_patch = lambda: None
+        self.env.update(GITHUB_ACTIONS="true", GITHUB_REPOSITORY=jobs.REPO,
+                        GITHUB_WORKFLOW_SHA=self.next["source"], GITHUB_RUN_ATTEMPT="1",
+                        GITHUB_REPOSITORY_ID=str(jobs.REPO_ID), GITHUB_REF="refs/heads/main",
+                        GITHUB_REF_TYPE="branch", GITHUB_JOB="control", GITHUB_EVENT_NAME="workflow_run",
+                        GITHUB_WORKFLOW_REF=jobs.REPO+"/"+jobs.RECOVERY_WORKFLOW+"@refs/heads/main",
+                        CDEC_MODE="production", CDEC_WAIT_SECONDS="120", GH_TOKEN="unused")
+        self.event = dict(action="requested", repository=self.current["repository"], workflow_run=self.current)
+        self.parent = jobs.producer_context(self.env, self.event)
+        self.parent["GITHUB_JOB"] = "prepare-candidate"
+        self.pages["actions/workflows/"+str(jobs.RECOVERY_ID)] = {"state":"active"}
+        self.pages["rulesets/12"] = dict(id=12, source=live.REPO, source_type="Repository",
+            enforcement="active", target="branch", conditions={"ref_name":{"include":[live.REF],"exclude":[]}},
+            rules=[dict(type=r) for r in live.HISTORY_RULES], bypass_actors=[],
+            updated_at=self.env["CDEC_RULESET_VERSION"])
+        self.pages[live.RULE_PATH] = [dict(type=r, ruleset_id=12, ruleset_source=live.REPO,
+                                           ruleset_source_type="Repository") for r in live.HISTORY_RULES]
+        self.writer = jobs.PublicGitRecord(self.api, 12, self.env["CDEC_RULESET_VERSION"])
+        self.writer.tip = lambda: self.head
+        self.writer.read_commit = self.records.__getitem__
+        clock = patch.object(jobs.time, "time", return_value=self.now.timestamp())
+        log = patch.object(jobs, "recovery_job_log", return_value=self.log)
+        for mocked in (clock, log):
+            mocked.start()
+            self.addCleanup(mocked.stop)
+        with patch.object(jobs, "LiveAPI", return_value=self.api), patch.object(jobs, "GitRecord", return_value=self.writer):
+            _, self.collector = jobs.prepare_store(self.parent, self.signal, self.terminal)
+        self.session = Session(self.collector, self.next, clock=lambda: self.now.timestamp())
+        self.begin = dict(op="begin", route="/dynamicapp/req/JSONDataServlet")
+
+    def api(self, method, path, body=None):
+        if method == "GET":
+            if path.startswith("actions/runs/12/artifacts?"):
+                rows = [r for r in self.artifacts if "&name=" not in path or path.endswith("="+r["name"])]
+                return dict(total_count=len(rows), artifacts=rows)
+            return self.pages[path]
+        if (method, path) == ("POST", "git/trees"):
+            self.pending = json.loads(body["tree"][0]["content"])
+            return {"sha":"b"*40}
+        if (method, path) == ("POST", "git/commits"):
+            rev = "%040x" % len(self.records)
+            row = dict(sha=rev, parents=[dict(sha=p) for p in body["parents"]], tree=dict(sha=body["tree"]))
+            self.records[rev] = row, self.pending
+            self.inject()
+            return row
+        self.assertEqual((method, path, body["force"]), ("PATCH", "git/"+live.REF, False))
+        self.before_patch()
+        if self.records[body["sha"]][0]["parents"] != [{"sha":self.head}]:
+            raise Hold("Stale sibling")
+        self.head = body["sha"]
+        self.updates.append(self.head)
+
+    def select(self):
+        result = jobs.swe_cdec_activity(self.writer, self.parent, int(self.now.timestamp()), self.collector)
+        self.collector.cdec_excluded = result == "skip"
+        return result
+
+    def upload(self, name):
+        self.artifacts.append(dict(id=100+len(self.artifacts), name=name, expired=False, size_in_bytes=6,
+            digest="sha256:"+jobs.READY_DIGEST, created_at="2026-01-03T16:04:00Z",
+            workflow_run=dict(id=12, repository_id=jobs.REPO_ID, head_repository_id=jobs.REPO_ID,
+                              head_branch="main", head_sha=self.next["source"])))
+
+    def signal(self, name):
+        self.assertIsNone(self.session.pending)
+        self.assertIsNone(self.session.ticket)
+        self.upload(name)
+        jobs.receive_claim(self.writer, self.env, self.parent, self.next, self.rev, self.rule)
+
+    def terminal(self, raw):
+        self.upload(jobs.end_prefix(self.next)+jobs.terminal_label(raw).replace(" ", "_"))
+        evidence = jobs.phase_receipt(self.api, "swe", self.next, self.session.ticket, self.next_job)
+        jobs.finish_owned(self.writer, self.next, self.session.ticket, *evidence, int(self.now.timestamp()))
+        self.assertTrue(jobs.terminal_committed(self.writer, self.session.ticket, self.next, json.loads(raw)["record"]))
+
+    def test_connected_session_claim_and_terminal(self):
+        self.connected()
+        original = encode(self.state)
+        # Selection runs before the new build step needs to be visible.
+        with patch.dict(self.next_job, steps=self.next_job["steps"][:-1]):
+            self.assertEqual(self.select(), "allowed")
+        self.assertEqual(self.updates, [])
+        self.assertEqual(self.session.message(encode(self.begin)), b"OK\n")
+        ticket = self.session.ticket
+        self.assertEqual(self.writer.read(), (ticket, dict(CLEAR, state="owned", owner=self.next)))
+        self.assertEqual(self.records[ticket][0]["parents"], [{"sha":self.rev}])
+        self.session.handle(dict(op="reserve", provider="CDEC"))
+        self.session.handle(dict(op="measurement", size=9, code=200, kind="ok", complete_headers=True, retry=[]))
+        self.session.handle(dict(op="response", status=200, retry_after=[]))
+        self.session.handle(dict(op="finish"))
+        self.assertTrue(self.session.finished)
+        self.assertEqual(self.writer.read()[1], CLEAR)
+        self.assertEqual(len(self.updates), 2)
+        self.assertEqual(encode(self.state), original)
+        self.assertEqual(spend_totals(self.rows)[1:], (7,4194311))
+        self.assertEqual(spend_totals(self.session.spend)[1:], (9,9))
+        with self.assertRaises(Hold):
+            jobs.receive_claim(self.writer, self.env, self.parent, self.next, self.rev, self.rule)
+        self.assertEqual(len(self.updates), 2)
+
+    def test_final_revocation_before_nonforce_update(self):
+        self.connected()
+        self.upload(jobs.marker(self.next, self.rev, self.rule))
+        for mapping, fields in [
+                (self.env, {"CDEC_RECEIVE_RULE":""}),
+                (self.env, {"CDEC_RECEIVE_RULE":self.rule.replace("standing","1")}),
+                (self.env, {"CDEC_RECEIVE_RULE":self.rule.replace("standing","4000000000")}),
+                (self.env, {"SWE_CLEARANCE":""}), (self.env, {"SHARED_PROVIDER_HOLD":"true"}),
+                (self.pages["actions/workflows/"+str(gate.SWE_ID)], {"state":"disabled_manually"}),
+                (self.pages["actions/workflows/"+str(jobs.RECOVERY_ID)], {"state":"disabled_manually"}),
+                (self.next_job, {"status":"completed"}), (self.next_job["steps"][8], {"conclusion":"failure"}),
+                (self.artifacts[0], {"created_at":"2026-01-03T16:03:00Z"}),
+                (self.artifacts[0], {"name":jobs.marker(self.next, self.rev)})]:
+            with self.subTest(field=list(fields)), patch.dict(mapping):
+                self.inject = lambda: mapping.update(fields)
+                with self.assertRaises((Hold,ValueError)):
+                    jobs.receive_claim(self.writer, self.env, self.parent, self.next, self.rev, self.rule)
+                self.assertEqual((self.head, self.updates), (self.rev, []))
+
+    def test_signal_conflict_and_no_grant_before_positive_readback(self):
+        self.connected()
+        self.assertEqual(self.select(), "allowed")
+        rival = dict(self.next, run=40, job=41)
+        self.records["f"*40] = dict(parents=[dict(sha=self.rev)]), dict(CLEAR,state="owned",owner=rival)
+        self.before_patch = lambda: setattr(self, "head", "f"*40)
+        self.assertEqual(self.session.message(encode(self.begin)), b"HOLD\n")
+        self.assertEqual(self.writer.read()[1]["owner"], rival)
+        self.assertIsNone(self.session.ticket)
+        self.assertEqual(self.session.spend, [])
+        self.assertEqual(self.updates, [])
+
+    def test_independent_skip_and_stale_selection(self):
+        self.connected()
+        with patch.dict(self.parent, CDEC_RECEIVE_RULE=""):
+            self.assertEqual(self.select(), "skip")
+        self.session.handle(dict(op="reserve", provider="NRCS"))
+        self.session.handle(dict(op="measurement", size=7, code=200, kind="ok", complete_headers=True, retry=[]))
+        self.assertEqual(self.session.message(encode(self.begin)), b"HOLD\n")
+        self.assertEqual(spend_totals(self.session.spend)[0], {"NRCS":1, "CDEC":0})
+        self.assertEqual(self.select(), "allowed")
+        self.head = self.base
+        with self.assertRaises(Hold):
+            self.collector.read()
+        self.assertEqual(self.updates, [])
+
+    def test_interrupted_terminal_preserves_owner_and_cannot_chain(self):
+        self.connected()
+        self.assertEqual(self.select(), "allowed")
+        self.session.handle(self.begin)
+        ticket = self.session.ticket
+        self.session.handle(dict(op="reserve", provider="CDEC"))
+        # No finally-release on a crash after reservation.
+        self.assertEqual(spend_totals(self.session.spend)[2], 4194304)
+        self.assertEqual(self.writer.read()[1]["state"], "owned")
+        with self.assertRaises(Hold):
+            self.select()
+        self.session.handle(dict(op="measurement", size=-1, code=0, kind="transport_error",
+                                 complete_headers=False, retry=[]))
+        self.assertTrue(self.session.component_interrupted)
+        self.assertEqual(self.session.message(encode({"op":"finish"})), b"HOLD\n")
+        self.assertEqual(self.updates, [ticket])
+        self.assertEqual(self.records[ticket][0]["parents"], [{"sha":self.rev}])
+        self.assertNotEqual(self.records[self.rev][1], CLEAR)
+
+    def test_second_interrupt_seals_ledger_but_never_chains(self):
+        self.connected()
+        self.assertEqual(self.select(), "allowed")
+        self.session.handle(dict(op="reserve", provider="NRCS"))
+        self.session.handle(dict(op="measurement", size=12, code=200, kind="ok", complete_headers=True, retry=[]))
+        self.session.handle(self.begin)
+        ticket = self.session.ticket
+        self.session.handle(dict(op="reserve", provider="CDEC"))
+        self.session.handle(dict(op="measurement", size=-1, code=0, kind="transport_error",
+                                 complete_headers=False, retry=[]))
+        with patch.object(jobs, "product_binding", return_value=["b"*64]*4), \
+                patch.object(jobs, "upload_ready") as upload, patch.object(jobs, "output") as output:
+            jobs.close_component(dict(self.parent,GITHUB_WORKSPACE="."), self.collector, self.session, Path("."))
+        name, _, raw = upload.call_args.args
+        digest = hashlib.sha256(raw).hexdigest()
+        output.assert_called_once_with("marker", f"component {ticket} {digest}")
+        self.upload(name)
+        self.artifacts[-1].update(size_in_bytes=len(raw), digest="sha256:"+digest)
+        done = dict(status="completed", conclusion="success")
+        self.next_job["steps"][-1].update(done, completed_at="2026-01-03T16:05:00Z")
+        self.next_job["steps"].append(dict(done, number=12, name="CDEC terminal "+output.call_args.args[1]))
+        child = jobs.account_component(self.writer, dict(self.env,GITHUB_RUN_ID="15"),
+                                       self.next,ticket,digest,self.next_job,download=lambda *_:raw)
+        self.next_job.update(done)
+        self.current.update(done)
+        controller = "actions/runs/15/attempts/1"
+        self.pages[controller] = dict(self.pages["actions/runs/13/attempts/1"], id=15)
+        self.pages[controller+"/jobs?per_page=100"] = dict(total_count=1,jobs=[
+            dict(self.next_job, name="control", id=25, run_id=15,
+                 steps=[dict(done, name="Verified CDEC component "+child)])])
+        second = jobs.verify_component_child(self.writer, child, self.env)
+        self.assertEqual(spend_totals(second["component"]["receipt"]["transfers"])[2], 4194316)
+        self.assertEqual(spend_totals(self.rows)[2], 4194311)
+        with self.assertRaisesRegex(Hold, "No fresh CDEC episode"):
+            jobs.review_receive_claim(self.writer,self.env,dict(self.next,run=16,job=26),
+                                      self.now+gate.timedelta(days=1))
+        self.assertEqual(self.updates, [ticket,child])
+        with self.assertRaises(Hold):
+            can_claim(second,int(self.now.timestamp()))
+
+    def test_legitimate_rule_expiry_and_signal_loss(self):
+        self.connected()
+        with patch.dict(self.parent, CDEC_RECEIVE_RULE=self.rule.replace("standing",str(int(self.now.timestamp())))):
+            self.assertEqual(self.select(),"skip")
+        self.assertEqual(self.select(),"allowed")
+        self.collector.signal = lambda _: None
+        self.collector.wait_seconds = 0
+        self.assertEqual(self.session.message(encode(self.begin)), b"HOLD\n")
+        self.assertEqual((self.updates,self.session.spend), ([],[]))
+
+    def test_only_immutable_git_reads_are_shared(self):
+        api = Mock()
+        read = jobs.receive_reads(api)
+        for path in ("git/trees/"+self.base, "git/ref/heads/ops/cdec-backoff", "actions/workflows/288862661",
+                     "rulesets/12", "actions/runs/12/attempts/1", "actions/runs/12/artifacts?per_page=100"):
+            api.reset_mock()
+            read("GET",path)
+            read("GET",path)
+            self.assertEqual(api.call_count, 1 if path.startswith("git/trees/") else 2)
+
+    def test_controller_poll_consumes_bound_demand_once(self):
+        import tempfile
+
+        self.connected()
+        self.upload(jobs.marker(self.next, self.rev, self.rule))
+
+        def progress(_):
+            # Simulate the collector's terminal signal only after positive ownership.
+            self.assertEqual(self.updates, [self.head])
+            self.assertEqual(self.writer.read()[1], dict(CLEAR, state="owned", owner=self.next))
+            self.upload(jobs.end_prefix(self.next)+self.head+"_clear")
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(jobs.time,"sleep",side_effect=progress), \
+                patch.object(jobs, "writer_store", return_value=(self.api, self.writer)):
+            path = Path(directory)/"requested"
+            path.write_bytes(encode(self.event))
+            self.env["GITHUB_EVENT_PATH"] = str(path)
+            jobs.control(self.env)
+        self.assertEqual(len(self.updates), 2)
+        self.assertEqual(self.writer.read()[1], CLEAR)
+
+    def test_interrupted_terminal_update_retains_ownership(self):
+        self.connected()
+        self.assertEqual(self.select(), "allowed")
+        self.session.handle(self.begin)
+        self.session.handle(dict(op="reserve", provider="CDEC"))
+        self.session.handle(dict(op="measurement", size=9, code=200, kind="ok", complete_headers=True, retry=[]))
+        self.session.handle(dict(op="response", status=200, retry_after=[]))
+        self.before_patch = lambda: (_ for _ in ()).throw(Hold("Dropped terminal update"))
+        self.assertEqual(self.session.message(encode({"op":"finish"})), b"HOLD\n")
+        self.assertFalse(self.session.finished)
+        self.assertEqual(self.writer.read()[1]["state"], "owned")
+        self.assertEqual(spend_totals(self.session.spend)[2], 9)
+        self.assertEqual(self.updates, [self.session.ticket])
+
+    def test_ordinary_clear_and_reservoir_exclusion(self):
+        self.connected()
+        with self.assertRaises(Hold):
+            jobs.claim_waiting(self.writer, dict(self.next,feed="reservoir"), int(self.now.timestamp()),
+                               self.rev, jobs.authenticator(self.api,self.env))
+        self.head = self.base
+        self.assertEqual(self.select(), "allowed")
+        owner = dict(self.next, feed="reservoir")
+        ticket = jobs.claim_waiting(self.writer, owner, int(self.now.timestamp()), self.base,
+                                    jobs.authenticator(self.api,self.env))
+        self.assertEqual(self.writer.read(), (ticket, dict(CLEAR,state="owned",owner=owner)))
 
 
 class InterruptedControl(unittest.TestCase):
