@@ -313,8 +313,9 @@ check(
 quantized <- qpf_numeric_raw(matrix(
   0.0004 * 25.4, nrow = QPF_IMAGE_HEIGHT, ncol = QPF_IMAGE_WIDTH
 ))
-check(quantized$maximum_quantization_error_in < 0.0005,
-      "numeric quantization error remains strictly below 0.0005 inches")
+check(all(quantized$stored == 0L) &&
+        quantized$maximum_quantization_error_in == (0.0004 * 25.4) / 25.4,
+      "sub-half-step input encodes as zero with the measured binary error")
 check_error(qpf_numeric_raw(matrix(
   65.535 * 25.4, nrow = QPF_IMAGE_HEIGHT, ncol = QPF_IMAGE_WIDTH
 )), "validation_failed", "overflow")

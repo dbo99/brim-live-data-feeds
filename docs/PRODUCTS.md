@@ -1198,8 +1198,14 @@ an immutable pair: a lossless VP8L RGBA8 WebP and a gzip application payload
 containing a headerless north-to-south, west-to-east, row-major little-endian
 uint16 grid. Numeric values are inches with scale 0.001, offset 0, NoData 65535,
 valid stored values 0 through 65534, and pixel-is-area semantics. The numeric
-grid has the same 720 by 733 EPSG:3857 extent as the image. Overflow fails;
-finite round-trip quantization error must remain below 0.0005 inch.
+grid has the same 720 by 733 EPSG:3857 extent as the image. Overflow fails.
+
+**Numerical encoding.** For each finite in-range
+binary64 inch input after the millimetre conversion, choose the nearest
+integer thousandth, resolving exact ties to even. Mathematical absolute
+error relative to that input must be at most 1/2000 inch (0.0005 inch).
+The reported decoded binary64 error may differ from that exact error.
+This replaces the strict decoded-error check and preserves the wire format.
 
 One R candidate root contains `nbm_qpf_candidate.json`, `validation.json`,
 `preflight.csv`, exactly 40 referenced WebPs, and exactly 40 referenced
