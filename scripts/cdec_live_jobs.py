@@ -89,13 +89,14 @@ def owner_for(env, job):
     return owner
 
 
-def marker(owner, expected):
-    return f"cdec-ready-{owner['run']}-{owner['attempt']}-{owner['job']}-{oid(expected)}"
+def marker(owner, expected, rule=""):
+    suffix = "-" + hashlib.sha256(rule.encode()).hexdigest() if rule else ""
+    return f"cdec-ready-{owner['run']}-{owner['attempt']}-{owner['job']}-{oid(expected)}{suffix}"
 
 
-def demand(api, owner, expected, job, now):
+def demand(api, owner, expected, job, now, rule=""):
     """The marker only requests a claim. It cannot clear or modify an owned record."""
-    name = marker(owner, expected)
+    name = marker(owner, expected, rule)
     page = api("GET", f"actions/runs/{owner['run']}/artifacts?per_page=100&name={name}")
     rows = page["artifacts"]
     check(page["total_count"] == len(rows) <= 1, "Ambiguous demand")
@@ -105,7 +106,7 @@ def demand(api, owner, expected, job, now):
     verify_artifact(row, name, owner)
     check(utc(job["started_at"]) <= utc(row["created_at"]) <= now
           and now - utc(row["created_at"]) < READY_MAX_AGE, "Expired or unbound demand")
-    return True
+    return utc(row["created_at"]) + READY_MAX_AGE
 
 
 def verify_artifact(row, name, owner):
@@ -120,8 +121,26 @@ def verify_artifact(row, name, owner):
 READY_DIGEST = hashlib.sha256(b"READY\n").hexdigest()
 
 
-def writer_store(env, before_ref_update=None):
+def receive_reads(api):
+    """Share immutable objects within one job. Never reuse refs, jobs, rules or signals."""
+    from functools import lru_cache
+
+    @lru_cache(maxsize=48)
+    def immutable(path):
+        return api("GET", path)
+
+    def request(method, path, *args):
+        if method == "GET" and not args and re.fullmatch(r"git/(commits|trees|blobs)/[0-9a-f]{40}", path):
+            return immutable(path)
+        return api(method, path, *args)
+
+    return request
+
+
+def writer_store(env, before_ref_update=None, *, receive=False):
     api = LiveAPI(env["GH_TOKEN"], writer=True)
+    if receive:
+        api = receive_reads(api)
 
     def prepared(record):
         if before_ref_update is not None:
@@ -148,12 +167,15 @@ def output(name, value):
 
 def prepare_store(env, send_signal, save_terminal):
     check(env["GITHUB_JOB"] == "prepare-candidate", "Unexpected prepare job")
-    api = LiveAPI(env["GH_TOKEN"])
+    receive = env["CDEC_WORKFLOW"] == "swe" and bool(env.get("CDEC_RECEIVE_RULE"))
+    api = LiveAPI(env["GH_TOKEN"], recovery_reader=receive)
+    if receive:
+        api = receive_reads(api)
     job = checked_attempt(api, env)
     check(job and job["status"] == "in_progress", "Prepare job is not active")
     owner = owner_for(env, job)
-    store = CollectorRecord(GitRecord(api), owner, lambda tip: send_signal(marker(owner, tip)), save_terminal,
-                            authenticator(api, env))
+    store = CollectorRecord(GitRecord(api), owner, lambda tip: send_signal(
+        marker(owner, tip, store.receive_rule)), save_terminal, authenticator(api, env))
     return owner, store
 
 
@@ -271,7 +293,7 @@ def component_jobs(api, env, owner, *, readback=False):
     if source != env["GITHUB_SHA"]:
         # A retained historical child may still restrict CDEC. Never authorize
         # creation of a new accounting child under a superseded source.
-        previous = (PR124_SOURCE, PR123_SOURCE) if readback and run["status"] == "completed" else ()
+        previous = (PR128_SOURCE, PR124_SOURCE, PR123_SOURCE) if readback and run["status"] == "completed" else ()
         check(reviewed_terminal_source(api, source, env["GITHUB_SHA"], SOURCE, releases=previous),
               "Unreviewed component source")
     page = api("GET", base + "/jobs?per_page=100")
@@ -362,7 +384,148 @@ def verify_component_child(store, child, env, *, recovery=False):
     return state
 
 
-def swe_cdec_activity(reader, env, now):
+def receive_authority(env, successor, now):
+    """Both workflows must see the same opt-in bound to the complete SWE grant."""
+    import snow_pillow_daily_gate as gate
+
+    validate_owner(successor)
+    rule = env.get("CDEC_RECEIVE_RULE") or ""
+    raw = env.get("SWE_CLEARANCE", "")
+    match = re.fullmatch(r"swe-recv-next-day-v1/([0-9a-f]{64})/(standing|[1-9][0-9]{0,10})", rule)
+    check(match and match[1] == hashlib.sha256(raw.encode()).hexdigest()
+          and (match[2] == "standing" or now < int(match[2]))
+          and env.get("SHARED_PROVIDER_HOLD") == "false"
+          and not env.get("SWE_RECOVERY") and not env.get("SWE410_APPLY")
+          and successor["feed"] == "swe" and successor["attempt"] == 1
+          and successor["source"] == env["GITHUB_SHA"], "No SWE receive authority")
+    return gate.checkpoint_fields(gate.standing_bindings(raw)[0])
+
+
+def admitted_build(api, env, successor, now):
+    """Only the controller requires a live build after both ordinary admission steps."""
+    import snow_pillow_daily_gate as gate
+
+    current, prep, _ = component_jobs(api, env, successor)
+    steps = prep["steps"]
+    prefix = steps[:len(SWE_BEFORE_BUILD)]
+    builds = [s for s in steps if s["name"] == BUILD["swe"]]
+    check(current["status"] == prep["status"] == "in_progress"
+          and [s["name"] for s in prefix] == list(SWE_BEFORE_BUILD)
+          and all(s["status"] == "completed" and s["conclusion"] == "success" for s in prefix)
+          and len(builds) == 1 and steps[len(prefix)] == builds[0]
+          and [s for s in steps if s["status"] == "in_progress"] == builds,
+          "No admitted successor")
+    opened = gate.created_at(current)
+    check(opened.timestamp() <= utc(builds[0]["started_at"]) <= now
+          < gate.opportunity(opened).release.timestamp(), "Closed SWE opportunity")
+    return prep, gate.opportunity(opened)
+
+
+def review_receive_claim(store, env, successor, now, *, selection=None):
+    """Read-only screen. The writer always re-reads the protected evidence."""
+    from cdec_session import spend_totals
+    import snow_pillow_daily_gate as gate
+
+    first, source, _, _ = receive_authority(env, successor, now.timestamp())
+    api = store.api
+    if selection is None:
+        rev, state = store.read()
+        check(public_state(state)["state"] == "unresolved" and "component" in state
+              and verify_component_child(store, rev, env) == state, "Unverified component")
+        check(reviewed_terminal_source(api, successor["source"], source, gate.SOURCE, releases=()),
+              "Changed SWE continuation source")
+    else:
+        # Already authenticated by swe_cdec_activity. No writer uses this shortcut.
+        rev, state = selection
+    owner = state["owner"]
+    ticket, _ = store.read_commit(state["ticket"])
+    check(len(ticket["parents"]) == 1, "No single episode parent")
+    start = oid(ticket["parents"][0]["sha"])
+    check(store.read_commit(start)[1] == CLEAR, "No fresh CDEC episode")
+    authenticator(api, env)(store, start, CLEAR)
+    rows = state["component"]["receipt"]["transfers"]
+    counts, _, charged = spend_totals(rows)
+    check(rows[-1] == ["CDEC", -1, 0, "transport_error", "unknown", False]
+          and all(r[2:] == [200, "ok", "none", True] for r in rows[:-1]),
+          "Additional failure or restriction")
+
+    # transport_error alone also covers send, TLS and partial-file errors.
+    # Require the exact native build diagnostic and its adjacent debit witness.
+    prior, job, graph = component_jobs(api, env, owner, readback=True)
+    check(prior["status"] == "completed" and prior["conclusion"] == "success"
+          and len(graph) == 2 and all(j["status"] == "completed" and j["conclusion"] == "success"
+                                      for j in graph), "Incomplete prior delivery")
+    build, = [s for s in job["steps"] if s["name"] == BUILD["swe"]]
+    log = recovery_job_log(job["id"]).decode("utf-8-sig").splitlines()
+    indices = [i for i, line in enumerate(log) if "SWE CDEC unverified headers:" in line]
+    check(len(indices) == 1 and indices[0] + 1 < len(log), "Ambiguous receive evidence")
+    i = indices[0]
+    stamp, _, diagnostic = log[i].partition(" ")
+    debit_time, _, debit = log[i+1].partition(" ")
+    check(diagnostic == "SWE CDEC unverified headers: result=curl_error_recv_error header_bytes=0 status=0"
+          and debit == f"SWE_HTTP CDEC attempts={counts['CDEC']} status=0 body_bytes=NA cumulative_charge={charged}"
+          and utc(build["started_at"]) <= utc(stamp) <= utc(debit_time) <= utc(build["completed_at"]),
+          "Unbound receive evidence")
+
+    publisher, = [j for j in graph if j["name"] == "publish-to-main"]
+    published = ("Verify SWE term and predecessor before publication",
+                 "Reconcile and publish Snow Pillow candidate onto current main",
+                 "Read back the published generation")
+    created = gate.created_at(prior)
+    previous = gate.opportunity(created)
+    steps = [s for s in publisher["steps"] if s["name"] in published
+             or s["name"].startswith("Retain SWE generation ")]
+    check(gate.outcomes(job, gate.CANDIDATE_STEPS) == [(n, "success") for n in gate.CANDIDATE_STEPS]
+          and len(steps) == 4 and tuple(s["name"] for s in steps[:3]) == published
+          and re.fullmatch(r"Retain SWE generation [0-9a-f]{40}-[0-9a-f]{64}-" + previous.key,
+                           steps[-1]["name"])
+          and all(s["status"] == "completed" and s["conclusion"] == "success" for s in steps),
+          "Missing SWE publication readback")
+    last = gate.debit(previous, created, job, {}, {})
+    current, prep, _ = component_jobs(api, env, successor)
+    opened = gate.created_at(current)
+    window = gate.opportunity(opened)
+    check(current["status"] == prep["status"] == "in_progress"
+          and current["run_number"] > prior["run_number"] and successor["run"] != owner["run"]
+          and window.day >= first and window.day > max(last, previous.day)
+          and utc(prior["updated_at"]) <= opened.timestamp() <= now.timestamp()
+          and now < window.release, "Not a later ordinary SWE day")
+    gate.check_enabled(lambda path: api("GET", path))
+    if selection is None:
+        admitted_build(api, env, successor, now.timestamp())
+    check(store.tip() == rev, "Parent changed during review")
+    return rev, successor.copy()
+
+
+def receive_claim(store, env, parent, owner, expected, rule):
+    """Consume exactly this unresolved parent. Never publish an intermediate clear."""
+    import snow_pillow_daily_gate as gate
+
+    api = store.api
+    rev, _ = review_receive_claim(store, env, owner, datetime.fromtimestamp(time.time(), timezone.utc))
+    check(expected == rev, "Continuation demand on stale parent")
+
+    def before_claim():
+        # Variables are queue snapshots. As for ordinary SWE authority,
+        # disable SWE and drain outstanding work before changing a grant.
+        job = checked_attempt(api, parent)
+        check(job and owner_for(parent, job) == owner and job["status"] == "in_progress",
+              "Collector ended before ownership")
+        live, window = admitted_build(api, env, owner, time.time())
+        expires = demand(api, owner, expected, live, time.time(), rule)
+        check(store.tip() == expected, "Continuation parent changed")
+        check(api("GET", f"actions/workflows/{RECOVERY_ID}")["state"] == "active",
+              "Controller revoked")
+        gate.check_enabled(lambda path: api("GET", path))
+        now = time.time()
+        receive_authority(env, owner, now)
+        check(env["CDEC_RECEIVE_RULE"] == rule and expires and now < min(expires, window.release.timestamp()),
+              "Expired or changed continuation demand")
+
+    return store.replace(expected, dict(CLEAR, state="owned", owner=owner), before_claim=before_claim)
+
+
+def swe_cdec_activity(reader, env, now, collector=None):
     """A verified provider hold can exclude CDEC from this SWE attempt."""
     tip, state = reader.read()
     public_state(state)
@@ -378,6 +541,17 @@ def swe_cdec_activity(reader, env, now):
         if "component" in state:
             check(verify_component_child(reader, tip, env) == state, "Incomplete component accounting")
             check(reader.tip() == tip, "CDEC restriction changed")
+            if collector is not None and env.get("CDEC_RECEIVE_RULE"):
+                try:
+                    review_receive_claim(reader, env, collector.owner, datetime.fromtimestamp(now, timezone.utc),
+                                         selection=(tip, state))
+                except (Hold, KeyError, IndexError, TypeError, ValueError, OSError):
+                    # Failure of optional evidence never clears the restriction.
+                    # The underlying component accounting above remains mandatory.
+                    return "skip"
+                collector.receive_parent = tip
+                collector.receive_rule = env["CDEC_RECEIVE_RULE"]
+                return "allowed"
             return "skip"
         expected, _ = failure_evidence(api, env, state["owner"], ticket)
         check(expected == state and reader.tip() == tip, "Changed CDEC accounting evidence")
@@ -427,7 +601,7 @@ def build(env):
         child_env["CDEC_OUT"] = str(out)
         if kind == "swe":
             child_env["SNOW_PILLOW_FETCH_END_DATE"] = env["SNOW_PILLOW_FETCH_END_DATE"]
-            child_env["SWE_CDEC_ACTIVITY"] = swe_cdec_activity(store.reader, env, int(time.time()))
+            child_env["SWE_CDEC_ACTIVITY"] = swe_cdec_activity(store.reader, env, int(time.time()), store)
             store.cdec_excluded = child_env["SWE_CDEC_ACTIVITY"] == "skip"
     libs = subprocess.check_output(["Rscript","--vanilla","-e",
             'cat(normalizePath(find.package("jsonlite"),mustWork=TRUE))'], text=True, timeout=15).strip()
@@ -629,8 +803,9 @@ PR121_SOURCE = "ed5fd758a5cdb187dcd33abe48057be1421b5b8f"
 PR122_SOURCE = "f5c2772bc26682c72106b140ffa05dd514e51407"
 PR123_SOURCE = "90cad69e65b91275e28248ee5c3cbf18382b15d5"
 PR124_SOURCE = "be64e75a7ef56415a82bf0da2c3299008847024f"
+PR128_SOURCE = "1eb3f53f7033131cfe146f1b60a6a77f3a3e1f9c"
 PAGES_HELPER = "scripts/pages_release_record.py"
-TERMINAL_RELEASES = (PR124_SOURCE, PR123_SOURCE, PR122_SOURCE, PR121_SOURCE, "9f5ef518d4c292f4167de08332e781fd122b57c0", PR114_SOURCE, "ee8782c136bf46b051120c709846ab1394c66421", PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
+TERMINAL_RELEASES = (PR128_SOURCE, PR124_SOURCE, PR123_SOURCE, PR122_SOURCE, PR121_SOURCE, "9f5ef518d4c292f4167de08332e781fd122b57c0", PR114_SOURCE, "ee8782c136bf46b051120c709846ab1394c66421", PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
 
 
 def reviewed_terminal_source(api, historical, current, paths, *, releases=TERMINAL_RELEASES):
@@ -646,7 +821,8 @@ def reviewed_terminal_source(api, historical, current, paths, *, releases=TERMIN
         if observed == source_identity(api, current, complete):
             return True
         # Only terminal readers opt in to this earlier Pages-enabled closure.
-        return PR124_SOURCE in releases and observed == source_identity(api, PR124_SOURCE, complete)
+        return any(release in releases and observed == source_identity(api, release, complete)
+                   for release in (PR128_SOURCE, PR124_SOURCE))
     # Only pinned pre-Pages witnesses can match an absent helper. Compare
     # every original path, including any additional Reservoirs dependencies.
     return any(observed == source_identity(api, release, complete) for release in releases)
@@ -831,7 +1007,7 @@ def failure_evidence(api, env, owner, ticket, download=None, *, completion_read=
           and run["run_attempt"] == 1
           and run["status"] == "completed" and run["conclusion"] == "failure", "Incomplete failed SWE attempt")
     if owner["source"] != env["GITHUB_SHA"]:
-        previous = (PR123_SOURCE,) + ((PREVIOUS_SPEND_SOURCE,) if run["event"] == "schedule" else ())
+        previous = (PR128_SOURCE, PR123_SOURCE) + ((PREVIOUS_SPEND_SOURCE,) if run["event"] == "schedule" else ())
         check(reviewed_terminal_source(api, owner["source"], env["GITHUB_SHA"], SOURCE, releases=previous),
               "Unreviewed failure supervisor")
     page = api("GET", base + "/jobs?per_page=100")
@@ -1074,7 +1250,7 @@ def recovery_ledger(store, env, owner, ticket, expected, completion=False):
         if "component" in state:
             check(verify_component_child(store, expected, env, recovery=True) == state and state["owner"] == owner
                   and state["ticket"] == ticket, "Wrong recovery component")
-            run, _, jobs = component_jobs(store.api, env, owner)
+            run, _, jobs = component_jobs(store.api, env, owner, readback=True)
             check(run["status"] == "completed" and len(jobs) == 2
                   and all(j["status"] == "completed" for j in jobs), "Component run still active")
             witness = state["component"]
@@ -1203,8 +1379,11 @@ def control(env):
     check(0 < seconds <= 3300, "Invalid controller timeout")
     end = time.monotonic() + seconds
     check(kind != "swe" or not env.get("SWE410_APPLY"), "Unexpected controller event")
-    api, store = writer_store(env)
+    receive = kind == "swe" and bool(env.get("CDEC_RECEIVE_RULE"))
+    api, store = writer_store(env, receive=receive)
     ticket = owner = None
+    inspected = None
+    rule = ""
     run_identity = {}
     def poll(method,path):
         if path.endswith("/attempts/1"):
@@ -1223,7 +1402,12 @@ def control(env):
                         step["name"] == BUILD[kind] and step["status"] == "in_progress" for step in job["steps"]
                 ):
                     expected = store.tip()
-                    if demand(api, current, expected, job, time.time()):
+                    if receive and inspected != expected:
+                        # Cache only the immutable tip's marker choice. Reauthenticate on demand.
+                        _, value = store.read_commit(expected)
+                        rule = env["CDEC_RECEIVE_RULE"] if value["state"] == "unresolved" else ""
+                        inspected = expected
+                    if demand(api, current, expected, job, time.time(), rule):
                         fresh = checked_attempt(api, parent)
                         check(fresh and fresh["id"] == job["id"] and fresh["status"] == "in_progress",
                               "Collector ended before ownership")
@@ -1231,7 +1415,10 @@ def control(env):
                             root, value = store.read_commit(expected)
                             check(expected == oid(env["CDEC_ROOT"]) and root["parents"] == []
                                   and value == CLEAR, "Qualification must descend from the authorized seed")
-                        ticket = claim_waiting(store, current, int(time.time()), expected, authenticator(api, env))
+                        if rule:
+                            ticket = receive_claim(store, env, parent, current, expected, rule)
+                        else:
+                            ticket = claim_waiting(store, current, int(time.time()), expected, authenticator(api, env))
                         owner = current
             else:
                 check(current == owner, "Acquisition owner changed")

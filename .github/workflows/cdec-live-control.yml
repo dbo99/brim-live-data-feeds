@@ -41,6 +41,8 @@ jobs:
           SWE410_CLEARANCE_ABSENT: >-
             ${{ !contains(toJSON(vars), '"SWE_PROVIDER_CLEARANCE"') }}
           SHARED_PROVIDER_HOLD: ${{ vars.SCAN_PROVIDER_HOLD }}
+          CDEC_RECEIVE_RULE: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).swe_receive }}
+          SWE_CLEARANCE: ${{ vars.SWE_PROVIDER_CLEARANCE }}
           SWE_RECOVERY: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).swe_recovery }}
           SWE410_APPLY: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).swe410_apply }}
           CDEC_ROOT: ${{ fromJSON(vars.CDEC_LIVE_CONTROL).root }}
