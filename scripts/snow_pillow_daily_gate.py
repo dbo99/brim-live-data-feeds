@@ -129,7 +129,9 @@ def checkpoint_fields(base):
             and re.fullmatch(r"after-[1-9][0-9]{0,19}", fields[4]),
             "Expected settled standing SWE authority")
     _, first, source, prior, anchor = fields
-    return date.fromisoformat(first), oid(source), oid(prior), int(anchor[6:])
+    day = date.fromisoformat(first)
+    require(first == day.isoformat(), "Expected canonical SWE first day")
+    return day, oid(source), oid(prior), int(anchor[6:])
 
 
 def slot(env, now, created, actor=None):
@@ -154,15 +156,21 @@ def slot(env, now, created, actor=None):
         require(not intended and (event == "schedule" or (actor or {}).get("type") == "User"),
                 "Unexpected SWE slot selection")
     day = window.day
-    require(first <= day and first.year + (first.month >= 10) == day.year + (day.month >= 10),
+    # A same-WY pre-start arrival still needs authenticated history and a
+    # matching product. Only start may report it and no phase may spend it.
+    require(first.year + (first.month >= 10) == day.year + (day.month >= 10),
             "Outside standing SWE water year")
     require(created <= now, "SWE event creation in the future")
     return source, prior, anchor, first, window
 
 
-def require_headroom(window, phase, now):
+def has_headroom(window, phase, now):
     reserve = {"start": 80, "acquire": 50, "publish": 20}[phase]
-    require(now.astimezone(timezone.utc) + timedelta(minutes=reserve) < window.release,
+    return now.astimezone(timezone.utc) + timedelta(minutes=reserve) < window.release
+
+
+def require_headroom(window, phase, now):
+    require(has_headroom(window, phase, now),
             f"Insufficient SWE {phase} headroom before release for {window.key}")
 
 
@@ -325,7 +333,7 @@ def verify_successor(previous, commit, run_id, source, attempt):
             f"Update snow pillow SWE latest feed (run {run_id})", "Wrong SWE publication")
     import pages_release_record as pages
     import snow_pillow_publisher as snow
-    pages.verify_publication(Path.cwd(), snow, commit, source, run_id, attempt)
+    return pages.verify_publication(Path.cwd(), snow, commit, source, run_id, attempt)
 
 
 def completed_jobs(run, get):
@@ -775,6 +783,61 @@ def review_checkpoint(get):
                                        .astimezone(PACIFIC).date() + timedelta(days=1)))
 
 
+def report(message):
+    print(message)
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        try:
+            with open(path, "a") as out:
+                print(message, file=out)
+        except OSError:
+            print("SWE summary file unavailable. See step log.")
+
+
+def report_start(env, run, created, checked, first, window, decision):
+    if run["event"] == "schedule":
+        route = f"Native schedule (`{env['SWE_CRON']}`)"
+    elif env.get("SWE_SLOT"):
+        route = f"Trigger-app dispatch (supplied `{window.key}`)"
+    else:
+        route = "Manual dispatch"
+    started = run.get("run_started_at")
+    if not isinstance(started, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", started):
+        started = "unavailable"
+    reason = {
+        "acquire": "Eligible for setup. Acquisition and publication are pending.",
+        "not_yet_active": f"This opportunity precedes the first authorized Pacific day ({first}).",
+        "slot_spent": "Already charged. Spending alone does not establish delivery.",
+        "already_delivered": "An earlier run delivered this slot.",
+        "physical_limit": "The Pacific day's acquisition limit is spent.",
+        "water_year_deferred": "Deferred at the water-year boundary.",
+        "slot_deferred": "The native cron belongs to a different period. No slot transfer.",
+        "too_late": "Missed the start window. More than 80 minutes must remain.",
+    }[decision]
+    if decision != "acquire":
+        reason += " No acquisition attempted. Publication skipped. **No new delivery.**"
+    report(f"### SWE {window.key} (Pacific) · {decision}\n\n"
+           f"{route} · Query cutoff {window.cutoff}  \n"
+           f"Created {created.astimezone(timezone.utc):%FT%TZ} · Run started {started} · "
+           f"Checked {checked:%FT%TZ} · Release by {window.release:%FT%TZ}\n\n{reason}")
+
+
+def report_readback(previous, commit, verified_record):
+    if previous == commit:
+        report("SWE acquisition attempted. Publisher retained the generation. **No new delivery.**")
+        return
+    detail = "Provider refreshes not independently established."
+    if verified_record:
+        # Only the already verified local publication, never the event checkout or a candidate.
+        try:
+            providers = json.loads(git("show", commit + ":docs/data/snow_pillow_release.json"))["provider_state"]["providers"]
+            detail = " · ".join(f"{label} {providers[key]['publication_action']} "
+                                f"({providers[key]['included_state']['observation_date']})"
+                                for label, key in (("SNOTEL-SWE", "nrcs_snotel"), ("CDEC-SWE", "cdec_snow_sensor")))
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            pass  # Optional detail cannot change the verified receipt.
+    report("SWE acquisition attempted. New main publication verified. " + detail)
+
+
 def main(phase):
     env = os.environ
     head = env["GITHUB_SHA"]
@@ -785,8 +848,8 @@ def main(phase):
     if phase == "receipt":
         git("fetch", "--quiet", "--no-tags", "origin", "refs/heads/main")
         commit = product_commit("FETCH_HEAD")
-        verify_successor(env["SWE_PREDECESSOR_GENERATION"], commit, env["GITHUB_RUN_ID"],
-                         head, int(env["GITHUB_RUN_ATTEMPT"]))
+        previous = env["SWE_PREDECESSOR_GENERATION"]
+        verified = verify_successor(previous, commit, env["GITHUB_RUN_ID"], head, int(env["GITHUB_RUN_ATTEMPT"]))
         (Path(env["RUNNER_TEMP"]) / "swe-generation.txt").write_text(commit + "\n")
         with open(env["GITHUB_OUTPUT"], "a") as out:
             base, _ = standing_bindings(env["SWE_CLEARANCE"])
@@ -794,6 +857,7 @@ def main(phase):
             label = commit + "-" + hashlib.sha256(base.encode()).hexdigest() + "-" + env["SWE_CHECKED_SLOT"]
             print("receipt_step=Retain SWE generation " + label, file=out)
             print("generation=" + label, file=out)
+        report_readback(previous, commit, verified)
         return
     run_id = int(env["GITHUB_RUN_ID"])
     current = github(f"actions/runs/{run_id}")
@@ -812,6 +876,8 @@ def main(phase):
     # A late native cron may only wake its own period, never the next.
     if spent:
         decision = spent
+    elif window.day < first:
+        decision = "not_yet_active"
     elif (window.day.month, window.day.day, window.period) in ((9, 30, "PM"), (10, 1, "AM")):
         decision = "water_year_deferred"
     elif current["event"] == "schedule" and env["SWE_CRON"] != (AM_CRON if window.period == "AM" else PM_CRON):
@@ -819,10 +885,9 @@ def main(phase):
     else:
         decision = "acquire"
 
-    if decision == "acquire":
+    if phase != "start":
+        require(decision == "acquire", f"SWE {phase} refused: {decision}")
         require_headroom(window, phase, datetime.now(timezone.utc))
-    else:
-        require(phase == "start", f"SWE {phase} refused: {decision}")
     if phase == "acquire":
         check_shared_activity(current, github, source, window)
         # The supervisor authenticates a provider-local hold immediately before
@@ -838,13 +903,16 @@ def main(phase):
                     "SWE candidate fetch cutoff differs from admitted slot")
         check_component_files(candidate, env, github)
     check_enabled(github)
-    if decision == "acquire":
-        require_headroom(window, phase, datetime.now(timezone.utc))
+    final = datetime.now(timezone.utc)
     if phase == "start":
+        if decision == "acquire" and not has_headroom(window, phase, final):
+            decision = "too_late"
         with open(env["GITHUB_OUTPUT"], "a") as out:
             print(f"decision={decision}", file=out)
-        print(f"SWE {decision}: Pacific slot {window.key}, query cutoff {cutoff}")
-    elif phase == "acquire":
+        report_start(env, current, created, final, first, window, decision)
+        return
+    require_headroom(window, phase, final)
+    if phase == "acquire":
         with open(env["GITHUB_ENV"], "a") as out:
             print(f"SNOW_PILLOW_FETCH_END_DATE={cutoff}", file=out)
     elif phase == "publish":

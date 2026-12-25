@@ -804,8 +804,9 @@ PR122_SOURCE = "f5c2772bc26682c72106b140ffa05dd514e51407"
 PR123_SOURCE = "90cad69e65b91275e28248ee5c3cbf18382b15d5"
 PR124_SOURCE = "be64e75a7ef56415a82bf0da2c3299008847024f"
 PR128_SOURCE = "1eb3f53f7033131cfe146f1b60a6a77f3a3e1f9c"
+PR130_SOURCE = "0a81da67894475807b9f675ddcfc642cf1189355"
 PAGES_HELPER = "scripts/pages_release_record.py"
-TERMINAL_RELEASES = (PR128_SOURCE, PR124_SOURCE, PR123_SOURCE, PR122_SOURCE, PR121_SOURCE, "9f5ef518d4c292f4167de08332e781fd122b57c0", PR114_SOURCE, "ee8782c136bf46b051120c709846ab1394c66421", PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
+TERMINAL_RELEASES = (PR130_SOURCE, PR128_SOURCE, PR124_SOURCE, PR123_SOURCE, PR122_SOURCE, PR121_SOURCE, "9f5ef518d4c292f4167de08332e781fd122b57c0", PR114_SOURCE, "ee8782c136bf46b051120c709846ab1394c66421", PR111_SOURCE, PR110_SOURCE, PR107_SOURCE, PR104_SOURCE, PR102_SOURCE)
 
 
 def reviewed_terminal_source(api, historical, current, paths, *, releases=TERMINAL_RELEASES):
@@ -820,9 +821,9 @@ def reviewed_terminal_source(api, historical, current, paths, *, releases=TERMIN
     if observed[PAGES_HELPER] is not None:
         if observed == source_identity(api, current, complete):
             return True
-        # Only terminal readers opt in to this earlier Pages-enabled closure.
+        # Only terminal readers opt in to earlier Pages-enabled closures.
         return any(release in releases and observed == source_identity(api, release, complete)
-                   for release in (PR128_SOURCE, PR124_SOURCE))
+                   for release in (PR130_SOURCE, PR128_SOURCE, PR124_SOURCE))
     # Only pinned pre-Pages witnesses can match an absent helper. Compare
     # every original path, including any additional Reservoirs dependencies.
     return any(observed == source_identity(api, release, complete) for release in releases)

@@ -983,6 +983,15 @@ with a later request. No known restriction can be waived. A crash or
 another interruption before verified release requires reconciliation.
 Reservoirs cannot use this rule. Neither schedules nor budgets change.
 
+For SWE, a successful start-step skip is administrative. The summary records
+the trigger, Pacific slot, query cutoff, clocks and reason. An authenticated
+pre-start, spent, already delivered, deferred or too-late arrival does no
+acquisition or publication and cannot advance freshness. A missed slot stays
+missed. Later admission checks the skipped build and publisher and requires
+empty artifact evidence. Prior charges and restrictions remain in force.
+Use publication readback and each provider's included date and action to
+distinguish refreshed SNOTEL-SWE or CDEC-SWE from carried-forward data.
+
 SWE releases settle the outgoing standing authority against the last terminal
 run, the four-file Git generation and the protected CDEC outcome. Use the
 incumbent release verifier before switching source and recheck the boundary at
