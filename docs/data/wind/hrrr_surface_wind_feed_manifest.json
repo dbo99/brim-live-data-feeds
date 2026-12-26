@@ -14,8 +14,8 @@
     "north": 43.5
   },
   "local_time_zone": "America/Los_Angeles",
-  "generated_utc": "2026-12-26T01:19:09Z",
-  "generated_local": "2026-12-25 05:19:09 PM PST",
+  "generated_utc": "2026-12-26T01:37:11Z",
+  "generated_local": "2026-12-25 05:37:11 PM PST",
   "browser_selection": {
     "recommended": true,
     "supported_lead_hours": [0, 6, 12],
@@ -35,6 +35,78 @@
       "model": "NOAA/NCEP HRRR",
       "level": "10 m above ground",
       "variables": ["UGRD", "VGRD"],
+      "requested_lead_hours": 0,
+      "target_valid_time_utc": "2026-12-26T02:00:00Z",
+      "target_valid_time_local": "2026-12-25 06:00:00 PM PST",
+      "target_distance_minutes": 0,
+      "model_cycle_utc": "2026-12-26T00:00:00Z",
+      "model_cycle_local": "2026-12-25 04:00:00 PM PST",
+      "forecast_hour": 2,
+      "forecast_hour_label": "f02",
+      "valid_time_utc": "2026-12-26T02:00:00Z",
+      "valid_time_local": "2026-12-25 06:00:00 PM PST",
+      "valid_lag_minutes_at_build": -22.9,
+      "relative_url": "hrrr/surface/hrrr_surface_wind_20261226T00Z_f02.json",
+      "filename": "hrrr_surface_wind_20261226T00Z_f02.json",
+      "file_bytes": 1148737,
+      "source": "NOAA NOMADS GRIB filter",
+      "source_request_url": "https://nomads.ncep.noaa.gov/cgi-bin/filter_hrrr_2d.pl?file=hrrr.t00z.wrfsfcf02.grib2&lev_10_m_above_ground=on&var_UGRD=on&var_VGRD=on&subregion=&leftlon=-126.5&rightlon=-111&toplat=44.5&bottomlat=30&dir=%2Fhrrr.20261226%2Fconus",
+      "source_index_url": null,
+      "source_grib_bytes": 807483,
+      "domain": {
+        "id": "hydrologic_ca_adjacent",
+        "label": "Hydrologic California + adjacent basins",
+        "west": -125.5,
+        "east": -112,
+        "south": 31,
+        "north": 43.5
+      },
+      "grid": {
+        "nx": 271,
+        "ny": 251,
+        "resolution_degrees": 0.05,
+        "cell_count": 68021
+      },
+      "earth_relative_winds_confirmed": true,
+      "vector_regrid_method": "wgrib2 -new_grid_winds earth; bilinear interpolation to regular lon/lat",
+      "speed_ms": {
+        "min": 0.028088,
+        "p50": 3.304887,
+        "p75": 5.292379,
+        "p90": 7.613405,
+        "p95": 10.81332,
+        "max": 16.357048
+      },
+      "speed_mph": {
+        "min": 0.062832,
+        "p50": 7.392833,
+        "p75": 11.838733,
+        "p90": 17.030731,
+        "p95": 24.188748,
+        "max": 36.589736
+      },
+      "recommended_velocity_scale_ms": 11.894652,
+      "recommended_velocity_scale_mph": 26.607623,
+      "velocity_scale_reference": "p95 * 1.10, clamped to 8-35 m/s"
+    }
+  },
+  "stale_after_hours": 4,
+  "supported_browser_lead_hours": [0, 6, 12],
+  "target_base_utc": "2026-12-26T02:00:00Z",
+  "target_failures": [],
+  "retain_past_hours": 4,
+  "retain_future_hours": 14,
+  "entry_count": 8,
+  "entries": [
+    {
+      "product_id": "hrrr_surface_wind",
+      "product": "NOAA/NCEP HRRR 10-m wind",
+      "model": "NOAA/NCEP HRRR",
+      "level": "10 m above ground",
+      "variables": [
+        "UGRD",
+        "VGRD"
+      ],
       "requested_lead_hours": 0,
       "target_valid_time_utc": "2026-12-26T01:00:00Z",
       "target_valid_time_local": "2026-12-25 05:00:00 PM PST",
@@ -88,16 +160,7 @@
       "recommended_velocity_scale_ms": 10.919193,
       "recommended_velocity_scale_mph": 24.425579,
       "velocity_scale_reference": "p95 * 1.10, clamped to 8-35 m/s"
-    }
-  },
-  "stale_after_hours": 4,
-  "supported_browser_lead_hours": [0, 6, 12],
-  "target_base_utc": "2026-12-26T01:00:00Z",
-  "target_failures": [],
-  "retain_past_hours": 4,
-  "retain_future_hours": 14,
-  "entry_count": 5,
-  "entries": [
+    },
     {
       "product_id": "hrrr_surface_wind",
       "product": "NOAA/NCEP HRRR 10-m wind",
@@ -105,21 +168,21 @@
       "level": "10 m above ground",
       "variables": ["UGRD", "VGRD"],
       "requested_lead_hours": 0,
-      "target_valid_time_utc": "2026-12-26T01:00:00Z",
-      "target_valid_time_local": "2026-12-25 05:00:00 PM PST",
+      "target_valid_time_utc": "2026-12-26T02:00:00Z",
+      "target_valid_time_local": "2026-12-25 06:00:00 PM PST",
       "target_distance_minutes": 0,
       "model_cycle_utc": "2026-12-26T00:00:00Z",
       "model_cycle_local": "2026-12-25 04:00:00 PM PST",
-      "forecast_hour": 1,
-      "forecast_hour_label": "f01",
-      "valid_time_utc": "2026-12-26T01:00:00Z",
-      "valid_time_local": "2026-12-25 05:00:00 PM PST",
-      "valid_lag_minutes_at_build": 19.083333,
-      "relative_url": "hrrr/surface/hrrr_surface_wind_20261226T00Z_f01.json",
-      "filename": "hrrr_surface_wind_20261226T00Z_f01.json",
-      "file_bytes": 1146663,
+      "forecast_hour": 2,
+      "forecast_hour_label": "f02",
+      "valid_time_utc": "2026-12-26T02:00:00Z",
+      "valid_time_local": "2026-12-25 06:00:00 PM PST",
+      "valid_lag_minutes_at_build": -22.9,
+      "relative_url": "hrrr/surface/hrrr_surface_wind_20261226T00Z_f02.json",
+      "filename": "hrrr_surface_wind_20261226T00Z_f02.json",
+      "file_bytes": 1148737,
       "source": "NOAA NOMADS GRIB filter",
-      "source_request_url": "https://nomads.ncep.noaa.gov/cgi-bin/filter_hrrr_2d.pl?file=hrrr.t00z.wrfsfcf01.grib2&lev_10_m_above_ground=on&var_UGRD=on&var_VGRD=on&subregion=&leftlon=-126.5&rightlon=-111&toplat=44.5&bottomlat=30&dir=%2Fhrrr.20261226%2Fconus",
+      "source_request_url": "https://nomads.ncep.noaa.gov/cgi-bin/filter_hrrr_2d.pl?file=hrrr.t00z.wrfsfcf02.grib2&lev_10_m_above_ground=on&var_UGRD=on&var_VGRD=on&subregion=&leftlon=-126.5&rightlon=-111&toplat=44.5&bottomlat=30&dir=%2Fhrrr.20261226%2Fconus",
       "source_index_url": null,
       "source_grib_bytes": 807483,
       "domain": {
@@ -139,23 +202,23 @@
       "earth_relative_winds_confirmed": true,
       "vector_regrid_method": "wgrib2 -new_grid_winds earth; bilinear interpolation to regular lon/lat",
       "speed_ms": {
-        "min": 0.026454,
-        "p50": 3.337624,
-        "p75": 5.284816,
-        "p90": 7.262993,
-        "p95": 9.926539,
-        "max": 15.156103
+        "min": 0.028088,
+        "p50": 3.304887,
+        "p75": 5.292379,
+        "p90": 7.613405,
+        "p95": 10.81332,
+        "max": 16.357048
       },
       "speed_mph": {
-        "min": 0.059176,
-        "p50": 7.466065,
-        "p75": 11.821817,
-        "p90": 16.24688,
-        "p95": 22.205072,
-        "max": 33.903294
+        "min": 0.062832,
+        "p50": 7.392833,
+        "p75": 11.838733,
+        "p90": 17.030731,
+        "p95": 24.188748,
+        "max": 36.589736
       },
-      "recommended_velocity_scale_ms": 10.919193,
-      "recommended_velocity_scale_mph": 24.425579,
+      "recommended_velocity_scale_ms": 11.894652,
+      "recommended_velocity_scale_mph": 26.607623,
       "velocity_scale_reference": "p95 * 1.10, clamped to 8-35 m/s"
     },
     {
@@ -226,7 +289,10 @@
       "product": "NOAA/NCEP HRRR 10-m wind",
       "model": "NOAA/NCEP HRRR",
       "level": "10 m above ground",
-      "variables": ["UGRD", "VGRD"],
+      "variables": [
+        "UGRD",
+        "VGRD"
+      ],
       "requested_lead_hours": 6,
       "target_valid_time_utc": "2026-12-26T07:00:00Z",
       "target_valid_time_local": "2026-12-25 11:00:00 PM PST",
@@ -279,6 +345,66 @@
       },
       "recommended_velocity_scale_ms": 15.879709,
       "recommended_velocity_scale_mph": 35.521957,
+      "velocity_scale_reference": "p95 * 1.10, clamped to 8-35 m/s"
+    },
+    {
+      "product_id": "hrrr_surface_wind",
+      "product": "NOAA/NCEP HRRR 10-m wind",
+      "model": "NOAA/NCEP HRRR",
+      "level": "10 m above ground",
+      "variables": ["UGRD", "VGRD"],
+      "requested_lead_hours": 6,
+      "target_valid_time_utc": "2026-12-26T08:00:00Z",
+      "target_valid_time_local": "2026-12-26 12:00:00 AM PST",
+      "target_distance_minutes": 0,
+      "model_cycle_utc": "2026-12-26T00:00:00Z",
+      "model_cycle_local": "2026-12-25 04:00:00 PM PST",
+      "forecast_hour": 8,
+      "forecast_hour_label": "f08",
+      "valid_time_utc": "2026-12-26T08:00:00Z",
+      "valid_time_local": "2026-12-26 12:00:00 AM PST",
+      "valid_lag_minutes_at_build": -382.9,
+      "relative_url": "hrrr/surface/hrrr_surface_wind_20261226T00Z_f08.json",
+      "filename": "hrrr_surface_wind_20261226T00Z_f08.json",
+      "file_bytes": 1155881,
+      "source": "NOAA NOMADS GRIB filter",
+      "source_request_url": "https://nomads.ncep.noaa.gov/cgi-bin/filter_hrrr_2d.pl?file=hrrr.t00z.wrfsfcf08.grib2&lev_10_m_above_ground=on&var_UGRD=on&var_VGRD=on&subregion=&leftlon=-126.5&rightlon=-111&toplat=44.5&bottomlat=30&dir=%2Fhrrr.20261226%2Fconus",
+      "source_index_url": null,
+      "source_grib_bytes": 849962,
+      "domain": {
+        "id": "hydrologic_ca_adjacent",
+        "label": "Hydrologic California + adjacent basins",
+        "west": -125.5,
+        "east": -112,
+        "south": 31,
+        "north": 43.5
+      },
+      "grid": {
+        "nx": 271,
+        "ny": 251,
+        "resolution_degrees": 0.05,
+        "cell_count": 68021
+      },
+      "earth_relative_winds_confirmed": true,
+      "vector_regrid_method": "wgrib2 -new_grid_winds earth; bilinear interpolation to regular lon/lat",
+      "speed_ms": {
+        "min": 0.029097,
+        "p50": 3.68152,
+        "p75": 6.25549,
+        "p90": 10.667243,
+        "p95": 15.216058,
+        "max": 26.704986
+      },
+      "speed_mph": {
+        "min": 0.065087,
+        "p50": 8.235339,
+        "p75": 13.993156,
+        "p90": 23.861983,
+        "p95": 34.037408,
+        "max": 59.737451
+      },
+      "recommended_velocity_scale_ms": 16.737663,
+      "recommended_velocity_scale_mph": 37.441148,
       "velocity_scale_reference": "p95 * 1.10, clamped to 8-35 m/s"
     },
     {
@@ -349,7 +475,10 @@
       "product": "NOAA/NCEP HRRR 10-m wind",
       "model": "NOAA/NCEP HRRR",
       "level": "10 m above ground",
-      "variables": ["UGRD", "VGRD"],
+      "variables": [
+        "UGRD",
+        "VGRD"
+      ],
       "requested_lead_hours": 12,
       "target_valid_time_utc": "2026-12-26T13:00:00Z",
       "target_valid_time_local": "2026-12-26 05:00:00 AM PST",
@@ -402,6 +531,66 @@
       },
       "recommended_velocity_scale_ms": 15.19477,
       "recommended_velocity_scale_mph": 33.989789,
+      "velocity_scale_reference": "p95 * 1.10, clamped to 8-35 m/s"
+    },
+    {
+      "product_id": "hrrr_surface_wind",
+      "product": "NOAA/NCEP HRRR 10-m wind",
+      "model": "NOAA/NCEP HRRR",
+      "level": "10 m above ground",
+      "variables": ["UGRD", "VGRD"],
+      "requested_lead_hours": 12,
+      "target_valid_time_utc": "2026-12-26T14:00:00Z",
+      "target_valid_time_local": "2026-12-26 06:00:00 AM PST",
+      "target_distance_minutes": 0,
+      "model_cycle_utc": "2026-12-26T00:00:00Z",
+      "model_cycle_local": "2026-12-25 04:00:00 PM PST",
+      "forecast_hour": 14,
+      "forecast_hour_label": "f14",
+      "valid_time_utc": "2026-12-26T14:00:00Z",
+      "valid_time_local": "2026-12-26 06:00:00 AM PST",
+      "valid_lag_minutes_at_build": -742.9,
+      "relative_url": "hrrr/surface/hrrr_surface_wind_20261226T00Z_f14.json",
+      "filename": "hrrr_surface_wind_20261226T00Z_f14.json",
+      "file_bytes": 1152926,
+      "source": "NOAA NOMADS GRIB filter",
+      "source_request_url": "https://nomads.ncep.noaa.gov/cgi-bin/filter_hrrr_2d.pl?file=hrrr.t00z.wrfsfcf14.grib2&lev_10_m_above_ground=on&var_UGRD=on&var_VGRD=on&subregion=&leftlon=-126.5&rightlon=-111&toplat=44.5&bottomlat=30&dir=%2Fhrrr.20261226%2Fconus",
+      "source_index_url": null,
+      "source_grib_bytes": 849962,
+      "domain": {
+        "id": "hydrologic_ca_adjacent",
+        "label": "Hydrologic California + adjacent basins",
+        "west": -125.5,
+        "east": -112,
+        "south": 31,
+        "north": 43.5
+      },
+      "grid": {
+        "nx": 271,
+        "ny": 251,
+        "resolution_degrees": 0.05,
+        "cell_count": 68021
+      },
+      "earth_relative_winds_confirmed": true,
+      "vector_regrid_method": "wgrib2 -new_grid_winds earth; bilinear interpolation to regular lon/lat",
+      "speed_ms": {
+        "min": 0.025453,
+        "p50": 4.476699,
+        "p75": 8.14709,
+        "p90": 11.846593,
+        "p95": 13.688534,
+        "max": 20.634672
+      },
+      "speed_mph": {
+        "min": 0.056937,
+        "p50": 10.014107,
+        "p75": 18.224551,
+        "p90": 26.500117,
+        "p95": 30.620429,
+        "max": 46.158524
+      },
+      "recommended_velocity_scale_ms": 15.057388,
+      "recommended_velocity_scale_mph": 33.682472,
       "velocity_scale_reference": "p95 * 1.10, clamped to 8-35 m/s"
     }
   ]
