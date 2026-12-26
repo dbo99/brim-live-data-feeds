@@ -620,6 +620,32 @@ def _same_complete_state(left: ProductState, right: ProductState) -> bool:
     )
 
 
+def _display_lead_only(canonical: ProductState, candidate: ProductState, path: Path) -> bool:
+    old, new = canonical.targets[path], candidate.targets[path]
+    if new.target_lead >= old.target_lead:
+        return False
+
+    # Only selected entries have a validated manifest time and lead. Check the
+    # builder's nearest available forecast hour in both display windows.
+    for state in (canonical, candidate):
+        target = state.targets[path]
+        if not any(entry.relative_path == path for entry in state.entries):
+            return False
+        seconds = (state.generated - target.cycle).total_seconds() + target.target_lead * 3600
+        nearest = min(AVAILABLE_FORECAST_HOURS, key=lambda h: (abs(h * 3600 - seconds), h))
+        if nearest != target.forecast_hour:
+            return False
+
+    # Prove byte equality except for one integer. Do not round-trip the grid
+    # through JSON or discard unknown metadata during this comparison.
+    relabeled, count = re.subn(
+        rb'("target_lead_hours"\s*:\s*)\d+(?=\s*[,}])',
+        rb"\g<1>" + str(new.target_lead).encode("ascii"),
+        (canonical.root / path).read_bytes(),
+    )
+    return count == 1 and hashlib.sha256(relabeled).hexdigest() == new.sha256
+
+
 def _desired_targets(
     candidate: ProductState, canonical: ProductState
 ) -> Dict[Path, tuple[TargetState, Path]]:
@@ -633,12 +659,15 @@ def _desired_targets(
             if target.cycle < cutoff or target.cycle > candidate.current_cycle:
                 continue
             previous = desired.get(path)
-            if previous is not None and previous[0].sha256 != target.sha256:
-                raise ProductError(
-                    f"same-identity NBM target has conflicting bytes: {path}"
-                )
-            if previous is None:
-                desired[path] = (target, source_root)
+            if previous is not None:
+                if previous[0].sha256 == target.sha256:
+                    continue
+                if not _display_lead_only(canonical, candidate, path):
+                    raise ProductError(
+                        f"same-identity NBM target has conflicting bytes: {path}"
+                    )
+            # The newer selected manifest owns the display label and target together.
+            desired[path] = (target, source_root)
     for entry in candidate.entries:
         if entry.relative_path not in desired:
             raise ProductError(
