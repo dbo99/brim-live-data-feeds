@@ -154,8 +154,9 @@ class NbmFixtureMixin:
                 ),
             )
             valid = cycle + timedelta(hours=forecast_hour)
+            # Fixed forecast values must survive a change of display horizon.
             relative_path = cls._write_target(
-                root, cycle, forecast_hour, lead, marker + lead / 100
+                root, cycle, forecast_hour, lead, marker + forecast_hour / 100
             )
             land_mask = cls._land_mask(nbm.MIN_FEATURE_COUNT)
             stats = {"min": 1, "p50": 2, "p75": 3, "p90": 4, "p95": 5, "max": 6}
@@ -241,6 +242,14 @@ class NbmFixtureMixin:
             destination = root / relative_path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(json.dumps(value, indent=2) + "\n")
+
+    def advance_window(self, canonical: Path, candidate: Path) -> None:
+        prior = nbm.validate_product(canonical)
+        self.write_product(candidate, prior.current_cycle, prior.generated + timedelta(hours=6))
+        # The production builder seeds retained files before replacing selections.
+        for path in prior.targets:
+            if not (candidate / path).exists():
+                shutil.copyfile(canonical / path, candidate / path)
 
     @staticmethod
     def load(root: Path, path: Path) -> dict:
@@ -357,6 +366,69 @@ class NbmWindPublisherTests(NbmFixtureMixin, unittest.TestCase):
         self.product(self.canonical, 0, 2, marker=1)
         self.product(self.candidate, 0, 2, marker=9)
         with self.assertRaisesRegex(nbm.ProductError, "same-generation"):
+            nbm.reconcile(self.candidate, self.canonical)
+
+    def test_moving_window_uses_selected_label_and_preserves_retained_bytes(self):
+        self.product(self.canonical, 0, 2)
+        self.advance_window(self.canonical, self.candidate)
+        old = nbm.validate_product(self.canonical)
+        expected = nbm.validate_product(self.candidate)
+        moved = [(old.targets[e.relative_path].target_lead, e.target_lead)
+                 for e in expected.entries if e.relative_path in old.targets]
+        self.assertEqual(moved, [(12, 6), (18, 12), (24, 18), (30, 24), (54, 48)])
+        self.assertEqual(nbm.reconcile(self.candidate, self.canonical)[0], "new")
+        self.assertEqual(nbm.semantic_key(self.canonical), nbm.semantic_key(self.candidate))
+        self.assertEqual(nbm.reconcile(self.candidate, self.canonical)[0], "same")
+        self.product(self.candidate, 0, 2)
+        self.assertEqual(nbm.reconcile(self.candidate, self.canonical)[0], "stale")
+        self.assertEqual(nbm.validate_product(self.canonical).generated, expected.generated)
+
+    def test_moving_window_rejects_more_than_the_lead_before_writing(self):
+        self.product(self.canonical, 0, 2)
+        self.advance_window(self.canonical, self.candidate)
+        before = nbm.semantic_key(self.canonical)
+        entry = nbm.validate_product(self.candidate).entries[0]
+        path = self.candidate / entry.relative_path
+        original = path.read_bytes()
+        for group, key, value in (
+            ("properties", "wind_p50_mph", 2.3),
+            ("properties", "gust_p50_mph", 5.3),
+            ("properties", "wind_dir_degrees", 271),
+            ("properties", "grid_i", 52),
+            ("geometry", "coordinates", [-125.4, 31]),
+            ("metadata", "other", "unknown"),
+            ("metadata", "guidance", {"direction": "fixture", "sustained": "changed", "gust": "fixture"}),
+            ("metadata", "forecast_hour", entry.forecast_hour + 1),
+            ("metadata", "model_cycle_utc", stamp(self.base - timedelta(hours=6))),
+            ("metadata", "valid_time_utc", stamp(entry.valid + timedelta(hours=1))),
+            ("metadata", "target_lead_hours", 7),
+            ("metadata", "target_lead_hours", 12),
+        ):
+            with self.subTest(field=key, change=value):
+                obj = json.loads(original)
+                section = obj if group == "metadata" else obj["features"][0]
+                section[group][key] = value
+                path.write_text(json.dumps(obj, separators=(",", ":")) + "\n")
+                with self.assertRaises(nbm.ProductError):
+                    nbm.reconcile(self.candidate, self.canonical)
+                self.assertEqual(nbm.semantic_key(self.canonical), before)
+
+    def test_retained_only_or_unsnapped_targets_cannot_authorize_a_relabel(self):
+        self.product(self.canonical, 0, 2)
+        self.advance_window(self.canonical, self.candidate)
+        prior = nbm.validate_product(self.canonical)
+        path = self.candidate / prior.entries[0].relative_path
+        original = path.read_bytes()
+        path.write_bytes(original.replace(b'"target_lead_hours":6', b'"target_lead_hours":12'))
+        with self.assertRaisesRegex(nbm.ProductError, "conflicting bytes"):
+            nbm.reconcile(self.candidate, self.canonical)
+        path.write_bytes(original)
+        # Within the browser tolerance, but no longer the builder's nearest hour.
+        for fixed in nbm.FIXED_PATHS:
+            obj = self.load(self.candidate, fixed)
+            obj["generated_at_utc"] = stamp(prior.generated + timedelta(hours=7))
+            self.dump(self.candidate, fixed, obj)
+        with self.assertRaisesRegex(nbm.ProductError, "conflicting bytes"):
             nbm.reconcile(self.candidate, self.canonical)
 
     def test_canonical_target_bytes_are_reused(self):
@@ -666,6 +738,26 @@ class NbmWindMainPublisherIntegrationTests(NbmFixtureMixin, unittest.TestCase):
             run(["git", "--git-dir", str(self.remote), "show", "main:docs/data/sibling.json"], cwd=self.root).stdout,
             '{"preserve":true}\n',
         )
+
+    def test_moving_window_publishes_once_through_shared_callbacks(self):
+        self.advance_window(self.runner, self.candidate)
+        self.assertEqual(self.prepare().returncode, 0)
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        def published(ref):
+            return run(["git", "rev-parse", ref], cwd=self.remote).stdout.strip()
+
+        delivery = published("main")
+        self.assertNotEqual(delivery, self.source_sha)
+        self.assertEqual(published("main:docs/data/sibling.json"),
+                         published(self.source_sha + ":docs/data/sibling.json"))
+        for entry in nbm.validate_product(self.candidate).entries:
+            actual = run(["git", "show", f"main:{entry.relative_path}"], cwd=self.remote)
+            self.assertEqual(actual.stdout, (self.candidate / entry.relative_path).read_text())
+        repeated = self.publish()
+        self.assertEqual(repeated.returncode, 0, repeated.stdout + repeated.stderr)
+        self.assertIn("candidate is same", repeated.stdout)
+        self.assertEqual(published("main"), delivery)
 
     def test_prepare_rejects_ownership_violation(self):
         unexpected = self.candidate / "docs/data/unowned.json"

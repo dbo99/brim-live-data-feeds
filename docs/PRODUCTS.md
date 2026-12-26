@@ -353,7 +353,11 @@ ownership.
 - **Format/domain/CRS:** Land-masked GeoJSON grid points in longitude/latitude.
 - **Principal units:** mph for p10/p50/p90 sustained wind and gust; direction in
   degrees/cardinal text.
-- **Time model:** Model cycle, forecast hour, valid time, and generation time.
+- **Time model:** Cycle and forecast hour identify a fixed forecast. Its
+  `target_lead_hours` describes the display horizon at generation time. If
+  both manifests select that forecast, the newer selection may shorten the
+  lead when both windows resolve to that forecast hour and all other target
+  bytes match. The selected target and manifest must agree.
 - **Freshness:** Manifest coverage and cycle availability are more meaningful
   than one simple stale field. BRIM selects within 3.1 hours of a target.
 - **QA/empty policy:** Complete source field sets, field coverage, grid
