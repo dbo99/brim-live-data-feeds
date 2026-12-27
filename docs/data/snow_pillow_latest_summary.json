@@ -1,16 +1,16 @@
 {
   "layer": "Snow pillows / SWE latest",
-  "build_time_local": "2026-12-26 11:16 PM PST",
-  "build_date_local": "2026-12-26",
+  "build_time_local": "2026-12-27 07:16 AM PST",
+  "build_date_local": "2026-12-27",
   "local_time_zone": "America/Los_Angeles",
   "current_water_year": 2027,
   "fetch_start_date": "2026-10-01",
   "fetch_end_date": "2026-12-26",
   "station_rows": 304,
   "latest_geojson_rows": 304,
-  "current_wy_trace_rows": 24454,
-  "snotel_wteq_rows_returned": 14146,
-  "snotel_snwd_rows_returned": 15023,
+  "current_wy_trace_rows": 24614,
+  "snotel_wteq_rows_returned": 14306,
+  "snotel_snwd_rows_returned": 15185,
   "cdec_swe_rows_returned": 10308,
   "cdec_sensor3_rows_returned": 11223,
   "cdec_sensor82_rows_returned": 11223,
@@ -19,8 +19,8 @@
   "normal_medians_rows_loaded": 107476,
   "normal_fixed_label": "WY1991–WY2020",
   "normal_rolling_label": "WY1996–WY2025",
-  "latest_rows_with_fixed_pct_median": 256,
-  "latest_rows_with_rolling_pct_median": 272,
+  "latest_rows_with_fixed_pct_median": 257,
+  "latest_rows_with_rolling_pct_median": 273,
   "cdec_selected_latest_source_counts": [
     {
       "swe_source_class": "cdec_sno_adj_82",
@@ -64,8 +64,8 @@
   "invalid_high_swe_rows_excluded": 0,
   "rows_with_latest_swe": 288,
   "rows_without_latest_swe": 16,
-  "rows_reported_zero": 2,
-  "rows_reported_positive": 283,
+  "rows_reported_zero": 1,
+  "rows_reported_positive": 284,
   "rows_missing_recent_value": 16,
   "rows_outside_snow_season_no_recent_report": 0,
   "rows_stale_last_value": 3,
@@ -80,23 +80,27 @@
   "awdb_preflight_enabled": true,
   "awdb_preflight_passed": true,
   "awdb_preflight_element_code": "WTEQ",
-  "awdb_preflight_station_triplets_tested": ["301:CA:SNTL", "356:CA:SNTL", "1051:CA:SNTL"],
-  "awdb_preflight_rows_returned": 86,
-  "awdb_preflight_message": "AWDB preflight passed: 301:CA:SNTL returned 86 parsed WTEQ row(s).",
+  "awdb_preflight_station_triplets_tested": [
+    "301:CA:SNTL",
+    "356:CA:SNTL",
+    "1051:CA:SNTL"
+  ],
+  "awdb_preflight_rows_returned": 87,
+  "awdb_preflight_message": "AWDB preflight passed: 301:CA:SNTL returned 87 parsed WTEQ row(s).",
   "refresh": {
     "mode": "full",
-    "build_time_utc": "2026-12-27T07:16:12Z",
+    "build_time_utc": "2026-12-27T15:16:08Z",
     "last_known_good_provider_data_preserved": false,
     "providers": {
       "nrcs_snotel": {
         "fetch_status": "success",
         "qa_status": "passed",
         "publication_action": "refreshed",
-        "fetch_started_at_utc": "2026-12-27T07:13:19Z",
-        "fetch_completed_at_utc": "2026-12-27T07:13:36Z",
-        "result_built_at_utc": "2026-12-27T07:16:11Z",
+        "fetch_started_at_utc": "2026-12-27T15:13:22Z",
+        "fetch_completed_at_utc": "2026-12-27T15:13:39Z",
+        "result_built_at_utc": "2026-12-27T15:16:07Z",
         "fresh_latest_rows": 175,
-        "fresh_trace_rows": 14146,
+        "fresh_trace_rows": 14306,
         "fresh_site_count": 165,
         "carried_forward_latest_rows": 0,
         "carried_forward_trace_rows": 0,
@@ -129,11 +133,11 @@
     },
     {
       "latest_swe_report_status": "reported_positive",
-      "n": 283
+      "n": 284
     },
     {
       "latest_swe_report_status": "reported_zero",
-      "n": 2
+      "n": 1
     },
     {
       "latest_swe_report_status": "stale_last_value",
@@ -169,15 +173,20 @@
     {
       "live_provider_key": "nrcs_snotel",
       "latest_swe_report_status": "reported_positive",
-      "n": 164
-    },
-    {
-      "live_provider_key": "nrcs_snotel",
-      "latest_swe_report_status": "reported_zero",
-      "n": 1
+      "n": 165
     }
   ],
-  "data_notes": ["Missing SWE is not interpreted as zero.", "Zero SWE is shown only when the provider returned a numeric 0.", "For CDEC/CCSS, SNO ADJ (#82) is preferred; SNOW WC (#3) fills only a limited unrevised tail up to 21 days or acts as fallback if no #82 is available.", "Negative provider SWE values and values above 250 in are treated as invalid/missing and excluded from latest/trace products.", "Recent-change deltas are suppressed when the latest SWE observation is older than 7 days.", "When exactly one provider fails retrieval or QA, valid prior rows for that provider are carried forward unchanged while the healthy provider refreshes.", "A partial refresh is refused if all four prior snow outputs cannot be parsed and validated or if valid prior rows for the failed provider are unavailable.", "Popup % median values use station/day median SWE denominators from WY1991-WY2020 and the rolling 30 complete water years when support is sufficient and the denominator is greater than zero.", "Observation values are daily; browser-facing observation fields use local date labels rather than UTC/Z timestamps."],
+  "data_notes": [
+    "Missing SWE is not interpreted as zero.",
+    "Zero SWE is shown only when the provider returned a numeric 0.",
+    "For CDEC/CCSS, SNO ADJ (#82) is preferred; SNOW WC (#3) fills only a limited unrevised tail up to 21 days or acts as fallback if no #82 is available.",
+    "Negative provider SWE values and values above 250 in are treated as invalid/missing and excluded from latest/trace products.",
+    "Recent-change deltas are suppressed when the latest SWE observation is older than 7 days.",
+    "When exactly one provider fails retrieval or QA, valid prior rows for that provider are carried forward unchanged while the healthy provider refreshes.",
+    "A partial refresh is refused if all four prior snow outputs cannot be parsed and validated or if valid prior rows for the failed provider are unavailable.",
+    "Popup % median values use station/day median SWE denominators from WY1991-WY2020 and the rolling 30 complete water years when support is sufficient and the denominator is greater than zero.",
+    "Observation values are daily; browser-facing observation fields use local date labels rather than UTC/Z timestamps."
+  ],
   "qa_guardrails": {
     "disabled": false,
     "expected_fetch_days": 87,
@@ -187,41 +196,41 @@
     "min_snotel_row_fraction": 0.9,
     "min_cdec_station_fraction": 0.92,
     "min_cdec_row_fraction": 0.85,
-    "min_snotel_wteq_rows": 13545,
-    "min_snotel_snwd_rows": 13545,
-    "min_cdec_swe_rows": 9430,
+    "min_snotel_wteq_rows": 13703,
+    "min_snotel_snwd_rows": 13703,
+    "min_cdec_swe_rows": 9540,
     "min_snotel_sites": 158,
     "min_cdec_sites": 119,
-    "min_current_wy_trace_rows": 22975,
+    "min_current_wy_trace_rows": 23243,
     "min_latest_swe_rows": 228,
-    "observed_snotel_wteq_rows": 14146,
-    "observed_snotel_snwd_rows": 15023,
+    "observed_snotel_wteq_rows": 14306,
+    "observed_snotel_snwd_rows": 15185,
     "observed_cdec_swe_rows": 10308,
     "observed_cdec_sensor3_rows": 11223,
     "observed_cdec_sensor82_rows": 11223,
-    "observed_current_wy_trace_rows": 24454,
+    "observed_current_wy_trace_rows": 24614,
     "observed_latest_swe_rows": 288,
     "provider_qa": {
       "nrcs_snotel": {
         "provider_id": "nrcs_snotel",
         "passed": true,
         "problems": [],
-        "row_count": 14146,
+        "row_count": 14306,
         "site_count": 165,
         "indexed_station_count": 175,
         "expected_fetch_days": 87,
         "expected_station_days": 15225,
         "station_coverage_fraction": 0.94285714,
-        "row_coverage_fraction": 0.92912972,
-        "min_rows": 13545,
+        "row_coverage_fraction": 0.93963875,
+        "min_rows": 13703,
         "min_sites": 158,
         "min_station_fraction": 0.9,
         "min_row_fraction": 0.9,
-        "min_depth_rows": 13545,
-        "observed_depth_rows": 15004,
+        "min_depth_rows": 13703,
+        "observed_depth_rows": 15161,
         "observed_depth_sites": 175,
         "depth_station_coverage_fraction": 1,
-        "depth_row_coverage_fraction": 0.9854844
+        "depth_row_coverage_fraction": 0.99579639
       },
       "cdec_snow_sensor": {
         "provider_id": "cdec_snow_sensor",
@@ -234,7 +243,7 @@
         "expected_station_days": 11223,
         "station_coverage_fraction": 0.95348837,
         "row_coverage_fraction": 0.918471,
-        "min_rows": 9430,
+        "min_rows": 9540,
         "min_sites": 119,
         "min_station_fraction": 0.92,
         "min_row_fraction": 0.85
@@ -244,7 +253,7 @@
       "passed": true,
       "problems": [],
       "latest_rows": 304,
-      "trace_rows": 24454,
+      "trace_rows": 24614,
       "latest_sites": 304,
       "trace_sites": 288
     }
