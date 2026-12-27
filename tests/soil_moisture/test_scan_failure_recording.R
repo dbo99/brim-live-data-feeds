@@ -70,6 +70,37 @@ stopifnot(jsonlite::fromJSON(file.path(out,"snapshot.json"))$account_refusal=="S
 # The actual corrected meter, controlled clock and backend must produce an
 # accepted 29-receipt account without changing the wrapper cap or byte totals.
 source("scripts/soil_moisture/scan_metered_http.R")
+# Physical attempts remain fatal and charged. Only fixed diagnostics cross
+# the real request -> snapshot -> wrapper -> JSON boundary.
+for(reason in c("BACKEND_EXCEPTION","DEADLINE","BUDGET","PROVIDER_STOP","ACCOUNTING","INTEGRITY","UNKNOWN")) {
+  now <- 0
+  backend <- function(method,url,form,timeout,read_limit,consume,check) {
+    switch(reason,
+      BACKEND_EXCEPTION=stop(sentinel),
+      DEADLINE={now<<-21;check()},
+      BUDGET=consume(raw(9L)),
+      PROVIDER_STOP=return(list(complete=TRUE,status=429L,headers=charToRaw("HTTP/1.1 429 Busy\r\nRetry-After: 30\r\n\r\n"))),
+      ACCOUNTING=return(list(complete=FALSE)),
+      INTEGRITY=stop(pt_scan_condition(sentinel)),
+      UNKNOWN=stop(pt_scan_condition(sentinel,sentinel)))
+  }
+  path <- file.path(out,paste0("meter-",reason,".json"))
+  builder <- function(scope) {
+    scope$pt_scan_http <- pt_scan_make_http(87,8,64,1200,20,backend=backend,clock=function()now,
+                                            request_plan=plan,retry_503=TRUE)
+    scope$pt_scan_http$request("GET","https://wcc.sc.egov.usda.gov/")
+  }
+  stopifnot(scan_run(builder,function()plan,path,TRUE)==1L)
+  value <- jsonlite::fromJSON(path,simplifyVector=FALSE)
+  row <- value$account$receipts[[1L]]
+  stopifnot(value$account$requests==1,value$account$fatal=="PRESENT",value$fatal_reason==reason,
+            value$exception_class=="SCAN_FATAL",value$account_refusal=="FATAL_PRESENT",
+            value$account$body_bytes==if(reason=="BUDGET")9 else 0,
+            if(reason=="PROVIDER_STOP") row$state=="COMPLETE" && row$status==429 else
+              row$state=="UNKNOWN" && is.null(row$status),
+            !grepl(sentinel,paste(readLines(path),collapse=""),fixed=TRUE))
+  results[[paste0("meter-",reason)]] <- list(exit=1L,status=value$status,reason=reason)
+}
 clock_value<-12.078;stopifnot((clock_value+20)-clock_value>20)
 backend_timeouts<-numeric()
 backend<-function(method,url,form,timeout,read_limit,consume,check){
