@@ -179,7 +179,9 @@ pt_scan_make_http <- function(max_requests, response_bytes, total_bytes,
     result <- tryCatch(backend(method, url, form, remaining, read_limit, consume, request_check),
       error = function(e) {
         if (pt_scan_fatal(e)) { fatal <<- e; stop(e) }
-        fail(paste("SCAN transport consumption is unreconciled:", conditionMessage(e)), "scan_accounting_error")
+        # Preserve the fatal accounting latch without carrying backend error text.
+        fail("SCAN backend stopped before a complete response",
+             c("scan_backend_error", "scan_accounting_error"))
       })
     request_check()
     if (!is.list(result) || !identical(result$complete, TRUE) ||

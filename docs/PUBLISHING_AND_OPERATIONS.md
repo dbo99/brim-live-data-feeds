@@ -1135,8 +1135,26 @@ campaign. Only a complete validated five-file candidate may publish.
 A measured response cannot waive a provider stop. The verified transport
 latches directives including Retry-After even on complete responses. Fatal
 or ambiguous evidence blocks admission, as does any current provider hold.
-Uncertain spending, incomplete history or missing required evidence holds acquisition.
-No automatic spending retry follows. Older generations remain in main history.
+Incomplete history or missing required evidence holds acquisition. No
+automatic spending retry follows. Older generations remain in main history.
+
+An unresolved initial GET blocks later acquisition by default. After separate
+owner approval of the risk of an unseen directive and unknown consumption,
+one sealed historical range may include one `accept_unknown_get_v1` binding
+with `run_id`, preparation `job_id`, `artifact_id` and `artifact_sha256`.
+Include the binding in the execution seal. Verify the failed build and
+finalizer, skipped publication and original seven control records. Only a
+single UNKNOWN initial GET with null status, zero recorded bytes, the
+original full limits and a fatal marker qualifies. Older records lack a
+reason. A classified failure must show `BACKEND_EXCEPTION`. Neither case
+establishes a timeout, actual consumption or the absence of a directive.
+
+Keep the whole reservation charged to its Pacific day. Authenticate any
+subsequent sealed `UNKNOWN_FAILED_RECEIPT` initial refusals against that
+debit and their original no-work files. Only a later ordinary day can
+proceed under current authority and provider checks. A new UNKNOWN or a
+known restriction still blocks acquisition. Retire the binding with its
+range after verified successor publication.
 
 Withdraw standing operation by disabling this SCAN workflow first. The guard
 reads its live enabled state during admission, immediately before reservation

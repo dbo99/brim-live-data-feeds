@@ -618,10 +618,13 @@ def skipped_job(job):
     return job["conclusion"] == "skipped" and job["steps"] == []
 
 
-def control_archive(run, *, validated=False):
+def control_archive(run, *, validated=False, unknown_get=None):
     """Read the single original control archive, bound to this run and source."""
     require(run["head_repository"]["id"] == REPOSITORY_ID, "UNKNOWN_REFUSAL_REPOSITORY")
     artifact = original_control(run, validated=validated)
+    if unknown_get is not None:
+        require(artifact["id"] == unknown_get["artifact_id"]
+                and artifact["digest"] == "sha256:" + unknown_get["artifact_sha256"], "WRONG_UNKNOWN_GET_ARCHIVE")
     require(artifact["workflow_run"]["head_branch"] == "main" and type(artifact["id"]) is int
             and artifact["id"] > 0 and 0 < artifact["size_in_bytes"] <= 1024**2, "INVALID_REFUSAL_ARCHIVE")
     data = subprocess.check_output(["gh", "api", f"repos/{REPOSITORY}/actions/artifacts/{artifact['id']}/zip"],
@@ -740,9 +743,9 @@ def measured_failure(account, plan, *, repeat=False):
     return statuses
 
 
-def failed_capture(records, run_id, source, day, digest, predecessor, *, repeat=False, validated=False):
-    """Shared by the finalizer and historical replay. Never grants product acceptance."""
-    initial, approval, reservation, qualification, lock, runtime = (records[k] for k in FAILURE_INPUTS)
+def verify_failed_inputs(records, run_id, source, day, digest, predecessor, repeat):
+    """Both failure paths require the same admission, runtime and campaign reservation."""
+    initial, approval, reservation, qualification, lock = (records[k] for k in FAILURE_INPUTS[:-1])
     cutoff = supported_cutoff(day).isoformat()
     end, release = standing_deadlines(day)
     plan = request_plan(Path(__file__).resolve().parents[1], cutoff)
@@ -762,6 +765,13 @@ def failed_capture(records, run_id, source, day, digest, predecessor, *, repeat=
             "UNBOUND_FAILED_RUNTIME")
     require(all(type(reservation[k]) is int for k in ("attempt", "run_id", "maximum_requests", "maximum_decoded_bytes"))
             and reservation == campaign_reservation(run_id, cutoff, plan, repeat), "UNBOUND_FAILED_RESERVATION")
+    return plan
+
+
+def failed_capture(records, run_id, source, day, digest, predecessor, *, repeat=False, validated=False):
+    """Shared by the finalizer and historical replay. Never grants product acceptance."""
+    plan = verify_failed_inputs(records, run_id, source, day, digest, predecessor, repeat)
+    runtime = records["runtime-account"]
     account = runtime["account"]
     statuses = measured_failure(account, plan, repeat=repeat)
     # The pinned transport latches directives even for COMPLETE responses.
@@ -805,23 +815,49 @@ def failed_capture(records, run_id, source, day, digest, predecessor, *, repeat=
     return outcome
 
 
-def verify_failed_capture(run, step, digest, predecessor, *, repeat=False, validated=False):
+def verify_unknown_get(runtime, run):
+    """Only the reserved initial GET with no observed body or status. Never infer a directive."""
+    receipt = dict(request_key="GET", attempt=1, method="GET", state="UNKNOWN", status=None, body_bytes=0,
+                   body_allowance_reserved=BUDGETS["SCAN_HTTP_RESPONSE_BYTES"],
+                   timeout_seconds=BUDGETS["SCAN_FETCH_TIMEOUT_SEC"])
+    expected = dict(status="BUILDER_EXCEPTION", phase="BUILDER", builder_state="EXCEPTION",
+                    source_sha=run["head_sha"], run_id=str(run["id"]), run_attempt="1",
+                    exception_class="SCAN_FATAL", account_predicate=False, account_refusal="FATAL_PRESENT",
+                    account=dict(requests=1, body_bytes=0, fatal="PRESENT", receipts=[receipt]),
+                    raw_provider_errors_disclosed=False)
+    # Older wrappers have no reason field. Never reinterpret a classified stop.
+    if "fatal_reason" in runtime:
+        expected["fatal_reason"] = "BACKEND_EXCEPTION"
+    # Compare JSON types too (in particular false vs zero and true vs one).
+    require(json.dumps(runtime, sort_keys=True) == json.dumps(expected, sort_keys=True),
+            "UNSUPPORTED_UNKNOWN_GET")
+
+
+def verify_failed_capture(run, step, digest, predecessor, *, repeat=False, validated=False, unknown_get=None):
     files = (*FAILURE_INPUTS, "failure-summary")
     day = operating_day(run)
     try:
-        with zipfile.ZipFile(io.BytesIO(control_archive(run, validated=validated))) as archive:
+        data = control_archive(run, validated=validated, unknown_get=unknown_get)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
             require(sorted(archive.namelist()) == sorted(k + ".json" for k in files)
                     and all(0 < e.file_size <= 65536 for e in archive.infolist()), "AMBIGUOUS_FAILED_CONTROL")
             records = {k: json.loads(archive.read(k + ".json"), object_pairs_hook=unique_fields) for k in files}
-        outcome = failed_capture(records, run["id"], run["head_sha"], day, digest, predecessor,
-                                 repeat=repeat, validated=validated)
-        # Earlier finalizers faithfully reported the R rejection but failed their
-        # own accounting step. Recount independently, retaining both failures.
-        if not repeat and step == "failure" and outcome == "ACCOUNTED_STATION_HTTP_FAILURE":
-            outcome = "ACCOUNT_REJECTED"
-        else:
-            require(step == "success", "PRIOR_SPEND_OR_UNKNOWN")
         runtime = records["runtime-account"]
+        if unknown_get is not None:
+            # Historical only. Keep both failures, UNKNOWN and the full campaign debit.
+            require(repeat and not validated and step == "failure", "WRONG_UNKNOWN_GET_OUTCOME")
+            verify_failed_inputs(records, run["id"], run["head_sha"], day, digest, predecessor, repeat)
+            verify_unknown_get(runtime, run)
+            outcome = "BUILDER_EXCEPTION"
+        else:
+            outcome = failed_capture(records, run["id"], run["head_sha"], day, digest, predecessor,
+                                     repeat=repeat, validated=validated)
+            # Earlier finalizers faithfully reported the R rejection but failed their
+            # own accounting step. Recount independently, retaining both failures.
+            if not repeat and step == "failure" and outcome == "ACCOUNTED_STATION_HTTP_FAILURE":
+                outcome = "ACCOUNT_REJECTED"
+            else:
+                require(step == "success", "PRIOR_SPEND_OR_UNKNOWN")
         summary = records["failure-summary"]
         require(summary == dict(schema="scan-safe-failure-1", outcome=outcome, runtime_status=runtime["status"],
                 phase=runtime["phase"], exception_class=runtime["exception_class"], account_refusal=runtime["account_refusal"],
@@ -864,14 +900,23 @@ def execution_terms(root, policy, commit, anchor, past):
     required = {"reviewed_source", "policy_sha256", "through", "event_sha256"}
     end = 0
     seen = set()
+    has_disposition = False
     for term in terms:
-        require(type(term) is dict and set(term) - {"station_503_retry"} == required
+        require(type(term) is dict and set(term) - {"station_503_retry", "accept_unknown_get_v1"} == required
                 and term.get("station_503_retry", STATION_503) == STATION_503
                 and type(term["through"]) is int and term["through"] > end
                 and all(type(term[k]) is str and re.fullmatch("[0-9a-f]{64}", term[k])
                         for k in ("event_sha256", "policy_sha256"))
                 and type(term["reviewed_source"]) is str and re.fullmatch("[0-9a-f]{40}", term["reviewed_source"])
                 and term["policy_sha256"] not in seen, "INVALID_EXECUTION_TERM")
+        if "accept_unknown_get_v1" in term:
+            binding = term["accept_unknown_get_v1"]
+            ids = {"run_id", "job_id", "artifact_id"}
+            require(not has_disposition and type(binding) is dict and set(binding) == ids | {"artifact_sha256"}
+                    and all(type(binding[k]) is int and binding[k] > 0 for k in ids)
+                    and type(binding["artifact_sha256"]) is str
+                    and re.fullmatch("[0-9a-f]{64}", binding["artifact_sha256"]), "INVALID_UNKNOWN_GET_BINDING")
+            has_disposition = True
         end = term["through"]
         seen.add(term["policy_sha256"])
     if generation != commit:
@@ -884,7 +929,7 @@ def execution_terms(root, policy, commit, anchor, past):
     previous = generation
     for term in terms:
         source = term["reviewed_source"]
-        authority = {k: v for k, v in term.items() if k not in ("through", "event_sha256")}
+        authority = {k: v for k, v in term.items() if k not in ("through", "event_sha256", "accept_unknown_get_v1")}
         authority["generation"] = generation
         if term["policy_sha256"] == producer["policy_sha256"]:
             require(not result and authority == producer, "WRONG_PRODUCER_AUTHORITY")
@@ -898,15 +943,22 @@ def execution_terms(root, policy, commit, anchor, past):
             ancestor(root, previous, run["head_sha"])
             previous = run["head_sha"]
             result[run["run_number"]] = authority
+        # The seal covers consent too. Attach it to exactly one archived event,
+        # never to the historical producer or to another run in this range.
+        if "accept_unknown_get_v1" in term:
+            binding = term["accept_unknown_get_v1"]
+            targets = [r["run_number"] for r in rows if r["id"] == binding["run_id"]]
+            require(len(targets) == 1, "UNBOUND_UNKNOWN_GET")
+            result[targets[0]] = dict(authority, accept_unknown_get_v1=binding)
         first = term["through"] + 1
     ancestor(root, previous, policy["reviewed_source"])
     return result
 
 
-def verify_spent_refusal(run, spent_days):
+def verify_spent_refusal(run, spent_days, unknown_day=None):
     # The original initial refusal has no policy field. Require the sealed event,
-    # a previously verified debit on its day, and the two original files only.
-    require(operating_day(run) in spent_days, "MISSING_PRIOR_DEBIT")
+    # a previously verified debit and the two original files only.
+    day = operating_day(run)
     with zipfile.ZipFile(io.BytesIO(control_archive(run))) as archive:
         require(sorted(archive.namelist()) == ["approval-initial.json", "failure-summary.json"]
                 and all(0 < e.file_size <= 16384 for e in archive.infolist()), "AMBIGUOUS_SPENT_REFUSAL")
@@ -914,8 +966,13 @@ def verify_spent_refusal(run, spent_days):
                             for name in sorted(archive.namelist()))
     # Older guards stopped on an unrecognized spent outcome. The earlier
     # day debit and this sealed, pre-reservation graph are both required.
-    require(initial["status"] in ("BUDGET_DAY_SPENT", "PRIOR_SPEND_OR_UNKNOWN")
-            and initial == dict(status=initial["status"], provider_invoked_by_guard=False,
+    if initial["status"] == "UNKNOWN_FAILED_RECEIPT":
+        # A previous guard can block even a later day before reservation.
+        require(unknown_day in spent_days and unknown_day <= day, "MISSING_PRIOR_UNKNOWN_GET")
+    else:
+        require(day in spent_days, "MISSING_PRIOR_DEBIT")
+        require(initial["status"] in ("BUDGET_DAY_SPENT", "PRIOR_SPEND_OR_UNKNOWN"), "UNPROVED_SPENT_REFUSAL")
+    require(initial == dict(status=initial["status"], provider_invoked_by_guard=False,
                             run_id=str(run["id"]), run_attempt="1", source_sha=run["head_sha"])
             and initial["provider_invoked_by_guard"] is False
             and summary == dict(schema="scan-safe-failure-1", outcome="NOT_RUN", phase="UNVERIFIED",
@@ -927,8 +984,8 @@ def verify_spent_refusal(run, spent_days):
 
 def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *, policy_digest=None,
                             prior_admission=None, main_sha=None, predecessor_commit=None, repeat=False,
-                            bound_days=None):
-    """Return the charged Pacific day only for an authenticated, fully accounted failure."""
+                            bound_days=None, unknown_day=None):
+    """Return the charged Pacific day for verified spending or an explicitly retained reservation."""
     require(run["event"] in ("schedule","workflow_dispatch") and re.fullmatch("[0-9a-f]{40}", run["head_sha"]), "UNKNOWN_PRIOR_RUN")
     ancestor(root, run["head_sha"], "HEAD")
     current_code = bound_days is None and closure_matches(root, run["head_sha"], reviewed)
@@ -947,6 +1004,10 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *
     jobs = terminal_jobs(run)
     prepare, publish = jobs["prepare-candidate"], jobs["publish-to-main"]
     refusal = jobs["refuse-private-acquisition"]
+    unknown_get = transition.get("accept_unknown_get_v1") if bound_days is not None else None
+    if unknown_get is not None:
+        require(prepare["id"] == unknown_get["job_id"] and skipped_job(refusal) and skipped_job(publish)
+                and steps_for(prepare, PREP_STEPS)[8:10] == ["success", "failure"], "WRONG_UNKNOWN_GET_JOB")
     if skipped_job(prepare) and skipped_job(refusal):
         import pages_release_record as pages
         import scan_soil_moisture_publisher as scan
@@ -1046,12 +1107,12 @@ def verify_standing_history(root, run, reviewed, bootstrap_source, transition, *
         else:
             ancestor(root, reviewed, run["head_sha"])
         return verify_failed_capture(run, results[12], policy_digest, predecessor_commit,
-                                     repeat=repeat, validated=validated)
+                                     repeat=repeat, validated=validated, unknown_get=unknown_get)
     if bound_days is not None:
         require(run["conclusion"] == prepare["conclusion"] == "failure"
                 and results == ["success"] * 2 + ["failure"] + ["skipped"] * 9
                     + ["failure", "skipped"] + ["success"] * 3, "UNPROVED_SPENT_REFUSAL")
-        verify_spent_refusal(run, bound_days)
+        verify_spent_refusal(run, bound_days, unknown_day)
         return
     require(run["event"] == "schedule" or current_code, "UNBOUND_MANUAL_STANDING_HISTORY")
     require(results[8:12] == ["skipped"] * 4 and results[13] == "skipped"
@@ -1243,6 +1304,7 @@ def standing_slot(policy, env, now, current, history, root):
     if "prior_executions_v1" in policy:
         executions = execution_terms(root, policy, commit, anchor, following[:-1])
     spent_days = set()
+    unknown_day = None
     for prior in following[:-1]:
         term = prior_term if executions is None else executions.get(prior["run_number"])
         sealed = executions is not None and term is not None
@@ -1251,7 +1313,11 @@ def standing_slot(policy, env, now, current, history, root):
             require(closure_matches(root, policy["reviewed_source"], prior["head_sha"]), "WRONG_EXECUTION_CLOSURE")
         spent = verify_standing_history(root, prior, policy["reviewed_source"], policy["predecessor_source"], term,
                                         policy_digest=digest, prior_admission=prior_admission, main_sha=main_sha,
-                                        predecessor_commit=commit, repeat=repeat, bound_days=spent_days if sealed else None)
+                                        predecessor_commit=commit, repeat=repeat, bound_days=spent_days if sealed else None,
+                                        unknown_day=unknown_day)
+        if sealed and "accept_unknown_get_v1" in term:
+            require(spent is not None, "UNPROVED_UNKNOWN_GET")
+            unknown_day = spent
         if spent is not None:
             require(delivered < supported_cutoff(spent) and spent < day and spent not in spent_days,
                     "BUDGET_DAY_SPENT")

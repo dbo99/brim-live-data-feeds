@@ -12,6 +12,24 @@ name: SCAN and SNOTEL SMS synthetic hosted qualification
         description: Exact reviewed integration commit (synthetic tests only)
         required: true
         type: string
+      expected_ref:
+        description: SCAN only, exact reviewed branch ref
+        type: string
+      scan_run_id:
+        description: Original SCAN run ID
+        type: string
+      scan_run_sha:
+        description: Original SCAN source commit
+        type: string
+      scan_artifact_id:
+        description: Original control artifact ID
+        type: string
+      scan_artifact_sha256:
+        description: Approved control ZIP digest
+        type: string
+      scan_account_sha256:
+        description: Approved account member digest
+        type: string
 
 permissions:
   contents: read
@@ -84,6 +102,9 @@ jobs:
 
   scan-resilience:
     if: ${{ inputs.mode == 'scan-resilience' }}
+    permissions:
+      contents: read
+      actions: read
     env:
       PYTHONDONTWRITEBYTECODE: '1'
     runs-on: ubuntu-24.04
@@ -98,15 +119,93 @@ jobs:
 
       - name: Verify branch and source; refuse workflow reruns
         env:
+          EXPECTED_REF: ${{ inputs.expected_ref }}
           EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
         run: |
           set -euo pipefail
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
-          test "$GITHUB_REF" = refs/heads/codex/scan-resilience-release-r1-20261218
+          test "$GITHUB_REPOSITORY" = dbo99/brim-live-data-feeds
+          test "$GITHUB_REPOSITORY_ID" = 1247282299
+          [[ "$EXPECTED_REF" =~ ^refs/heads/codex/[A-Za-z0-9._/-]+$ ]]
+          git check-ref-format "$EXPECTED_REF"
+          test "$GITHUB_REF" = "$EXPECTED_REF"
+          [[ "$EXPECTED_SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$GITHUB_SHA" = "$EXPECTED_SOURCE_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir -p "${RUNNER_TEMP}/scan-control"
+
+      - name: Authenticate the retained SCAN input
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.scan_run_id }}
+          RUN_SOURCE: ${{ inputs.scan_run_sha }}
+          ARCHIVE_ID: ${{ inputs.scan_artifact_id }}
+          ARCHIVE_SHA: ${{ inputs.scan_artifact_sha256 }}
+          ACCOUNT_SHA: ${{ inputs.scan_account_sha256 }}
+        run: |
+          python3 -I -B - <<'PY'
+          import hashlib, http.client, io, json, os, pathlib, re, stat, zipfile
+          from urllib.parse import urlsplit
+
+          # Only the fixed API origin gets credentials. One storage hop, no retries.
+          def read(host, target, headers, limit, redirect=False):
+              conn = http.client.HTTPSConnection(host, timeout=15)
+              try:
+                  conn.request("GET", target, headers=headers)
+                  with conn.getresponse() as response:
+                      if redirect and response.status == 302:
+                          location, = response.headers.get_all("Location")
+                          assert re.fullmatch(r"[!-~]{1,16384}", location) and not set("#\\") & set(location)
+                          url = urlsplit(location)
+                          assert url.scheme == "https" and url.netloc in (url.hostname, url.hostname + ":443")
+                          assert re.fullmatch(r"[a-z0-9]{3,24}\.blob\.core\.windows\.net|(?:[a-z0-9-]+\.)+actions\.githubusercontent\.com", url.hostname)
+                          assert url.path.startswith("/") and not url.path.startswith("//")
+                          return read(url.hostname, url.path + "?" + url.query, {}, limit)
+                      assert response.status == 200
+                      body = response.read(limit + 1)
+                      assert 0 < len(body) <= limit
+                      return body
+              finally:
+                  conn.close()
+
+          def prepare():
+              env = os.environ
+              run, artifact = env["RUN_ID"], env["ARCHIVE_ID"]
+              assert all(re.fullmatch("[1-9][0-9]{0,18}", value) for value in (run, artifact))
+              assert re.fullmatch("[0-9a-f]{40}", env["RUN_SOURCE"])
+              assert all(re.fullmatch("[0-9a-f]{64}", env[key]) for key in ("ARCHIVE_SHA", "ACCOUNT_SHA"))
+              path = "/repos/dbo99/brim-live-data-feeds/actions/artifacts/" + artifact
+              headers = {"User-Agent": "brim-scan-qa", "Authorization": "Bearer " + env.pop("GH_TOKEN")}
+              meta = json.loads(read("api.github.com", path, headers, 65536))
+              owner = meta["workflow_run"]
+              assert owner["repository_id"] == owner["head_repository_id"] == 1247282299
+              assert owner["id"] == int(run) and owner["head_sha"] == env["RUN_SOURCE"] and owner["head_branch"] == "main"
+              assert meta["id"] == int(artifact) and meta["name"] == f"scan-control-{run}-1"
+              assert meta["expired"] is False and meta["size_in_bytes"] == 6476
+              assert meta["digest"] == "sha256:" + env["ARCHIVE_SHA"]
+              raw = read("api.github.com", path + "/zip", headers, 6476, redirect=True)
+              assert len(raw) == 6476 and hashlib.sha256(raw).hexdigest() == env["ARCHIVE_SHA"]
+              with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                  assert len(archive.namelist()) == len(set(archive.namelist())) == 7
+                  for item in archive.infolist():
+                      assert re.fullmatch(r"[a-z0-9-]+\.json", item.orig_filename)
+                      assert stat.S_ISREG(item.external_attr >> 16) and 0 < item.file_size <= 65536
+                  assert archive.testzip() is None
+                  account = archive.read("runtime-account.json")
+              assert len(account) == 525 and hashlib.sha256(account).hexdigest() == env["ACCOUNT_SHA"]
+              folder = pathlib.Path(env["RUNNER_TEMP"]) / "scan-private-input"
+              folder.mkdir(mode=0o700)
+              with os.fdopen(os.open(folder / "account.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o400), "wb") as out:
+                  out.write(account)
+
+          try:
+              prepare()
+          except Exception:
+              raise SystemExit("SCAN retained input unavailable or invalid") from None
+          print("SCAN retained input authenticated")
+          PY
 
       - name: Prefer Canonical Ubuntu APT mirror with Azure fallback
         timeout-minutes: 2
@@ -137,4 +236,6 @@ jobs:
 
       - name: Check retry, accounting, finalization and rolling history without provider access
         timeout-minutes: 9
+        env:
+          SCAN_ACCOUNT_SHA: ${{ inputs.scan_account_sha256 }}
         run: bash tests/soil_moisture/run_scan_resilience_qualification.sh

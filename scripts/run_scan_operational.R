@@ -106,6 +106,15 @@ scan_run <- function(builder,admit,path,retry_503=FALSE) {
       run_attempt=public_id("GITHUB_RUN_ATTEMPT","^[1-9][0-9]{0,3}$"),
       exception_class=scan_error_label(failure),account_predicate=predicate,account_refusal=refusal,
       account=scan_public_account(account),raw_provider_errors_disclosed=FALSE)
+    if(!is.null(receipt$account$fatal)) {
+      # Only the meter knows which stop it latched. An error message or
+      # a configured timeout cannot establish a transport cause.
+      reasons <- c(scan_backend_error="BACKEND_EXCEPTION", scan_deadline_exceeded="DEADLINE",
+                   scan_budget_exhausted="BUDGET", scan_provider_refusal="PROVIDER_STOP",
+                   scan_accounting_error="ACCOUNTING", scan_integrity_error="INTEGRITY")
+      receipt$fatal_reason <- if(is.character(account$fatal) && !is.object(account$fatal) &&
+        length(account$fatal)==1L && account$fatal %in% names(reasons)) reasons[[account$fatal]] else "UNKNOWN"
+    }
     scan_write_receipt(receipt,path);NULL
   },error=identity)
   if(!is.null(receipt_error)) {

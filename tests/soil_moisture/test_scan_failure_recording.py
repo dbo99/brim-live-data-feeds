@@ -258,6 +258,161 @@ def repeat_failure(records):
 
 
 class FailureTests(unittest.TestCase):
+    def unknown_get_case(self):
+        """Synthetic controls only. No repository, provider, or dispatch."""
+        import zipfile
+        self.enterContext(mock.patch.object(sys, "path", [str(ROOT/"scripts"), *sys.path]))
+        import scan_operational_guard as g
+        self.g = g
+        f = load("scan_rows", "tests/soil_moisture/test_scan_operational.py").StandingTests()
+        self.f = f
+        f.root, f.states, f.workflow_state = ROOT, {}, "active"
+        old, generation, new = "a"*40, "b"*40, "c"*40
+        digest = "d"*64
+        anchor = f.run_row(1, "2026-12-02", "schedule", old)
+        row = self.row = f.run_row(2, "2026-12-03", "workflow_dispatch", old)
+        row.update(conclusion="failure", actor=dict(id=7, login="fixture"), triggering_actor=dict(id=7, login="fixture"))
+        jobs = f.make_jobs(row)
+        jobs[2].update(steps=[], conclusion="skipped")
+        jobs[0]["conclusion"] = "failure"
+        for step, result in zip(jobs[0]["steps"][9:], ["failure", "skipped", "skipped", "failure", "skipped"]):
+            step["conclusion"] = result
+        f.jobs = {row["id"]: jobs}
+        f.current = f.run_row(3, "2026-12-04", "schedule", new, active=True)
+        f.history = [anchor, row, f.current]
+        records = self.records = failed_records(old, generation, row["id"], digest, "2026-12-02", False)
+        records["campaign-reservation"]["station_503_retry"] = g.STATION_503
+        runtime = records["runtime-account"]
+        runtime.update(exception_class="SCAN_FATAL", account_refusal="FATAL_PRESENT")
+        runtime["account"].update(body_bytes=0, fatal="PRESENT")
+        runtime["account"]["receipts"][0].update(status=None, state="UNKNOWN", body_bytes=0)
+        records["failure-summary"] = dict(schema="scan-safe-failure-1", outcome="BUILDER_EXCEPTION",
+            runtime_status="BUILDER_EXCEPTION", phase="BUILDER", exception_class="SCAN_FATAL",
+            account_refusal="FATAL_PRESENT", acquisition_supervision="CHILD_FAILURE", raw_logs_public=False,
+            build_step="failure", validation_step="skipped", metadata_step="skipped")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            for key, value in records.items():
+                archive.writestr(key+".json", json.dumps(value))
+        data = buf.getvalue()
+        h = hashlib.sha256(data).hexdigest()
+        f.control = dict(id=123, name=f"scan-control-{row['id']}-1", expired=False,
+                         size_in_bytes=len(data), digest="sha256:"+h,
+                         workflow_run=dict(id=row["id"], head_sha=old, head_branch="main",
+                                           repository_id=g.REPOSITORY_ID, head_repository_id=g.REPOSITORY_ID))
+        self.binding = dict(run_id=row["id"], job_id=jobs[0]["id"], artifact_id=123, artifact_sha256=h)
+        previous = dict(reviewed_source=old, policy_sha256=digest, station_503_retry=g.STATION_503)
+        self.term = dict(previous, through=2, accept_unknown_get_v1=self.binding)
+        f.policy = dict(approved=True, schema=g.STANDING, kind="standing", code_sha256=g.code_pins(ROOT),
+                        budgets=g.BUDGETS, acquire_only=False, first_day="2026-12-02", reviewed_source=new,
+                        predecessor_commit=generation, predecessor_source=old, predecessor_run_id=anchor["id"],
+                        prior_standing=dict(previous, generation=generation), prior_executions_v1=[self.term])
+        for name, action in dict(github=f.api, live_main=lambda root:new, ancestor=lambda *_:None,
+                                 closure_matches=lambda root,a,b:a==b,
+                                 generation_anchor=lambda *_:(generation,anchor,g.date_value("2026-12-01"))).items():
+            self.enterContext(mock.patch.object(g, name, side_effect=action))
+        self.download = self.enterContext(mock.patch.object(subprocess, "check_output", return_value=data))
+
+    def replay_unknown_get(self, **env):
+        f = self.f
+        self.term["event_sha256"] = self.g.execution_seal(f.policy["predecessor_commit"], self.term, [self.row])
+        f.raw = json.dumps(f.policy)
+        f.digest = hashlib.sha256(f.raw.encode()).hexdigest()
+        return self.g.admit(f.policy, dict(f.standing_env(), **env),
+                            self.g.stamp(f.current["created_at"]), f.policy["code_sha256"],
+                            f.current, f.history, root=ROOT)
+
+    def test_opt_in_is_historical_only(self):
+        self.unknown_get_case()
+        g = self.g
+        with mock.patch.dict(self.term):
+            self.term.pop("accept_unknown_get_v1")
+            with self.assertRaisesRegex(g.Refused, "UNKNOWN_FAILED_RECEIPT"):
+                self.replay_unknown_get()
+        for _ in range(2):
+            self.assertEqual(self.replay_unknown_get()["source_cutoff_date"], "2026-12-03")
+        with mock.patch.dict(self.f.current, created_at="2026-12-03T22:00:00Z"), self.assertRaisesRegex(g.Refused, "DAY_SPENT"):
+            self.replay_unknown_get()
+        for env in (dict(SCAN_PROVIDER_HOLD="true"), dict(SCAN_PROVIDER_HOLD=""),
+                    dict(SCAN_NRCS_CLEARANCE=""), dict(GITHUB_RUN_ATTEMPT="2")):
+            with self.assertRaises(g.Refused):
+                self.replay_unknown_get(**env)
+        self.f.workflow_state = "disabled_manually"
+        with self.assertRaisesRegex(g.Refused, "AUTHORITY_REVOKED"):
+            self.replay_unknown_get()
+
+    def test_only_exact_archive_and_failed_graph(self):
+        self.unknown_get_case()
+        preparation = self.f.jobs[self.row["id"]][0]
+        for obj, change in ((self.binding, dict(run_id=1)), (self.binding, dict(job_id=1)),
+                            (self.binding, dict(artifact_id=1)), (self.binding, dict(artifact_sha256="0"*64)),
+                            (self.binding, dict(job_id=True)), (self.f.control, dict(expired=True)),
+                            (self.row, dict(head_sha="e"*40)), (self.row, dict(run_attempt=2)),
+                            (preparation["steps"][12], dict(conclusion="success")),
+                            (preparation["steps"][10], dict(conclusion="success")),
+                            (self.f.jobs[self.row["id"]][2], dict(conclusion="failure"))):
+            with self.subTest(change=change), mock.patch.dict(obj, change), self.assertRaises(self.g.Refused):
+                self.replay_unknown_get()
+        self.download.return_value += b"changed"
+        with self.assertRaisesRegex(self.g.Refused, "CHANGED_REFUSAL_ARCHIVE"):
+            self.replay_unknown_get()
+
+    def test_no_known_stop_or_inferred_measurement(self):
+        self.unknown_get_case()
+        runtime = self.records["runtime-account"]
+        account = runtime["account"]
+        receipt = account["receipts"][0]
+        for obj, change in ((runtime, dict(fatal_reason="PROVIDER_STOP")), (runtime, dict(fatal_reason="UNKNOWN")),
+                            (account, dict(requests=True)), (account, dict(fatal=None)), (receipt, dict(attempt=2)),
+                            (receipt, dict(status=429)), (receipt, dict(headers_verified=True)),
+                            (receipt, dict(body_bytes=1)), (receipt, dict(state="COMPLETE"))):
+            with self.subTest(change=change), mock.patch.dict(obj, change), self.assertRaises(self.g.Refused):
+                self.g.verify_unknown_get(runtime, self.row)
+        with mock.patch.dict(runtime, fatal_reason="BACKEND_EXCEPTION"):
+            self.g.verify_unknown_get(runtime, self.row)
+
+    def test_unknown_get_sealed_initial_refusal(self):
+        import zipfile
+        self.unknown_get_case()
+        g = self.g
+        row = self.f.run_row(3, "2026-12-04", "schedule", self.row["head_sha"])
+        row["conclusion"] = "failure"
+        jobs = self.f.make_jobs(row)
+        jobs[2].update(steps=[], conclusion="skipped")
+        jobs[0]["conclusion"] = "failure"
+        for step in jobs[0]["steps"][2:14]:
+            step["conclusion"] = "skipped"
+        for i in (2, 12):
+            jobs[0]["steps"][i]["conclusion"] = "failure"
+        self.f.jobs[row["id"]] = jobs
+        initial = dict(status="UNKNOWN_FAILED_RECEIPT", provider_invoked_by_guard=False,
+                       run_id=str(row["id"]), run_attempt="1", source_sha=row["head_sha"])
+        summary = dict(schema="scan-safe-failure-1", outcome="NOT_RUN", phase="UNVERIFIED",
+                       runtime_status="UNVERIFIED", exception_class="UNVERIFIED", account_refusal="UNVERIFIED",
+                       acquisition_supervision="MISSING", build_step="skipped", validation_step="skipped",
+                       metadata_step="skipped", raw_logs_public=False)
+        day = g.operating_day(self.row)
+
+        def replay(prior=day, extra=False):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as archive:
+                archive.writestr("approval-initial.json", json.dumps(initial))
+                archive.writestr("failure-summary.json", json.dumps(summary))
+                if extra:
+                    archive.writestr("campaign-reservation.json", "{}")
+            with mock.patch.object(g, "control_archive", return_value=buf.getvalue()):
+                return g.verify_standing_history(ROOT, row, self.f.policy["reviewed_source"], row["head_sha"],
+                                                 self.f.policy["prior_standing"], bound_days={day}, unknown_day=prior)
+        self.assertIsNone(replay())
+        with self.assertRaises(g.Refused):
+            replay(prior=None)
+        with self.assertRaises(g.Refused):
+            replay(extra=True)
+        for obj, change in ((initial, dict(status="PROVIDER_HOLD_OR_UNKNOWN")),
+                            (summary, dict(build_step="failure")), (jobs[0]["steps"][8], dict(conclusion="failure"))):
+            with mock.patch.dict(obj, change), self.assertRaises(g.Refused):
+                replay()
+
     def test_complete_standing_endpoint_and_station_failures(self):
         with mock.patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
             for event in ('schedule', 'workflow_dispatch'):
@@ -408,6 +563,9 @@ class FailureTests(unittest.TestCase):
         if not directory:self.skipTest('Run after the confined R receipt suite for cross-process evidence')
         paths=list(pathlib.Path(directory).glob('clause-*.json'))
         self.assertEqual(len(paths),15)
+        reasons = list(pathlib.Path(directory).glob("meter-*.json"))
+        self.assertEqual(len(reasons), 7)
+        paths += reasons
         paths += [pathlib.Path(directory)/(n+'.json') for n in ['snapshot','predicate-exception','corrected-meter']]
         for path in paths:
             with self.subTest(name=path.name),tempfile.TemporaryDirectory() as t:
