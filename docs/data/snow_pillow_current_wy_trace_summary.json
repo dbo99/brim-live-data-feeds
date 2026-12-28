@@ -1,47 +1,44 @@
 {
   "layer": "Snow pillows / SWE current water-year trace",
-  "build_time_local": "2026-12-27 07:16 AM PST",
+  "build_time_local": "2026-12-27 11:16 PM PST",
   "build_date_local": "2026-12-27",
   "local_time_zone": "America/Los_Angeles",
   "current_water_year": 2027,
   "fetch_start_date": "2026-10-01",
-  "fetch_end_date": "2026-12-26",
-  "current_wy_trace_rows": 24614,
+  "fetch_end_date": "2026-12-27",
+  "current_wy_trace_rows": 24732,
   "stations_with_trace_rows": 288,
-  "providers": [
-    "cdec_snow_sensor",
-    "nrcs_snotel"
-  ],
+  "providers": ["cdec_snow_sensor", "nrcs_snotel"],
   "cdec_raw_tail_days": 21,
   "cdec_trace_source_counts": [
     {
       "swe_source_class": "cdec_sno_adj_82",
       "swe_source_label": "CDEC SNO ADJ (#82)",
-      "rows": 10078
+      "rows": 10191
     },
     {
       "swe_source_class": "cdec_snow_wc_3_fallback_no_82",
       "swe_source_label": "CDEC SNOW WC (#3 fallback; no #82)",
-      "rows": 206
+      "rows": 208
     },
     {
       "swe_source_class": "cdec_snow_wc_3_recent_tail",
       "swe_source_label": "CDEC SNOW WC (#3 limited raw tail <=21d)",
-      "rows": 24
+      "rows": 27
     }
   ],
   "refresh": {
     "mode": "full",
-    "build_time_utc": "2026-12-27T15:16:08Z",
+    "build_time_utc": "2026-12-28T07:16:10Z",
     "last_known_good_provider_data_preserved": false,
     "providers": {
       "nrcs_snotel": {
         "fetch_status": "success",
         "qa_status": "passed",
         "publication_action": "refreshed",
-        "fetch_started_at_utc": "2026-12-27T15:13:22Z",
-        "fetch_completed_at_utc": "2026-12-27T15:13:39Z",
-        "result_built_at_utc": "2026-12-27T15:16:07Z",
+        "fetch_started_at_utc": "2026-12-28T07:13:25Z",
+        "fetch_completed_at_utc": "2026-12-28T07:13:42Z",
+        "result_built_at_utc": "2026-12-28T07:16:09Z",
         "fresh_latest_rows": 175,
         "fresh_trace_rows": 14306,
         "fresh_site_count": 165,
@@ -55,11 +52,11 @@
         "fetch_status": "success",
         "qa_status": "passed",
         "publication_action": "refreshed",
-        "fetch_started_at_utc": "2026-12-27T07:13:36Z",
-        "fetch_completed_at_utc": "2026-12-27T07:16:10Z",
-        "result_built_at_utc": "2026-12-27T07:16:11Z",
+        "fetch_started_at_utc": "2026-12-28T07:13:42Z",
+        "fetch_completed_at_utc": "2026-12-28T07:16:08Z",
+        "result_built_at_utc": "2026-12-28T07:16:09Z",
         "fresh_latest_rows": 129,
-        "fresh_trace_rows": 10308,
+        "fresh_trace_rows": 10426,
         "fresh_site_count": 123,
         "carried_forward_latest_rows": 0,
         "carried_forward_trace_rows": 0,
