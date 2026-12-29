@@ -444,6 +444,67 @@ def check_component_files(root, env, get, *, prepare=False):
         clock.sleep(3)
 
 
+def unclaimed_demand(store, owner, build, spent, rows):
+    """A request names its only possible claim parent. Never infer this from an empty meter."""
+    from cdec_live import verify_rules
+    from cdec_live_jobs import READY_DIGEST, marker, recovery_job_log, verify_artifact
+
+    signals = [a for a in rows if a["id"] != spent["id"]]
+    require(len(signals) <= 1, "Conflicting CDEC signals")
+    if signals:
+        signal, = signals
+        parent = oid(signal["name"].rsplit("-", 1)[-1])
+        verify_artifact(signal, marker(owner, parent), owner)
+        issued = utc(signal["created_at"])
+    else:
+        # Demand lasts one day, while the immutable debit lasts 35. Bind the
+        # uploader's finalization to this attempt, job, step and exact bytes.
+        log = recovery_job_log(owner["job"]).decode("utf-8-sig")
+        lines = [line for line in log.splitlines() if not line.partition(" ")[2].startswith("::debug::")]
+        matches = [i for i, line in enumerate(lines) if " Artifact cdec-ready-" in line
+                   and " successfully finalized." in line]
+        require(len(matches) == 1, "Missing or ambiguous CDEC demand")
+        i = matches[0]
+        stamp, _, message = lines[i].partition(" ")
+        match = re.fullmatch(r"Artifact (cdec-ready-[0-9a-f-]+) successfully finalized\. Artifact ID [1-9][0-9]*", message)
+        end = f"Artifact {spent['name']} successfully finalized. Artifact ID {spent['id']}"
+        require(match and i >= 2
+                and lines[i-2].partition(" ")[2] == "SHA256 digest of uploaded artifact is " + READY_DIGEST
+                and lines[i-1].partition(" ")[2] == "Finalizing artifact upload"
+                and any(line.partition(" ")[2] == end for line in lines[i+1:])
+                and "SWE_HTTP reserve CDEC" not in log, "Unbound CDEC demand log")
+        parent = oid(match[1].rsplit("-", 1)[-1])
+        require(match[1] == marker(owner, parent), "Wrong CDEC demand owner or rule")
+        issued = utc(stamp)
+    require(utc(build["started_at"]) <= issued <= utc(spent["created_at"]), "CDEC demand outside build")
+
+    api = store.api
+    verify_rules(api, int(os.environ["CDEC_RULESET_ID"]), os.environ["CDEC_RULESET_VERSION"])
+    _, prior = store.read_commit(parent)
+    can_claim(prior, int(issued))
+    available_evidence(store, parent, prior, None,
+                       lambda who, ticket: recorded_outcome(api, os.environ, who, ticket),
+                       os.environ.get("SWE410_RELEASE"))
+    # The collector accepts ONLY an exact direct child. A later clear alone
+    # cannot exclude a lost claim acknowledgement or interrupted accounting.
+    tip = store.tip()
+    if tip != parent:
+        comparison = api("GET", f"compare/{parent}...{tip}?per_page=100")
+        commits = comparison["commits"]
+        require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == parent
+                and 0 < len(commits) == comparison["ahead_by"] <= 100 and commits[-1]["sha"] == tip,
+                "Incomplete CDEC demand ancestry")
+        cursor = parent
+        for child in commits:
+            require([p["sha"] for p in child["parents"]] == [cursor], "Nonlinear CDEC demand ancestry")
+            cursor = oid(child["sha"])
+        commit, claim = store.read_commit(commits[0]["sha"])
+        require([p["sha"] for p in commit["parents"]] == [parent]
+                and public_state(claim)["state"] == "owned" and claim["owner"]["run"] != owner["run"],
+                "Possible CDEC ownership despite missing ticket")
+    require(store.tip() == tip, "CDEC history changed during refusal verification")
+
+
 def spent_failure(run, prep, pub, get, *, download=None, now=None):
     owner = dict(feed="swe", run=run["id"], attempt=run["run_attempt"],
                  job=prep["id"], source=run["head_sha"])
@@ -509,8 +570,21 @@ def spent_failure(run, prep, pub, get, *, download=None, now=None):
                     "Unresolved SWE provider directive")
     ticket = rec["ticket"]
     if ticket is None:
-        require(counts["CDEC"] == 0 and rec["disposition"] is None and not rec["control_refused"],
-                "Missing CDEC ownership evidence")
+        require(counts["CDEC"] == 0 and rec["disposition"] is None, "Missing CDEC ownership evidence")
+        if rec["control_refused"]:
+            from cdec_live_jobs import SWE_BEFORE_BUILD, TERMINAL_PREFIX
+            before = [s for s in prep["steps"] if s["number"] < build["number"]]
+            terminal = [s for s in prep["steps"] if s["name"].startswith(TERMINAL_PREFIX)]
+            require([s["name"] for s in before] == list(SWE_BEFORE_BUILD)
+                    and all(s["conclusion"] == "success" for s in before) and len(terminal) == 1
+                    and terminal[0]["number"] == build["number"] + 1
+                    and terminal[0]["name"] == TERMINAL_PREFIX and terminal[0]["conclusion"] == "skipped"
+                    and all(row[2:] == [200, "ok", "none", True] for row in transfers),
+                    "Unconfirmed pre-ownership SWE refusal")
+            unclaimed_demand(store, owner, build, artifact, rows)
+        else:
+            require(not any(a["name"].startswith(("cdec-ready-", "cdec-end-")) for a in rows),
+                    "Conflicting no-ticket SWE evidence")
         return
     ticket = oid(ticket)
     if rec["disposition"] is None:

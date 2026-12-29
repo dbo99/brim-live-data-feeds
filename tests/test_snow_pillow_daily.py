@@ -1080,6 +1080,106 @@ class FailureAccounting(unittest.TestCase):
         self.assertEqual(rc,11)
         return raw
 
+    def test_refused_demand_requires_a_proven_unclaimed_parent(self):
+        import cdec_live_jobs as jobs
+        from cdec_backoff import CLEAR, Hold
+        from cdec_live import HISTORY_RULES, REPO, RULE_PATH
+        from cdec_record import REF, blob_id
+        from copy import deepcopy
+
+        parent, ticket, next_claim = ("1"*40, "2"*40, "3"*40)
+        peer = dict(self.owner, feed="reservoir", run=99)
+        run, prep, pub = self.failed_jobs()
+        start = "2026-12-04T10:00:02Z"
+        steps = [dict(name=n, conclusion="success") for n in jobs.SWE_BEFORE_BUILD] + prep["steps"]
+        terminal = dict(name=jobs.TERMINAL_PREFIX, conclusion="skipped")
+        steps.insert(len(jobs.SWE_BEFORE_BUILD)+1, terminal)
+        prep["steps"] = steps
+        for n, step in enumerate(steps, 1):
+            step.update(number=n, status="completed")
+        receipt = dict(version=1, owner=self.owner, exit=1, transfers=[["NRCS", 9, 200, "ok", "none", True]],
+                       ticket=None, control_refused=True, disposition=None, accounting_error=False)
+        demand = dict(self.artifact(b"READY\n"), id=71, created_at=start, name=jobs.marker(self.owner, parent))
+        revision = "2026-12-01T00:00:00Z"
+        data = {
+            "rulesets/7": dict(id=7, source=REPO, source_type="Repository", target="branch",
+                               conditions=dict(ref_name=dict(include=[REF], exclude=[])), enforcement="active",
+                               rules=[dict(type=t) for t in HISTORY_RULES], bypass_actors=[], updated_at=revision),
+            RULE_PATH: [dict(type=t, ruleset_id=7, ruleset_source=REPO, ruleset_source_type="Repository")
+                        for t in HISTORY_RULES],
+        }
+        def commit(rev, prior, state):
+            import base64
+            raw = gate.encode(state)
+            blob = blob_id(raw)
+            data["git/commits/"+rev] = dict(sha=rev, parents=[dict(sha=prior)], tree=dict(sha=rev))
+            entry = dict(mode="100644", type="blob", path="cdec-backoff.json", sha=blob)
+            data["git/trees/"+rev] = dict(sha=rev, truncated=False, tree=[entry])
+            data["git/blobs/"+blob] = dict(sha=blob, size=len(raw), encoding="base64",
+                                           content=base64.b64encode(raw).decode())
+        commit(ticket, "d"*40, dict(CLEAR, state="owned", owner=peer))
+        commit(parent, ticket, CLEAR)
+        ref = dict(type="commit", sha=parent)
+        data["git/ref/heads/ops/cdec-backoff"] = dict(ref=REF, object=ref)
+        def verify(signals=(demand,), **fields):
+            raw = gate.encode(dict(receipt, **fields))
+            artifacts = [self.artifact(raw), *signals]
+            data["actions/runs/100/artifacts?per_page=100"] = dict(total_count=len(artifacts), artifacts=artifacts)
+            with (patch.dict(os.environ, CDEC_RULESET_ID="7", CDEC_RULESET_VERSION=revision, SWE_CLEARANCE=""),
+                  patch.object(gate, "recorded_outcome", return_value=(
+                      gate.encode(dict(ticket=ticket, record=CLEAR)).decode().strip(), "success"))):
+                gate.spent_failure(run, prep, pub, data.__getitem__, download=lambda _: raw)
+
+        verify()
+        log = (f"{start} SHA256 digest of uploaded artifact is {jobs.READY_DIGEST}\n"
+               f"{start} Finalizing artifact upload\n{start} ::debug::details\n"
+               f"{start} Artifact {demand['name']} successfully finalized. Artifact ID 71\n"
+               f"{start} Artifact {jobs.spend_name(self.owner)} successfully finalized. Artifact ID 77\n").encode()
+        with patch.object(jobs, "recovery_job_log", return_value=log) as saved:
+            verify(())
+            saved.assert_called_once_with(self.owner["job"])
+            for bad in (b"", log + log, log[:-8], log.replace(b"ID 77", b"ID 99"),
+                        log.replace(parent.encode(), ticket.encode()),
+                        log.replace(b"-100-", b"-101-"), log.replace(jobs.READY_DIGEST.encode(), b"0"*64),
+                        log + b"SWE_HTTP reserve CDEC attempt=1"):
+                saved.return_value = bad
+                with self.assertRaises((ValueError, Hold)):
+                    verify(())
+        with patch.dict(terminal, conclusion="success"), self.assertRaises(ValueError):
+            verify()
+        for change in (dict(disposition="clear"), dict(accounting_error=True), dict(control_refused=False),
+                       dict(transfers=receipt["transfers"] + [["CDEC", 1, 200, "ok", "none", True]]),
+                       dict(transfers=[["NRCS", -1, 0, "transport_error", "unknown", False]])):
+            with self.assertRaises((ValueError, Hold)):
+                verify(**change)
+        for change in (dict(digest="sha256:"+"0"*64), dict(expired=True),
+                       dict(name=jobs.marker(self.owner, parent, "continuation"))):
+            with self.assertRaises((ValueError, Hold)):
+                verify([dict(demand, **change)])
+        with self.assertRaises(ValueError):
+            verify([demand, dict(demand, id=72)])
+        with patch.dict(data["rulesets/7"], enforcement="disabled"), self.assertRaises(Hold):
+            verify()
+        for state in (dict(CLEAR, state="owned", owner=peer),
+                      dict(CLEAR, state="hold", owner=peer, observed=1, until=None,
+                           route="/dynamicapp/getAll", http_status=429, redirected=False)):
+            with patch.dict(data, deepcopy(data)), self.assertRaises(Hold):
+                commit(parent, ticket, state)
+                verify()
+        ref.update(sha=next_claim)
+        commit(next_claim, parent, dict(CLEAR, state="owned", owner=peer))
+        comparison = dict(status="ahead", ahead_by=1, merge_base_commit=dict(sha=parent),
+                          commits=[data["git/commits/"+next_claim]])
+        data[f"compare/{parent}...{next_claim}?per_page=100"] = comparison
+        verify()  # Historical debit only. A peer owner still prevents a live claim.
+        with patch.dict(comparison, ahead_by=2), self.assertRaises(ValueError):
+            verify()
+        with patch.dict(comparison["commits"][0], parents=[]), self.assertRaises(ValueError):
+            verify()
+        commit(next_claim, parent, dict(CLEAR, state="owned", owner=self.owner))
+        with self.assertRaisesRegex(ValueError, "Possible CDEC ownership"):
+            verify()
+
     def test_charged_failure_requires_unambiguous_evidence(self):
         from cdec_backoff import Hold
         def receipt(row):

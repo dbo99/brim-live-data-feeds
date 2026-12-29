@@ -32,7 +32,7 @@ class FailureRecovery(unittest.TestCase):
         def identity(api, revision, subset):
             version = release if revision == historical else revision
             result = dict.fromkeys(subset, version)
-            if version in jobs.TERMINAL_RELEASES and version not in (jobs.PR124_SOURCE, jobs.PR128_SOURCE, jobs.PR130_SOURCE):
+            if version in jobs.TERMINAL_RELEASES and version not in (jobs.PR124_SOURCE, jobs.PR128_SOURCE, jobs.PR130_SOURCE, jobs.PR131_SOURCE):
                 result[jobs.PAGES_HELPER] = None
             if revision == historical:
                 result.update(dict.fromkeys(changed, "e"*40))
@@ -44,6 +44,15 @@ class FailureRecovery(unittest.TestCase):
                 jobs.reviewed_terminal_source(None, "unknown", "unknown", paths)
             for path in (*gate.SOURCE, *paths):
                 with self.subTest(path=path):
+                    changed.add(path)
+                    self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
+                    changed.clear()
+            release = jobs.PR131_SOURCE
+            self.assertEqual(release, "385c4b37a66fa5a307ea1f1dc8aac0a75efbffe8")
+            self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
+            self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths, releases=()))
+            for path in set(gate.SOURCE + paths):
+                with self.subTest(pr131_path=path):
                     changed.add(path)
                     self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
                     changed.clear()
