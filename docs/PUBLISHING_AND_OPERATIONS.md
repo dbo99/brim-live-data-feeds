@@ -933,6 +933,17 @@ case keep the collector stopped. Check the protected lineage, both jobs and
 any spending receipts before attributing traffic. Never repeat the write or
 clear a competing owner's restriction on the strength of either diagnostic.
 
+For a refused SWE demand, keep the slot and physical-day debit. Only a
+complete NRCS-only HTTP 200 ledger, skipped terminal and failed build with
+no publisher work can take this path. Authenticate the sole ordinary ready
+signal against its job and build, using the original job's uploader record
+if the short-lived signal has disappeared. Verify the protected predecessor
+and either its unchanged tip or a complete linear comparison showing a
+different run claimed the direct child. A null ticket or a later clear by
+itself is insufficient. Missing or contradictory evidence stops admission.
+This check accounts for a failure. It grants no transfer or publication.
+Current ownership, directives and continuation rules apply separately.
+
 When the SWE supervisor verifies an active CDEC backoff, it can exclude CDEC
 for the entire attempt. The isolated builder can use validated NRCS observations
 and the existing provider-specific carry-forward rule. Inspect each provider's
