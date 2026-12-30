@@ -1,0 +1,79 @@
+name: CoCoRaHS package qualification 20261230
+
+'on':
+  push:
+    branches: ['codex/l21-cocorahs-deps-qa-r1-20261230']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cocorahs-deps-qa-20261230
+  cancel-in-progress: false
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SOURCE: a1cfba97639d8609d9cdbb0753abdb7dc096165a
+    steps:
+      - name: Verify first push and runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = dbo99/brim-live-data-feeds
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/codex/l21-cocorahs-deps-qa-r1-20261230
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          . /etc/os-release
+          echo "harness=$GITHUB_SHA source=$SOURCE os=$ID-$VERSION_ID arch=$(uname -m) image=$ImageOS version=$ImageVersion"
+          test "$ID:$VERSION_ID:$(uname -m)" = ubuntu:26.04:x86_64
+
+      - name: Read the pushed harness and its pinned parent
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 3
+          sparse-checkout: |
+            .github
+            tests
+            scripts
+
+      - name: Select and verify only the production source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$SOURCE" HEAD
+          git diff --name-only "$SOURCE" HEAD | diff -u - <(printf '%s\n' \
+            .github/workflows/qa-cocorahs-deps-once-20261230.yml tests/qa_cocorahs_deps_once_20261230.py)
+          cp tests/qa_cocorahs_deps_once_20261230.py "$RUNNER_TEMP/check-deps.py"
+          git switch --detach "$SOURCE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse HEAD:.github/workflows)" = 5aa8d5deb53973c084a42a7940783de886e46c10
+          test -z "$(git status --porcelain)"
+          sha256sum -c <<'PINS'
+          8cafcfa09785a9cab2339a0b13cdf258ee05e59e870bc6ffc42b91d70a1e02df  .github/workflows/build-cocorahs-daily-precip-feed.yml
+          be638b860544817895bd37bce08b456fbf1191553a9872303938540b4478683a  tests/test_r_setup_hardening.py
+          8b795e95f6b173129bf2aa892fa6290b9c3f03c345d6df18328489d99c26288c  .github/actions/setup-r-hardened/action.yml
+          375ba4cb4f155d03d3d9b3d030f882b5878fcb3b2ff3b123b6b0419631a98ee3  scripts/configure_apt_mirror_order.sh
+          d4a4a0e8ab0c461d9461620e526aa8479e835bfa027e83a4511b4a17a61370f9  scripts/build_cocorahs_daily_precip_latest.R
+          PINS
+          echo "Verified source $(git rev-parse HEAD) and setup $(git rev-parse HEAD:.github/actions/setup-r-hardened/action.yml)"
+
+      - name: Use the production Ubuntu mirror order
+        run: sudo -n bash scripts/configure_apt_mirror_order.sh
+
+      - name: Set up production R
+        uses: ./.github/actions/setup-r-hardened
+
+      - name: Install only production system prerequisites
+        run: |
+          sudo -n apt-get update
+          sudo -n apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libxml2-dev
+          dpkg-query -W libcurl4-openssl-dev libssl-dev libxml2-dev
+
+      - name: Qualify real repositories and offline package loading
+        run: python3 -IBu "$RUNNER_TEMP/check-deps.py"
