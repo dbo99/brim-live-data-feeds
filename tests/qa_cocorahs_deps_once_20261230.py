@@ -35,7 +35,10 @@ class Tunnel(socketserver.StreamRequestHandler):
     def handle(self):
         self.request.settimeout(90)
         method, target, _ = self.rfile.readline(1024).split()
-        if method != b"CONNECT" or target not in (b"cloud.r-project.org:443", b"packagemanager.posit.co:443"):
+        # Posit serves Linux archives via its package service after a redirect.
+        if method != b"CONNECT" or target not in (
+            b"cloud.r-project.org:443", b"packagemanager.posit.co:443", b"rspm-sync.rstudio.com:443"
+        ):
             self.wfile.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
             return
         while self.rfile.readline(4096).strip():
