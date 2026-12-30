@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
+import subprocess
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
+from textwrap import dedent
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -56,7 +59,7 @@ EXPECTED_NORMALIZED_WORKFLOW_SHA256 = {
     "build-asos-awos-wind-latest.yml": "b566e6be7822e0e869d1efeb528d705424e37ac6cf0328f487a8b121ee2d3985",
     "build-cbrfc-major-water-supply-forecasts.yml": "d96d30dd4c09c6ea7c811ff6ef1e843aec5980efea8ddc2d7333cdb07733f18c",
     "build-cdec-reservoir-feed.yml": "41b4091cca96939194eae2536dc4d8deacc1fab01dc9b3f8abfb11fb18b3299e",
-    "build-cocorahs-daily-precip-feed.yml": "800d383be1413db8e33786c71252b1cf96e1aa35d66b62fa566c97a92ba214ed",
+    "build-cocorahs-daily-precip-feed.yml": "e9766eb4686be5b3c885afd9380e46b62c902cfe07eeffcb6778c6b107cbf48f",
     "build-delta-ops-daily-summary.yml": "332b842668e6fbe18be7e0cf583502d73d9482ec1475653018b2c1095f7794b3",
     "build-gfs-wind-latest.yml": "676b3991f739a59a565b75ee2f8c00ba40c15da56efbd6d1075af7ae15ad82f8",
     "build-hrrr-wind-latest.yml": "25f9f12fd076e51373cc2d7245399a532576be487b9b710e2954fee9158b8490",
@@ -201,6 +204,81 @@ def normalized_workflow_text(path: Path) -> str:
     if setup_count != 1:
         raise AssertionError(f"{path.name} has {setup_count} setup-R steps")
     return "".join(output)
+
+
+@unittest.skipUnless(shutil.which("Rscript"), "Rscript is required")
+class CoCoRaHSSetupTests(unittest.TestCase):
+    def test_missing_archive_and_load_check(self) -> None:
+        path = WORKFLOWS / "build-cocorahs-daily-precip-feed.yml"
+        steps = parse_jobs(path)["prepare-candidate"].steps
+        step = next(s for s in steps if s.name == "Install R packages")
+        self.assertIn("        shell: Rscript {0}", step.lines)
+        script = dedent("\n".join(step.lines[step.lines.index("        run: |") + 1 :]))
+        builder = (REPO / "scripts/build_cocorahs_daily_precip_latest.R").read_text()
+        declaration = next(s for s in builder.splitlines() if s.startswith("required_pkgs <-"))
+        self.assertIn(declaration, script)
+
+        # Real R installer, two file-only repositories. The primary index advertises
+        # a transitive dependency whose archive cannot be downloaded.
+        fixture = r"""
+setwd(tempdir())
+dir.create("lib")
+dir.create("mask")
+.libPaths(c("lib", "mask"))
+stopifnot(.libPaths()[1] == normalizePath("lib"))
+dir.create("primary/src/contrib", recursive = TRUE)
+for (pkg in c(required_pkgs, "fixtureArchive")) {
+  dir.create(file.path("mask", pkg))
+  writeLines(c(paste("Package:", pkg), "Version: 1.0", "Title: Offline Test",
+               "Description: Setup fixture.", "License: MIT", "Author: Fixture",
+               "Maintainer: Fixture <dev@example.invalid>",
+               if (pkg == "readr") "Imports: fixtureArchive"),
+             file.path("mask", pkg, "DESCRIPTION"))
+  file.create(file.path("mask", pkg, "NAMESPACE"))
+  setwd("mask")
+  utils::tar(paste0("../primary/src/contrib/", pkg, "_1.0.tar.gz"), pkg,
+             compression = "gzip", tar = "internal")
+  file.create(file.path(pkg, "dummy_for_check"))  # Hide installed host packages.
+  setwd("..")
+}
+stopifnot(!any(vapply(required_pkgs, requireNamespace, logical(1), quietly = TRUE)))
+tools::write_PACKAGES("primary/src/contrib", type = "source")
+dir.create("fallback")
+stopifnot(file.copy("primary/src", "fallback", recursive = TRUE))
+for (repo in broken) {
+  stopifnot(file.rename(file.path(repo, "src/contrib/fixtureArchive_1.0.tar.gz"),
+                        paste0(repo, ".held")))
+}
+Sys.setenv(RSPM = "https://packagemanager.posit.co/cran/__linux__/resolute/latest")
+install.packages <- function(pkgs, repos) {
+  mirror <- if (identical(repos, "https://cloud.r-project.org")) "primary" else {
+    stopifnot(identical(repos, Sys.getenv("RSPM")))
+    "fallback"
+  }
+  cat("REQUEST", mirror, pkgs, "\n")
+  utils::install.packages(pkgs, lib = .libPaths()[1], type = "source",
+                          repos = paste0("file://", normalizePath(mirror)))
+}
+"""
+        for broken, success in [('"primary"', True), ('c("primary", "fallback")', False)]:
+            with self.subTest(broken=broken):
+                # A second pass over a ready library must issue no install requests.
+                code = "\n".join([declaration, "broken <- " + broken, fixture, script, script])
+                result = subprocess.run(
+                    ["Rscript", "--vanilla", "-"], input=code, text=True,
+                    capture_output=True, timeout=90,
+                )
+                calls = [
+                    s.split()[1:] for s in result.stdout.splitlines() if s.startswith("REQUEST")
+                ]
+                packages = re.findall(r'"(\w+)"', declaration)
+                self.assertEqual(calls, [["primary", *packages], ["fallback", "readr"]], result.stderr)
+                self.assertIn("fixtureArchive", result.stderr)
+                if not success:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("readr", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class RSetupHardeningTests(unittest.TestCase):

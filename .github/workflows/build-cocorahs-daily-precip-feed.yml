@@ -56,10 +56,24 @@ jobs:
         if: steps.trigger.outputs.proceed == 'true'
         shell: Rscript {0}
         run: |
-          install.packages(
-            c("curl", "jsonlite", "lubridate", "tibble", "dplyr", "purrr", "readr"),
-            repos = "https://cloud.r-project.org"
-          )
+          options(warn = 1)  # Keep individual archive failures visible in the log.
+          required_pkgs <- c("curl", "jsonlite", "lubridate", "tibble", "dplyr", "purrr", "readr")
+          repos <- "https://cloud.r-project.org"
+          # setup-r supplies a public Posit repository for this runner.
+          rspm <- Sys.getenv("RSPM")
+          if (startsWith(rspm, "https://packagemanager.posit.co/cran/")) {
+            repos <- c(repos, rspm)
+          }
+
+          for (repo in repos) {
+            missing <- required_pkgs[!vapply(required_pkgs, requireNamespace, logical(1), quietly = TRUE)]
+            if (!length(missing)) break
+            message("Installing from ", repo, ": ", paste(missing, collapse = ", "))
+            install.packages(missing, repos = repo)
+          }
+
+          # install.packages can return normally after a partial failure.
+          for (pkg in required_pkgs) library(pkg, character.only = TRUE)
 
       - name: Build isolated CoCoRaHS candidate
         if: steps.trigger.outputs.proceed == 'true'
