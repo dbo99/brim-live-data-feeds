@@ -32,7 +32,7 @@ class FailureRecovery(unittest.TestCase):
         def identity(api, revision, subset):
             version = release if revision == historical else revision
             result = dict.fromkeys(subset, version)
-            if version in jobs.TERMINAL_RELEASES and version not in (jobs.PR124_SOURCE, jobs.PR128_SOURCE, jobs.PR130_SOURCE, jobs.PR131_SOURCE):
+            if version in jobs.TERMINAL_RELEASES and version not in jobs.PAGES_TERMINAL_RELEASES:
                 result[jobs.PAGES_HELPER] = None
             if revision == historical:
                 result.update(dict.fromkeys(changed, "e"*40))
@@ -99,6 +99,34 @@ class FailureRecovery(unittest.TestCase):
             self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
             changed.add(gate.WORKFLOW)
             self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
+
+    def test_pr134_reservoir_terminal_after_gate_and_helper_change(self):
+        # The event is a data-only descendant. Only the successor changes code.
+        historical, current = "a"*40, "b"*40
+        release = jobs.PR134_SOURCE
+        self.assertEqual(release, "d1a0dfddf52e71ab3df51db00b8a05866a501dec")
+        paths = jobs.SOURCE_PATHS + (jobs.PATHS["reservoir"], "scripts/build_cdec_reservoir_latest.R")
+        previous = dict.fromkeys((*gate.SOURCE, *paths), release)
+        successor = previous.copy()
+        successor["scripts/snow_pillow_daily_gate.py"] = current
+        successor["scripts/cdec_live_jobs.py"] = current
+        event = previous.copy()
+
+        def identity(api, revision, subset):
+            self.assertEqual(set(subset), set(previous))
+            if revision == historical:
+                return event
+            if revision == current:
+                return successor
+            return dict.fromkeys(subset, revision)
+
+        with patch.object(jobs, "source_identity", side_effect=identity):
+            self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
+            for restricted in ((), (jobs.PR131_SOURCE, jobs.PR130_SOURCE)):
+                self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths, releases=restricted))
+            for path in previous:
+                with self.subTest(path=path), patch.dict(event, {path: "e"*40}):
+                    self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
 
     def test_pr130_terminal_readback_keeps_owner_ticket_and_parent_checks(self):
         # An intervening data commit has the exact old executable tree. The

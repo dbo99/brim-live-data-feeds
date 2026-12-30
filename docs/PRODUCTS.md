@@ -528,8 +528,11 @@ ownership.
   with read access to the repository and the incumbent main history available locally.
   Before replacing authority, reconcile under the incumbent source, verify the
   returned four-file generation, provider state and terminal run, and fence
-  the transition. Recheck those bindings at installation. Begin on a later
-  Pacific day. The owner approves the successor source and standing clearance.
+  the transition. Recheck those bindings at installation. Normally begin on
+  a later Pacific day. Only a verified [same-day settlement](PUBLISHING_AND_OPERATIONS.md#swe-source-settlement)
+  may append a `/zero-v1-<sha256>` history binding to the slot grant and
+  begin on the settlement date. The owner approves the successor source
+  and standing clearance.
   Review the three NRCS preparation workflows together at a coordinated
   release. Bind standing SWE to the integrated source that contains those
   reviewed workflows. Queued first attempts may wait under the shared

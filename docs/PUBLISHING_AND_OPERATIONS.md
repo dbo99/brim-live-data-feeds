@@ -1003,16 +1003,36 @@ empty artifact evidence. Prior charges and restrictions remain in force.
 Use publication readback and each provider's included date and action to
 distinguish refreshed SNOTEL-SWE or CDEC-SWE from carried-forward data.
 
-SWE releases settle the outgoing standing authority against the last terminal
-run, the four-file Git generation and the protected CDEC outcome. Use the
-incumbent release verifier before switching source and recheck the boundary at
-cutover. The successor starts on a later Pacific day and uses the settled
-slot format `slots-v1/<first-date>/<reviewed-source>/<generation>/after-<run-id>`
-in `SWE_PROVIDER_CLEARANCE`. An old daily grant cannot authorize two slots.
-Close the prior source and every prior charge first. Check both soil peers'
-reviewed SWE workflow identities and restore matching clearances last.
-Keep original receipts in custody. Exact-ticket recovery and the shared
-publisher remain part of ordinary operation.
+### SWE source settlement
+
+Disable SWE only. Drain producers and their paired controllers without
+cancelling work. Reconcile every charge, the last terminal run, four-file
+generation and protected CDEC state under the incumbent clearance before
+switching source. Check both soil peers' reviewed workflow identities.
+The normal `review-checkpoint` path starts on a later Pacific day and uses
+`slots-v1/<first-date>/<reviewed-source>/<generation>/after-<run-id>` in
+`SWE_PROVIDER_CLEARANCE`.
+
+For an approved transition on the terminal run's Pacific completion date,
+use `review-checkpoint --same-day` while fenced. Append the returned
+`/zero-v1-<sha256>` field immediately after the run ID, before any existing
+decision suffix. This binds the date, generation and consecutive native
+run, source, job and build evidence through the settled run. The gate
+rechecks the prefix at that anchor, including events behind a future-start
+clearance. It reads back to a slot whose release plus the maximum build
+interval is no later than local midnight. A reservation touching that day
+rules out this option even with zero bytes, no publication or a previous
+evening's slot. Missing, conflicting or exhausted history cannot prove zero.
+The ordinary later-day route still requires its own full settlement.
+
+Recheck the fence, current history, source, generation and provider controls
+before installing. A changed boundary invalidates the proposal. While
+fenced, verify the integrated source, rebind the standing receive digest
+when enabled, install the matching clearance last and verify both values
+before restoring prior routes. Keep original receipts. Later runs spend
+normally across all routes. A verified older delivery rolls the history
+forward as usual. This option neither reopens a spent slot nor advances
+the separate later-day CDEC receive rule.
 
 <a id="scan-finite-hosted-commissioning-and-inactive-private-mode"></a>
 

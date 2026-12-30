@@ -125,6 +125,10 @@ def standing_bindings(raw):
 
 def checkpoint_fields(base):
     fields = base.split("/")
+    # The extension is part of the authority and publisher receipt digest.
+    # Older five-field readers fail closed on this form.
+    if len(fields) == 6:
+        require(re.fullmatch(r"zero-v1-[0-9a-f]{64}", fields.pop()), "Invalid SWE transition proof")
     require(len(fields) == 5 and fields[0] == "slots-v1"
             and re.fullmatch(r"after-[1-9][0-9]{0,19}", fields[4]),
             "Expected settled standing SWE authority")
@@ -655,13 +659,106 @@ def debit(window, stamp, prep, usage, physical):
     return end.astimezone(PACIFIC).date()
 
 
-def standing_generation(source, bootstrap, anchor_id, first, current, get, phase, *, release_head=None, checked=None):
-    """Reconcile backwards to the most recent delivery authenticated by this authority."""
+def standing_rows(get):
     page = get(f"actions/workflows/{SWE_ID}/runs?per_page=100")
     rows = sorted(page["workflow_runs"], key=lambda r: r["run_number"], reverse=True)
-    base, _ = standing_bindings(os.environ["SWE_CLEARANCE"])
     require(rows and len({r["id"] for r in rows}) == len(rows) == min(100, page["total_count"])
             and len({r["run_number"] for r in rows}) == len(rows), "Incomplete standing inventory")
+    return rows
+
+
+def terminal_stamp(run, expected, latest, head):
+    stamp = created_at(run)
+    require(run["run_number"] == expected and stamp <= latest and run["workflow_id"] == SWE_ID
+            and run["head_branch"] == "main" and run["run_attempt"] == 1
+            and run["status"] == "completed", "Unreconciled standing history")
+    git("merge-base", "--is-ancestor", run["head_sha"], head)
+    require(run["event"] in ("schedule", "workflow_dispatch") and run["path"] == WORKFLOW
+            and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID,
+            "Untrusted SWE history")
+    return stamp
+
+
+def terminal_jobs(run, get, head):
+    prep, pub = completed_jobs(run, get)
+    for job in (prep, pub):
+        numbers = [step["number"] for step in job["steps"]]
+        require(all(type(n) is int and n > 0 for n in numbers)
+                and numbers == sorted(set(numbers))
+                and all(step["status"] == "completed" for step in job["steps"]),
+                "Incomplete SWE terminal steps")
+    if prep["conclusion"] == "skipped" and run["event"] == "workflow_dispatch":
+        import pages_release_record as pages
+        import snow_pillow_publisher as snow
+        pages.verify_certification(Path.cwd(), snow, run, prep, pub, get, head)
+        return prep, pub, True
+    if skipped_acquisition(run, prep, pub):
+        artifacts = complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
+        require(not artifacts, "Conflicting evidence for previous unspent SWE run")
+        return prep, pub, True
+    return prep, pub, False
+
+
+def zero_binding(history, day, generation, head, get, before, *, incumbent=None):
+    """Bind only the settled prefix. Never count successor runs as part of this proof."""
+    midnight = datetime.combine(day, time.min, PACIFIC).astimezone(timezone.utc)
+    anchor = history[0]
+    finished = datetime.fromtimestamp(utc(anchor["updated_at"]), PACIFIC)
+    require(finished.date() == day and finished.timestamp() <= before.timestamp(),
+            "Wrong SWE transition day or overlapping anchor")
+    latest = before
+    evidence = []
+    usage, physical = {}, {}
+    reviewed = None
+    if incumbent:
+        _, reviewed, _, settled = checkpoint_fields(incumbent)
+    for index, run in enumerate(history):
+        stamp = terminal_stamp(run, anchor["run_number"] - index, latest, head)
+        latest = stamp
+        end = utc(run["updated_at"])
+        require(utc(run["created_at"]) <= end <= before.timestamp()
+                and run["conclusion"] in ("success", "failure", "skipped"),
+                "Incomplete SWE transition history")
+        row = [run[k] for k in ("id", "run_number", "head_sha", "event", "created_at",
+                               "updated_at", "conclusion")]
+        evidence.append(row)
+        window = opportunity(stamp)
+        # debit() requires start before release and duration under 24 elapsed
+        # hours. Reach a consecutive older slot beyond even that bound, not
+        # merely the first run completed yesterday (jobs can finish out of order).
+        if window.release + timedelta(days=1) <= midnight:
+            require(end < midnight.timestamp(), "Overlapping SWE history boundary")
+            return "zero-v1-" + hashlib.sha256(encode([str(day), generation, evidence])).hexdigest()
+
+        # At issuance, authenticate the incumbent suffix and its already settled
+        # source separately. A prior zero proof already pinned its exact prefix.
+        # On replay every historical commit is bound by the installed digest.
+        if incumbent and run["id"] == settled:
+            reviewed = run["head_sha"] if len(incumbent.split("/")) == 5 else None
+        if reviewed:
+            git("diff", "--quiet", reviewed, run["head_sha"], "--", *SOURCE)
+        git("diff", "--quiet", head, run["head_sha"], "--", WORKFLOW)
+        prep, pub, skipped = terminal_jobs(run, get, head)
+        row.extend([prep["id"], pub["id"], skipped])
+        if skipped:
+            require(not any(s["name"].startswith("CDEC terminal ") and s["conclusion"] == "success"
+                            for s in prep["steps"]), "Conflicting SWE terminal marker")
+        else:
+            # Even a failed reservation with no measured bytes spends the slot.
+            require(debit(window, stamp, prep, usage, physical) < day and window.day < day,
+                    "SWE transition day already charged")
+            build, = [step for step in prep["steps"] if step["name"] == BUILD]
+            require(build["conclusion"] in ("success", "failure") and utc(build["completed_at"]) <= end,
+                    "Conflicting SWE build evidence")
+            row.extend([build[k] for k in ("started_at", "completed_at", "conclusion")])
+    raise ValueError("Incomplete SWE transition interval")
+
+
+def standing_generation(source, bootstrap, anchor_id, first, current, get, phase, *,
+                        release_head=None, checked=None, settlement_rows=None):
+    """Reconcile backwards to the most recent delivery authenticated by this authority."""
+    base, _ = standing_bindings(os.environ["SWE_CLEARANCE"])
+    rows = settlement_rows if release_head and settlement_rows is not None else standing_rows(get)
     if rows[0]["id"] != current["id"] and phase != "publish":
         newer = [r for r in rows if r["run_number"] > current["run_number"]]
         require(release_head is None and newer and all(
@@ -690,41 +787,29 @@ def standing_generation(source, bootstrap, anchor_id, first, current, get, phase
         if not decision and not release_head and physical.get(physical_day, 0) >= 2:
             decision = "physical_limit"
         return generation, decision
-    for run in history:
-        stamp = created_at(run)
-        require(run["run_number"] == expected and stamp <= latest and run["workflow_id"] == SWE_ID
-                and run["head_branch"] == "main" and run["run_attempt"] == 1
-                and run["status"] == "completed", "Unreconciled standing history")
+    for index, run in enumerate(history):
+        stamp = terminal_stamp(run, expected, latest, head)
         expected -= 1
-        latest = stamp
-        git("merge-base", "--is-ancestor", run["head_sha"], head)
-        require(run["event"] in ("schedule", "workflow_dispatch") and run["path"] == WORKFLOW
-                and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID,
-                "Untrusted SWE history")
         if run["id"] == anchor_id:
-            require(stamp.astimezone(PACIFIC).date() < first and live_product == bootstrap
-                    and product_commit(bootstrap) == bootstrap
+            if len(base.split("/")) == 6:
+                # The first successor must have been created after the entire
+                # fence drained. A second review may have no successor yet.
+                before = datetime.now(timezone.utc) if release_head and index == 0 else latest
+                proof = zero_binding(history[index:], first, bootstrap, source, get, before)
+                require(base.endswith("/" + proof), "Changed SWE transition evidence")
+            else:
+                finished = datetime.fromtimestamp(utc(run["updated_at"]), PACIFIC)
+                require(stamp <= finished and finished.date() < first, "Wrong settled SWE checkpoint")
+            require(live_product == bootstrap and product_commit(bootstrap) == bootstrap
                     and run["conclusion"] in ("success", "failure", "skipped"),
                     "Wrong settled SWE checkpoint")
             return result()
+        latest = stamp
         require(not git("diff", "--name-only", source, run["head_sha"], "--", *SOURCE),
                 "Unreviewed post-checkpoint SWE execution")
-        prep, pub = completed_jobs(run, get)
-        for job in (prep, pub):
-            numbers = [step["number"] for step in job["steps"]]
-            require(all(type(n) is int and n > 0 for n in numbers)
-                    and numbers == sorted(set(numbers))
-                    and all(step["status"] == "completed" for step in job["steps"]),
-                    "Incomplete SWE terminal steps")
-        if prep["conclusion"] == "skipped" and run["event"] == "workflow_dispatch":
-            import pages_release_record as pages
-            import snow_pillow_publisher as snow
-            git("merge-base", "--is-ancestor", source, run["head_sha"])
-            pages.verify_certification(Path.cwd(), snow, run, prep, pub, get, head)
-            continue
-        if skipped_acquisition(run, prep, pub):
-            artifacts = complete(get(f"actions/runs/{run['id']}/artifacts?per_page=100"), "artifacts")
-            require(not artifacts, "Conflicting evidence for previous unspent SWE run")
+        git("merge-base", "--is-ancestor", source, run["head_sha"])
+        prep, pub, skipped = terminal_jobs(run, get, head)
+        if skipped:
             continue
         previous_slot = opportunity(stamp)
         require(previous_slot.day >= first, "Pre-term SWE spending")
@@ -806,8 +891,12 @@ def check_enabled(get):
     require(get(f"actions/workflows/{SWE_ID}")["state"] == "active", "SWE authority revoked")
 
 
-def review_checkpoint(get):
+def review_checkpoint(get, *, same_day=False):
     """Propose a boundary from the installed authority and authenticated terminal state."""
+    def fenced():
+        return get(f"actions/workflows/{SWE_ID}")["state"] == "disabled_manually"
+
+    require(not same_day or fenced(), "Fence SWE before same-day settlement")
     live = oid(get("git/ref/heads/main")["object"]["sha"])
     policy = get("actions/variables/SWE_PROVIDER_CLEARANCE")["value"]
     base, _ = standing_bindings(policy)
@@ -841,20 +930,31 @@ def review_checkpoint(get):
     available_evidence(store, tip, state, config["root"],
                        lambda owner, ticket: recorded_outcome(api, os.environ, owner, ticket),
                        config.get("swe410_release"))
-    generation, spent = standing_generation(source, bootstrap, anchor,
-                                            first, latest, get, "settle", release_head=live)
+    rows = standing_rows(get) if same_day else None
+    generation, spent = standing_generation(source, bootstrap, anchor, first, latest, get, "settle",
+                                            release_head=live, settlement_rows=rows)
+    completed = datetime.fromtimestamp(utc(latest["updated_at"]), PACIFIC).date()
+    transition = {}
+    if same_day:
+        require(rows[0] == latest, "SWE transition history moved")
+        proof = zero_binding(rows, completed, generation, live, get, datetime.now(timezone.utc),
+                             incumbent=base)
+        transition = dict(zero_binding=proof)
     require(get("git/ref/heads/main")["object"]["sha"] == live and store.tip() == tip
             and get("actions/variables/SWE_PROVIDER_CLEARANCE")["value"] == policy
             and json.loads(get("actions/variables/CDEC_LIVE_CONTROL")["value"]) == config
             and get("actions/variables/SCAN_PROVIDER_HOLD")["value"] == "false"
             and get(latest_path)["workflow_runs"] == [latest],
             "SWE release boundary moved")
+    if same_day:
+        require(standing_rows(get) == rows and fenced() and datetime.now(PACIFIC).date() == completed,
+                "SWE transition history, fence or day changed")
     return dict(through_run=latest["id"], through_number=latest["run_number"], last_good=generation,
                 latest_slot=opportunity(created_at(latest)).key,
                 slot_spent=None if latest["id"] == anchor else bool(spent),
                 protected_tip=tip, incumbent_source=source,
-                earliest_first_day=str(datetime.fromisoformat(latest["updated_at"].replace("Z", "+00:00"))
-                                       .astimezone(PACIFIC).date() + timedelta(days=1)))
+                earliest_first_day=str(completed if same_day else completed + timedelta(days=1)),
+                **transition)
 
 
 def report(message):
@@ -996,7 +1096,7 @@ def main(phase):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["review-checkpoint"]:
-        print(json.dumps(review_checkpoint(github), indent=2))
+    if sys.argv[1:] in (["review-checkpoint"], ["review-checkpoint", "--same-day"]):
+        print(json.dumps(review_checkpoint(github, same_day=len(sys.argv) == 3), indent=2))
     else:
         main(sys.argv[1])
