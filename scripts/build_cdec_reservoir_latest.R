@@ -311,6 +311,28 @@ pt_num <- function(x) {
   suppressWarnings(as.numeric(x))
 }
 
+# Storage is an unsigned quantity. The general numeric helper also handles
+# signed changes and punctuation and must not salvage digits from a bad reading.
+pt_storage_af <- function(cell) {
+  token <- trimws(sub("(?<![A-Za-z])AF$", "", trimws(cell), ignore.case = TRUE, perl = TRUE))
+  missing <- is.na(token) || toupper(token) %in% c("", ".", "M", "NA", "N/A", "NULL", "MISSING") ||
+    grepl("^-+$", token)
+  if (missing) return(list(value = NA_real_, reason = NA_character_))
+
+  number <- "^[+-]?(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\\.[0-9]*)?|\\.[0-9]+)$"
+  value <- suppressWarnings(as.numeric(gsub(",", "", token, fixed = TRUE)))
+  reason <- if (is.infinite(value) || is.nan(value)) {
+    "nonfinite"
+  } else if (!grepl(number, token, perl = TRUE) || !is.finite(value)) {
+    "nonnumeric"
+  } else if (value < 0) {
+    "negative"
+  } else {
+    NA_character_
+  }
+  list(value = if (is.na(reason)) value else NA_real_, reason = reason)
+}
+
 pt_force_utf8 <- function(x) {
   ## Some CNRFC product pages include bytes that are not valid UTF-8.  Those
   ## bytes can trigger errors such as "invalid multibyte string" when stringr,
@@ -544,6 +566,7 @@ pt_empty_cnrfc_fallback_storage <- function() {
     cdec_id = character(),
     cnrfc_obs_id_effective = character(),
     cnrfc_fallback_storage_af = numeric(),
+    fallback_exclusion = character(),
     cnrfc_fallback_elevation_ft = numeric(),
     cnrfc_fallback_pct_capacity = numeric(),
     cnrfc_fallback_obs_datetime_display = character(),
@@ -572,7 +595,7 @@ pt_parse_cnrfc_observed_storage <- function(html, cdec_id, cnrfc_id, source_url)
     "([0-9]{1,2}/[0-9]{1,2}/[0-9]{4})\\s+at\\s+",
     "([0-9]{1,2}:[0-9]{2}\\s+[AP]M)(?:\\s+(PST|PDT))?\\s*:\\s*",
     "([0-9,.-]+)\\s*(?:Ft|Feet)\\s*\\|\\s*",
-    "([0-9,.-]+)\\s*(?:Ac-?Ft|AF)\\s*",
+    "([^|\\s]+?)\\s*(?:Ac-?Ft|AF)\\b\\s*",
     "(?:\\|\\s*([0-9,.-]+)\\s*%\\s*(?:Total\\s+)?Capacity)?"
   )
 
@@ -597,20 +620,21 @@ pt_parse_cnrfc_observed_storage <- function(html, cdec_id, cnrfc_id, source_url)
   dt_for_parse <- paste(stringr::str_squish(m[, 2]), stringr::str_squish(m[, 3]))
   dt_pacific <- suppressWarnings(lubridate::mdy_hm(dt_for_parse, tz = "America/Los_Angeles"))
 
-  storage_af <- pt_num(m[, 6])
+  reading <- pt_storage_af(m[, 6])
   elevation_ft <- pt_num(m[, 5])
   pct_capacity <- pt_num(m[, 7])
 
-  if (is.na(storage_af)) {
+  if (is.na(reading$value) && is.na(reading$reason)) {
     return(pt_empty_cnrfc_fallback_storage())
   }
 
   tibble::tibble(
     cdec_id = cdec_id,
     cnrfc_obs_id_effective = cnrfc_id,
-    cnrfc_fallback_storage_af = storage_af,
+    cnrfc_fallback_storage_af = reading$value,
+    fallback_exclusion = reading$reason,
     cnrfc_fallback_elevation_ft = elevation_ft,
-    cnrfc_fallback_pct_capacity = pct_capacity,
+    cnrfc_fallback_pct_capacity = if (is.na(reading$value)) NA_real_ else pct_capacity,
     cnrfc_fallback_obs_datetime_display = dt_display,
     cnrfc_fallback_obs_datetime_utc = dplyr::if_else(
       !is.na(dt_pacific),
@@ -623,8 +647,10 @@ pt_parse_cnrfc_observed_storage <- function(html, cdec_id, cnrfc_id, source_url)
       NA_real_
     ),
     cnrfc_fallback_source_url = source_url,
-    cnrfc_fallback_status = "CNRFC observed/current reservoir fallback storage available.",
-    cnrfc_fallback_note = "Used only because CDEC latest and CDEC RES daily storage were both missing for this feature."
+    cnrfc_fallback_status = if (is.na(reading$value)) "Invalid fallback storage withheld" else
+      "CNRFC observed/current reservoir fallback storage available.",
+    cnrfc_fallback_note = if (is.na(reading$value)) reading$reason else
+      "Used only because CDEC latest and CDEC RES daily storage were both missing for this feature."
   )
 }
 
@@ -855,8 +881,8 @@ pt_extract_html_rows <- function(html) {
     }
 
     cells <- cell_matches[, 2]
-    cells <- pt_strip_html(cells)
-    cells[nzchar(cells)]
+    # Preserve empty columns. A missing measurement must not shift change into storage.
+    pt_strip_html(cells)
   })
 }
 
@@ -879,10 +905,9 @@ pt_parse_getall_storage <- function(html) {
   cell_rows <- pt_extract_html_rows(html)
 
   for (cells in cell_rows) {
-    cells <- cells[nzchar(cells)]
-
-    if (length(cells) == 1 && pt_is_basin_header(cells[1])) {
-      current_basin <- stringr::str_to_title(cells[1])
+    nonempty <- cells[nzchar(cells)]
+    if (length(nonempty) == 1 && pt_is_basin_header(nonempty[1])) {
+      current_basin <- stringr::str_to_title(nonempty[1])
       next
     }
 
@@ -897,15 +922,18 @@ pt_parse_getall_storage <- function(html) {
 
       is_station_row <- grepl("^[A-Z0-9]{2,5}$", cdec_id) &&
         grepl("^\\d{2}/\\d{2}/\\d{4}\\s+\\d{2}:\\d{2}$", dt_txt) &&
-        grepl("AF", value_txt, ignore.case = TRUE)
+        grepl("AF$", value_txt, ignore.case = TRUE)
 
       if (is_station_row) {
+        reading <- pt_storage_af(value_txt)
         out[[length(out) + 1]] <- tibble::tibble(
           cdec_station_name_latest = stringr::str_squish(station_name),
           cdec_id = cdec_id,
           elevation_ft_latest = pt_num(elev_txt),
           obs_datetime_cdec_display = dt_txt,
-          storage_af = pt_num(value_txt),
+          storage_af = reading$value,
+          latest_exclusion = reading$reason,
+          latest_gap = is.na(pt_num(value_txt)),
           cdec_basin_latest_table = current_basin
         )
       }
@@ -931,19 +959,22 @@ pt_parse_getall_storage <- function(html) {
     "([A-Z0-9]{2,5})\\s+",                # CDEC ID
     "(-?\\d{1,5})'?\\s+",                # elevation
     "(\\d{2}/\\d{2}/\\d{4}\\s+\\d{2}:\\d{2})\\s+", # datetime
-    "([0-9,.-]+)\\s+AF\\s*$"             # storage AF
+    "(\\S+)\\s+AF\\s*$"             # storage AF
   )
 
   for (line in lines) {
     m <- stringr::str_match(line, row_pattern)
 
     if (!all(is.na(m))) {
+      reading <- pt_storage_af(m[, 6])
       out[[length(out) + 1]] <- tibble::tibble(
         cdec_station_name_latest = stringr::str_squish(m[, 2]),
         cdec_id = toupper(stringr::str_squish(m[, 3])),
         elevation_ft_latest = pt_num(m[, 4]),
         obs_datetime_cdec_display = stringr::str_squish(m[, 5]),
-        storage_af = pt_num(m[, 6]),
+        storage_af = reading$value,
+        latest_exclusion = reading$reason,
+        latest_gap = is.na(pt_num(m[, 6])),
         cdec_basin_latest_table = current_basin
       )
       next
@@ -975,6 +1006,8 @@ pt_empty_latest_storage_tbl <- function() {
     elevation_ft_latest = numeric(),
     obs_datetime_cdec_display = character(),
     storage_af = numeric(),
+    latest_exclusion = character(),
+    latest_gap = logical(),
     cdec_basin_latest_table = character()
   )
 }
@@ -986,9 +1019,13 @@ pt_empty_res_daily_tbl <- function() {
     capacity_af_res = numeric(),
     midnight_elevation_ft = numeric(),
     midnight_storage_af = numeric(),
+    midnight_exclusion = character(),
+    midnight_gap = logical(),
     midnight_storage_change_af = numeric(),
     midnight_pct_capacity = numeric(),
     midnight_avg_storage_af = numeric(),
+    average_exclusion = character(),
+    prior_exclusion = character(),
     midnight_pct_average = numeric(),
     midnight_outflow_cfs = numeric(),
     midnight_inflow_cfs = numeric(),
@@ -1014,10 +1051,9 @@ pt_parse_res_daily_report <- function(html, source_url = cdec_res_daily_url) {
   cell_rows <- pt_extract_html_rows(html)
 
   for (cells in cell_rows) {
-    cells <- cells[nzchar(cells)]
-
-    if (length(cells) == 1 && pt_is_basin_header(cells[1])) {
-      current_basin <- stringr::str_to_title(cells[1])
+    nonempty <- cells[nzchar(cells)]
+    if (length(nonempty) == 1 && pt_is_basin_header(nonempty[1])) {
+      current_basin <- stringr::str_to_title(nonempty[1])
       next
     }
 
@@ -1030,8 +1066,12 @@ pt_parse_res_daily_report <- function(html, source_url = cdec_res_daily_url) {
         !grepl("STAID|RESERVOIR", cdec_id, ignore.case = TRUE)
 
       if (is_station_row) {
-        midnight_storage_af <- pt_num(cells[5])
+        reading <- pt_storage_af(cells[5])
+        average <- pt_storage_af(cells[8])
+        prior <- pt_storage_af(cells[12])
+        midnight_storage_af <- reading$value
         status <- dplyr::case_when(
+          !is.na(reading$reason) ~ "Invalid CDEC RES daily midnight storage withheld.",
           !is.na(midnight_storage_af) ~ "CDEC RES daily midnight storage available.",
           TRUE ~ "CDEC RES daily report row present, but midnight storage is not reported."
         )
@@ -1042,13 +1082,18 @@ pt_parse_res_daily_report <- function(html, source_url = cdec_res_daily_url) {
           capacity_af_res = pt_num(cells[3]),
           midnight_elevation_ft = pt_num(cells[4]),
           midnight_storage_af = midnight_storage_af,
-          midnight_storage_change_af = pt_num(cells[6]),
-          midnight_pct_capacity = pt_num(cells[7]),
-          midnight_avg_storage_af = pt_num(cells[8]),
-          midnight_pct_average = pt_num(cells[9]),
+          midnight_exclusion = reading$reason,
+          midnight_gap = is.na(pt_num(cells[5])),
+          midnight_storage_change_af = if (is.na(midnight_storage_af)) NA_real_ else pt_num(cells[6]),
+          midnight_pct_capacity = if (is.na(midnight_storage_af)) NA_real_ else pt_num(cells[7]),
+          midnight_avg_storage_af = average$value,
+          average_exclusion = average$reason,
+          midnight_pct_average = if (is.na(midnight_storage_af) || is.na(average$value) ||
+                                     average$value == 0) NA_real_ else pt_num(cells[9]),
           midnight_outflow_cfs = pt_num(cells[10]),
           midnight_inflow_cfs = pt_num(cells[11]),
-          midnight_storage_year_ago_af = pt_num(cells[12]),
+          midnight_storage_year_ago_af = prior$value,
+          prior_exclusion = prior$reason,
           midnight_basin_res_table = current_basin,
           midnight_report_source_url = source_url,
           midnight_data_status = status
@@ -1158,7 +1203,6 @@ if (nrow(storage_tbl) > 0 && all(is.na(storage_tbl$storage_af))) {
     "CDEC latest storage rows were parsed, but storage_af is NA for every row. ",
     "Continuing with daily RES report only if available."
   )
-  storage_tbl <- pt_empty_latest_storage_tbl()
 }
 
 ## Daily RES summary ending at midnight.  This is not live, but it provides a
@@ -1318,6 +1362,10 @@ cnrfc_fallback_candidates <- station_index |>
     )
   ) |>
   dplyr::filter(
+    # Preserve the previous missing-input gate. Withholding a parsed number
+    # cannot by itself authorize a new fallback request.
+    dplyr::coalesce(.data$latest_gap, TRUE),
+    dplyr::coalesce(.data$midnight_gap, TRUE),
     is.na(.data$storage_af),
     is.na(.data$midnight_storage_af),
     .data$has_cnrfc_obs,
@@ -1340,6 +1388,15 @@ cnrfc_fallback_storage_tbl <- pt_fetch_cnrfc_fallback_storage_tbl(
 message("CNRFC fallback storage rows parsed: ", sum(!is.na(cnrfc_fallback_storage_tbl$cnrfc_fallback_storage_af)))
 
 # ---- 6. Join storage to station index --------------------------------------
+
+withheld_storage <- dplyr::bind_rows(
+  dplyr::transmute(storage_tbl, cdec_id, source = "cdec_latest", reason = latest_exclusion),
+  dplyr::transmute(midnight_tbl, cdec_id, source = "cdec_midnight_daily", reason = midnight_exclusion),
+  dplyr::transmute(midnight_tbl, cdec_id, source = "midnight_avg_storage_af", reason = average_exclusion),
+  dplyr::transmute(midnight_tbl, cdec_id, source = "midnight_storage_year_ago_af", reason = prior_exclusion),
+  dplyr::transmute(cnrfc_fallback_storage_tbl, cdec_id, source = "cnrfc_observed_fallback", reason = fallback_exclusion)
+) |>
+  dplyr::filter(!is.na(.data$reason))
 
 latest_tbl <- station_index |>
   dplyr::left_join(storage_tbl, by = "cdec_id") |>
@@ -1481,13 +1538,17 @@ latest_tbl <- station_index |>
         100 * .data$cnrfc_fallback_storage_af / .data$capacity_af,
       TRUE ~ NA_real_
     ),
-    display_obs_age_hours = dplyr::coalesce(
-      .data$obs_age_hours,
-      .data$cnrfc_fallback_obs_age_hours
+    # The daily row has no parsed observation instant. Never borrow the
+    # sensor timestamp for a daily value or an unavailable measurement.
+    display_obs_age_hours = dplyr::case_when(
+      .data$has_latest_storage ~ .data$obs_age_hours,
+      .data$has_cnrfc_fallback_storage ~ .data$cnrfc_fallback_obs_age_hours,
+      TRUE ~ NA_real_
     ),
-    display_obs_datetime_utc = dplyr::coalesce(
-      .data$obs_datetime_utc,
-      .data$cnrfc_fallback_obs_datetime_utc
+    display_obs_datetime_utc = dplyr::case_when(
+      .data$has_latest_storage ~ .data$obs_datetime_utc,
+      .data$has_cnrfc_fallback_storage ~ .data$cnrfc_fallback_obs_datetime_utc,
+      TRUE ~ NA_character_
     ),
     display_obs_datetime_source = dplyr::case_when(
       .data$has_latest_storage ~ "CDEC latest sensor-15",
@@ -1500,7 +1561,12 @@ latest_tbl <- station_index |>
     source_url = cdec_getall_url,
     obs_stale_12h = !is.na(.data$display_obs_age_hours) & .data$display_obs_age_hours > 12,
     obs_stale_24h = !is.na(.data$display_obs_age_hours) & .data$display_obs_age_hours > 24,
+    storage_withheld = .data$cdec_id %in% withheld_storage$cdec_id,
     data_quality_note_live = dplyr::case_when(
+      .data$storage_withheld & !.data$has_storage_value ~
+        "Invalid storage withheld. No current storage value available.",
+      !is.na(.data$latest_exclusion) & .data$has_midnight_storage ~
+        "Invalid latest storage withheld. Using CDEC RES daily midnight storage.",
       .data$has_cnrfc_fallback_storage ~
         "CDEC latest and CDEC RES daily storage are not available; using CNRFC observed/current reservoir storage fallback.",
       !.data$has_storage_value & .data$has_any_cnrfc_product ~
@@ -1515,7 +1581,7 @@ latest_tbl <- station_index |>
         "CDEC provisional latest storage observation."
     )
   ) |>
-  dplyr::filter(.data$has_storage_value | .data$has_any_cnrfc_product) |>
+  dplyr::filter(.data$has_storage_value | .data$has_any_cnrfc_product | .data$storage_withheld) |>
   dplyr::select(
     dplyr::any_of(c(
       "cdec_id",
@@ -1690,6 +1756,8 @@ summary_obj <- list(
   source = cdec_getall_url,
   daily_source = cdec_res_daily_url,
   station_index_rows = nrow(station_index),
+  withheld_storage = withheld_storage,
+  output_features_with_storage = sum(latest_tbl$has_storage_value),
   cdec_storage_rows_parsed = nrow(storage_tbl),
   cdec_storage_rows_with_storage = sum(!is.na(storage_tbl$storage_af)),
   cdec_res_daily_rows_parsed = nrow(midnight_tbl),

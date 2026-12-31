@@ -127,8 +127,12 @@ ownership.
   hours. BRIM renders these as caution and stale states.
 - **Fallback:** Display priority is CDEC latest, then CDEC daily-midnight
   storage, then selective CNRFC observed/current fallback. Missing is not
-  treated as zero.
-- **QA/empty policy:** The producer requires a minimum parsed latest-row count
+  treated as zero. Screen each storage reading before selection. Keep finite,
+  nonnegative acre-feet, including zero and above-capacity observations.
+  Withholding a value never expands the selective fallback request list.
+  Retain affected stations and independent observations even when no display
+  value survives. The summary reports exclusions and counts usable storage.
+- **QA/empty policy:** The producer requires a minimum usable latest-row count
   unless degraded publication is explicitly enabled. If neither latest nor
   daily storage yields usable values, the build stops.
 - **Attribution:** California DWR/CDEC, CNRFC, USACE, and source URLs carried in
