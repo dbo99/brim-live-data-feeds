@@ -40,8 +40,8 @@
     "expire_after_hours": 24,
     "valid_tolerance_hours": 3
   },
-  "cycle_time_utc": "2027-01-01T06:00:00Z",
-  "retrieval_time_utc": "2027-01-01T09:46:44Z",
+  "cycle_time_utc": "2027-01-01T18:00:00Z",
+  "retrieval_time_utc": "2027-01-01T21:23:11Z",
   "publication_time_utc": null,
   "target_count": 82,
   "diagnostics": {
@@ -51,6 +51,1582 @@
     "complete_bundle_validated": true
   },
   "targets": [
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-01T19:00:00Z",
+      "valid_from_utc": "2027-01-01T16:00:00Z",
+      "valid_through_utc": "2027-01-01T22:00:00Z",
+      "lead_hours": 1,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f001.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f001.co.grib2.idx",
+      "inventory_record": "131:133099073:d=2027010118:SNOWLVL:0 m above mean sea level:1 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f001_9a8f44d948c9.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "9a8f44d948c932282500e34ee563aca1730656fa25ad1407413999fce1418abb",
+      "bytes": 470117,
+      "feature_count": 78,
+      "contour_levels_ft_msl": [
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 4056
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.08733,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-02T00:00:00Z",
+      "valid_from_utc": "2027-01-01T21:00:00Z",
+      "valid_through_utc": "2027-01-02T03:00:00Z",
+      "lead_hours": 6,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f006.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f006.co.grib2.idx",
+      "inventory_record": "181:159419986:d=2027010118:SNOWLVL:0 m above mean sea level:6 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f006_ddb2403f6ffd.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "ddb2403f6ffdb6a3709c25026e2d512b5e86698fee6e55d3feb0294a2cda976a",
+      "bytes": 419459,
+      "feature_count": 73,
+      "contour_levels_ft_msl": [
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 4000
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.01424,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-02T06:00:00Z",
+      "valid_from_utc": "2027-01-02T03:00:00Z",
+      "valid_through_utc": "2027-01-02T09:00:00Z",
+      "lead_hours": 12,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f012.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f012.co.grib2.idx",
+      "inventory_record": "183:163627050:d=2027010118:SNOWLVL:0 m above mean sea level:12 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f012_7e7704e6af9b.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "7e7704e6af9bb93813fe6dded89ef88ac2396543b238c982222c9688525c7d80",
+      "bytes": 428775,
+      "feature_count": 82,
+      "contour_levels_ft_msl": [
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3648
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.10564,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-02T12:00:00Z",
+      "valid_from_utc": "2027-01-02T09:00:00Z",
+      "valid_through_utc": "2027-01-02T15:00:00Z",
+      "lead_hours": 18,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f018.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f018.co.grib2.idx",
+      "inventory_record": "186:169875425:d=2027010118:SNOWLVL:0 m above mean sea level:18 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f018_3a360f3d8d61.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "3a360f3d8d61340f8f3fcbbcf63cc877345f89dc99a2966862e01b1f2f9cf0f1",
+      "bytes": 382307,
+      "feature_count": 78,
+      "contour_levels_ft_msl": [
+        1000,
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3456
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.00336,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-02T18:00:00Z",
+      "valid_from_utc": "2027-01-02T15:00:00Z",
+      "valid_through_utc": "2027-01-02T21:00:00Z",
+      "lead_hours": 24,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f024.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f024.co.grib2.idx",
+      "inventory_record": "184:168489182:d=2027010118:SNOWLVL:0 m above mean sea level:24 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f024_625ca65d8be4.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "625ca65d8be4a40c74e3eabbd663debc55d8414912debecc0bd230fed0276d8f",
+      "bytes": 480275,
+      "feature_count": 98,
+      "contour_levels_ft_msl": [
+        1000,
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3448
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.04686,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-03T00:00:00Z",
+      "valid_from_utc": "2027-01-02T21:00:00Z",
+      "valid_through_utc": "2027-01-03T03:00:00Z",
+      "lead_hours": 30,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f030.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f030.co.grib2.idx",
+      "inventory_record": "187:173844684:d=2027010118:SNOWLVL:0 m above mean sea level:30 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f030_8d15ed591e91.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "8d15ed591e915101dc6a79126515e83fef1e8902f8afafc1db5de493daffff62",
+      "bytes": 461055,
+      "feature_count": 66,
+      "contour_levels_ft_msl": [
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3744
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.05552,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-03T06:00:00Z",
+      "valid_from_utc": "2027-01-03T03:00:00Z",
+      "valid_through_utc": "2027-01-03T09:00:00Z",
+      "lead_hours": 36,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f036.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f036.co.grib2.idx",
+      "inventory_record": "185:170231614:d=2027010118:SNOWLVL:0 m above mean sea level:36 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f036_99adc7812f89.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "99adc7812f89f53534c94e1b58ad70bc41e67f12cfff424d6421e8dee80d5d4d",
+      "bytes": 546494,
+      "feature_count": 108,
+      "contour_levels_ft_msl": [
+        1000,
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3656
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.13399,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-03T12:00:00Z",
+      "valid_from_utc": "2027-01-03T09:00:00Z",
+      "valid_through_utc": "2027-01-03T15:00:00Z",
+      "lead_hours": 42,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f042.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f042.co.grib2.idx",
+      "inventory_record": "170:154318493:d=2027010118:SNOWLVL:0 m above mean sea level:42 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f042_86ab672e20c4.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "86ab672e20c45b4a36aaabb58bec551b71faa5ce7f395aac4fa69617fe67153a",
+      "bytes": 511325,
+      "feature_count": 103,
+      "contour_levels_ft_msl": [
+        1000,
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3560
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.13046,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-03T18:00:00Z",
+      "valid_from_utc": "2027-01-03T15:00:00Z",
+      "valid_through_utc": "2027-01-03T21:00:00Z",
+      "lead_hours": 48,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f048.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f048.co.grib2.idx",
+      "inventory_record": "168:153095129:d=2027010118:SNOWLVL:0 m above mean sea level:48 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f048_6c0db08b31e3.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "6c0db08b31e3f8802133a9e463ee419251f4ce23a08d02d44149f275ce0cbdcd",
+      "bytes": 588258,
+      "feature_count": 134,
+      "contour_levels_ft_msl": [
+        1000,
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3496
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.01833,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-04T00:00:00Z",
+      "valid_from_utc": "2027-01-03T21:00:00Z",
+      "valid_through_utc": "2027-01-04T03:00:00Z",
+      "lead_hours": 54,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f054.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f054.co.grib2.idx",
+      "inventory_record": "108:91615995:d=2027010118:SNOWLVL:0 m above mean sea level:54 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f054_14a2576383fe.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "14a2576383fe8f45496930effe66f3010b1956d12bee46a607775aa4b6cf1b6e",
+      "bytes": 380253,
+      "feature_count": 63,
+      "contour_levels_ft_msl": [
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3432
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.11439,
+        -112,
+        44.47045
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-04T06:00:00Z",
+      "valid_from_utc": "2027-01-04T03:00:00Z",
+      "valid_through_utc": "2027-01-04T09:00:00Z",
+      "lead_hours": 60,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f060.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f060.co.grib2.idx",
+      "inventory_record": "63:62592969:d=2027010118:SNOWLVL:0 m above mean sea level:60 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f060_46765f60e07d.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "46765f60e07da4284e6902331c834cee50def05705aebe1ce0ccb34b01ead6b1",
+      "bytes": 434142,
+      "feature_count": 67,
+      "contour_levels_ft_msl": [
+        1000,
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3432
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.05049,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-04T12:00:00Z",
+      "valid_from_utc": "2027-01-04T09:00:00Z",
+      "valid_through_utc": "2027-01-04T15:00:00Z",
+      "lead_hours": 66,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f066.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f066.co.grib2.idx",
+      "inventory_record": "65:66411938:d=2027010118:SNOWLVL:0 m above mean sea level:66 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f066_fffa4390ebd4.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "fffa4390ebd4d6480506cb833a06d764bb85a7f2c24c3e5ed25366f5a0763ca9",
+      "bytes": 548246,
+      "feature_count": 103,
+      "contour_levels_ft_msl": [
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3488
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.07213,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-04T18:00:00Z",
+      "valid_from_utc": "2027-01-04T15:00:00Z",
+      "valid_through_utc": "2027-01-04T21:00:00Z",
+      "lead_hours": 72,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f072.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f072.co.grib2.idx",
+      "inventory_record": "63:64496025:d=2027010118:SNOWLVL:0 m above mean sea level:72 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f072_5d34af309f84.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "5d34af309f8496165ed70a0e0ecebb93dfbfcfa0ae8cd34c5b2268374f3a3420",
+      "bytes": 595210,
+      "feature_count": 120,
+      "contour_levels_ft_msl": [
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3664
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.08228,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-05T00:00:00Z",
+      "valid_from_utc": "2027-01-04T21:00:00Z",
+      "valid_through_utc": "2027-01-05T03:00:00Z",
+      "lead_hours": 78,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f078.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f078.co.grib2.idx",
+      "inventory_record": "65:66132575:d=2027010118:SNOWLVL:0 m above mean sea level:78 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f078_7345dfc1a7b1.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "7345dfc1a7b1d0fb74f8e42ea5aee465860ace076f612ef4a8470338949a444d",
+      "bytes": 610778,
+      "feature_count": 122,
+      "contour_levels_ft_msl": [
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3632
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.04978,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-05T06:00:00Z",
+      "valid_from_utc": "2027-01-05T03:00:00Z",
+      "valid_through_utc": "2027-01-05T09:00:00Z",
+      "lead_hours": 84,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f084.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f084.co.grib2.idx",
+      "inventory_record": "59:58808260:d=2027010118:SNOWLVL:0 m above mean sea level:84 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f084_c82935abd31a.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "c82935abd31a19e93de7ede944ed7a60e080b07fed3eb6d48c365e8b5667fb9e",
+      "bytes": 263931,
+      "feature_count": 18,
+      "contour_levels_ft_msl": [
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3376
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.00214,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-05T12:00:00Z",
+      "valid_from_utc": "2027-01-05T09:00:00Z",
+      "valid_through_utc": "2027-01-05T15:00:00Z",
+      "lead_hours": 90,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f090.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f090.co.grib2.idx",
+      "inventory_record": "59:59027581:d=2027010118:SNOWLVL:0 m above mean sea level:90 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f090_0290e5bc34ff.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "0290e5bc34ff052020a666796523d2a719d631c0af18b5a1f794e4551061492f",
+      "bytes": 262488,
+      "feature_count": 23,
+      "contour_levels_ft_msl": [
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3296
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.08623,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-05T18:00:00Z",
+      "valid_from_utc": "2027-01-05T15:00:00Z",
+      "valid_through_utc": "2027-01-05T21:00:00Z",
+      "lead_hours": 96,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f096.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f096.co.grib2.idx",
+      "inventory_record": "56:55627816:d=2027010118:SNOWLVL:0 m above mean sea level:96 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f096_6c9d5506c60b.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "6c9d5506c60bcc84d11a835181b6cd5e19ebae9b0149f52e5811f306cc1072cb",
+      "bytes": 235867,
+      "feature_count": 19,
+      "contour_levels_ft_msl": [
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3296
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.23273,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-06T00:00:00Z",
+      "valid_from_utc": "2027-01-05T21:00:00Z",
+      "valid_through_utc": "2027-01-06T03:00:00Z",
+      "lead_hours": 102,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f102.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f102.co.grib2.idx",
+      "inventory_record": "59:59452464:d=2027010118:SNOWLVL:0 m above mean sea level:102 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f102_ed8af09a0c21.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "ed8af09a0c2180d4a3a4020e35221047675a21d5710ec10a5992a352995e3c59",
+      "bytes": 236354,
+      "feature_count": 30,
+      "contour_levels_ft_msl": [
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3536
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.13785,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-06T06:00:00Z",
+      "valid_from_utc": "2027-01-06T03:00:00Z",
+      "valid_through_utc": "2027-01-06T09:00:00Z",
+      "lead_hours": 108,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f108.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f108.co.grib2.idx",
+      "inventory_record": "56:55055947:d=2027010118:SNOWLVL:0 m above mean sea level:108 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f108_5d432ad19661.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "5d432ad19661aafad5e3a9887cb2ff5402181d6b7208ccc4d9dad652c4968892",
+      "bytes": 235185,
+      "feature_count": 25,
+      "contour_levels_ft_msl": [
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3400
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.1238,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-06T12:00:00Z",
+      "valid_from_utc": "2027-01-06T09:00:00Z",
+      "valid_through_utc": "2027-01-06T15:00:00Z",
+      "lead_hours": 114,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f114.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f114.co.grib2.idx",
+      "inventory_record": "59:59482826:d=2027010118:SNOWLVL:0 m above mean sea level:114 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f114_ce51f1d54069.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "ce51f1d54069dd3986139a618c51aad1336b3fbf2a0e95a88608d6d295e9882f",
+      "bytes": 246327,
+      "feature_count": 27,
+      "contour_levels_ft_msl": [
+        4000,
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3312
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.12491,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-06T18:00:00Z",
+      "valid_from_utc": "2027-01-06T15:00:00Z",
+      "valid_through_utc": "2027-01-06T21:00:00Z",
+      "lead_hours": 120,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f120.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f120.co.grib2.idx",
+      "inventory_record": "56:56478699:d=2027010118:SNOWLVL:0 m above mean sea level:120 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f120_8899062f8c65.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "8899062f8c6502222bc6861e58d4990f5e1d2daa27c1462835906ab2f1d764c7",
+      "bytes": 250787,
+      "feature_count": 21,
+      "contour_levels_ft_msl": [
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3368
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.06655,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-07T00:00:00Z",
+      "valid_from_utc": "2027-01-06T21:00:00Z",
+      "valid_through_utc": "2027-01-07T03:00:00Z",
+      "lead_hours": 126,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f126.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f126.co.grib2.idx",
+      "inventory_record": "59:60537156:d=2027010118:SNOWLVL:0 m above mean sea level:126 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f126_87dc1a327962.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "87dc1a327962aba9dc63ffeb5473b3d85e5416235f4c912213f37e28abc73e49",
+      "bytes": 185773,
+      "feature_count": 21,
+      "contour_levels_ft_msl": [
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3528
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.02474,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-07T06:00:00Z",
+      "valid_from_utc": "2027-01-07T03:00:00Z",
+      "valid_through_utc": "2027-01-07T09:00:00Z",
+      "lead_hours": 132,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f132.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f132.co.grib2.idx",
+      "inventory_record": "56:56104305:d=2027010118:SNOWLVL:0 m above mean sea level:132 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f132_1a255052f086.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "1a255052f086f196f59a6aafe4c6f22a78af8b25c1b154290fcb2ff719f54861",
+      "bytes": 166070,
+      "feature_count": 17,
+      "contour_levels_ft_msl": [
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3416
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.19481,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-07T12:00:00Z",
+      "valid_from_utc": "2027-01-07T09:00:00Z",
+      "valid_through_utc": "2027-01-07T15:00:00Z",
+      "lead_hours": 138,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f138.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f138.co.grib2.idx",
+      "inventory_record": "59:60576071:d=2027010118:SNOWLVL:0 m above mean sea level:138 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f138_8363a90989b1.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "8363a90989b176000c5538b9de91c4b460a12f69b45b61a5481b9fd447e8b53e",
+      "bytes": 221043,
+      "feature_count": 26,
+      "contour_levels_ft_msl": [
+        5000,
+        6000,
+        7000,
+        8000,
+        9000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3328
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.00076,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-07T18:00:00Z",
+      "valid_from_utc": "2027-01-07T15:00:00Z",
+      "valid_through_utc": "2027-01-07T21:00:00Z",
+      "lead_hours": 144,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f144.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f144.co.grib2.idx",
+      "inventory_record": "56:57697175:d=2027010118:SNOWLVL:0 m above mean sea level:144 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f144_79675535d936.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "79675535d936d674974b566e53da8edeadb8dad1e82dc5d1dc4008831415ac40",
+      "bytes": 210153,
+      "feature_count": 22,
+      "contour_levels_ft_msl": [
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3336
+      },
+      "output_bbox_wgs84": [
+        -130,
+        31.09609,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-08T00:00:00Z",
+      "valid_from_utc": "2027-01-07T21:00:00Z",
+      "valid_through_utc": "2027-01-08T03:00:00Z",
+      "lead_hours": 150,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f150.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f150.co.grib2.idx",
+      "inventory_record": "59:61741068:d=2027010118:SNOWLVL:0 m above mean sea level:150 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f150_2bbe78c98907.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "2bbe78c9890738f6aa634c0bf0ebe9d17e73e6befbf7f345c772bc95d4a45055",
+      "bytes": 180522,
+      "feature_count": 11,
+      "contour_levels_ft_msl": [
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3448
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.3253,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-08T06:00:00Z",
+      "valid_from_utc": "2027-01-08T03:00:00Z",
+      "valid_through_utc": "2027-01-08T09:00:00Z",
+      "lead_hours": 156,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f156.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f156.co.grib2.idx",
+      "inventory_record": "56:57360263:d=2027010118:SNOWLVL:0 m above mean sea level:156 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f156_1124cd1065a3.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "1124cd1065a31a00e70187689c5c3aafa908ae1ffa3b5c963370f1a809e4baed",
+      "bytes": 193970,
+      "feature_count": 11,
+      "contour_levels_ft_msl": [
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3352
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.19877,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-08T12:00:00Z",
+      "valid_from_utc": "2027-01-08T09:00:00Z",
+      "valid_through_utc": "2027-01-08T15:00:00Z",
+      "lead_hours": 162,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f162.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f162.co.grib2.idx",
+      "inventory_record": "59:61456156:d=2027010118:SNOWLVL:0 m above mean sea level:162 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f162_e5f4f3c1bb39.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "e5f4f3c1bb39bacb6656e493033c3d825878c1239134d6bc856a86f6913507bc",
+      "bytes": 198780,
+      "feature_count": 21,
+      "contour_levels_ft_msl": [
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3232
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.13937,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-08T18:00:00Z",
+      "valid_from_utc": "2027-01-08T15:00:00Z",
+      "valid_through_utc": "2027-01-08T21:00:00Z",
+      "lead_hours": 168,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f168.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f168.co.grib2.idx",
+      "inventory_record": "56:58387162:d=2027010118:SNOWLVL:0 m above mean sea level:168 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f168_4ceea8fcf3a3.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "4ceea8fcf3a32edad639261b36718b0e3f13b10acab00e1ff9751bf0e9430c87",
+      "bytes": 177339,
+      "feature_count": 20,
+      "contour_levels_ft_msl": [
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3224
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.16539,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-09T00:00:00Z",
+      "valid_from_utc": "2027-01-08T21:00:00Z",
+      "valid_through_utc": "2027-01-09T03:00:00Z",
+      "lead_hours": 174,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f174.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f174.co.grib2.idx",
+      "inventory_record": "59:62197270:d=2027010118:SNOWLVL:0 m above mean sea level:174 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f174_236517402489.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "23651740248977e88618d7282d63d3e3883be886f6c4656176248d291ea41cbc",
+      "bytes": 198502,
+      "feature_count": 13,
+      "contour_levels_ft_msl": [
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3272
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.13929,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-09T06:00:00Z",
+      "valid_from_utc": "2027-01-09T03:00:00Z",
+      "valid_through_utc": "2027-01-09T09:00:00Z",
+      "lead_hours": 180,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f180.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f180.co.grib2.idx",
+      "inventory_record": "56:57222744:d=2027010118:SNOWLVL:0 m above mean sea level:180 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f180_dc32883c729f.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "dc32883c729f96bf939fe5b446db39bffb238aabc6430cfe99994943e3acac65",
+      "bytes": 207956,
+      "feature_count": 20,
+      "contour_levels_ft_msl": [
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3336
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.145,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-09T12:00:00Z",
+      "valid_from_utc": "2027-01-09T09:00:00Z",
+      "valid_through_utc": "2027-01-09T15:00:00Z",
+      "lead_hours": 186,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f186.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f186.co.grib2.idx",
+      "inventory_record": "59:61625299:d=2027010118:SNOWLVL:0 m above mean sea level:186 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f186_53a410260c68.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "53a410260c688e1998f567f4184240ed78d10566e310083411d1f419efd0c8da",
+      "bytes": 237112,
+      "feature_count": 25,
+      "contour_levels_ft_msl": [
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3352
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.10447,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-09T18:00:00Z",
+      "valid_from_utc": "2027-01-09T15:00:00Z",
+      "valid_through_utc": "2027-01-09T21:00:00Z",
+      "lead_hours": 192,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f192.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f192.co.grib2.idx",
+      "inventory_record": "56:58128227:d=2027010118:SNOWLVL:0 m above mean sea level:192 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f192_e044617dfd50.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "e044617dfd50c8e30163031de8b234d8dbb0d769cfda06c0a82ccb44aadd510f",
+      "bytes": 226374,
+      "feature_count": 22,
+      "contour_levels_ft_msl": [
+        3000,
+        4000,
+        5000,
+        6000,
+        7000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3392
+      },
+      "output_bbox_wgs84": [
+        -130,
+        32.42039,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-10T00:00:00Z",
+      "valid_from_utc": "2027-01-09T21:00:00Z",
+      "valid_through_utc": "2027-01-10T03:00:00Z",
+      "lead_hours": 198,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f198.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f198.co.grib2.idx",
+      "inventory_record": "57:60813132:d=2027010118:SNOWLVL:0 m above mean sea level:198 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f198_ddbcca7131da.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "ddbcca7131dac6f68b52d3eb67816610a4ea14dec3b7c5e39c36a58c7108c07c",
+      "bytes": 210682,
+      "feature_count": 19,
+      "contour_levels_ft_msl": [
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3472
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.1388,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-10T06:00:00Z",
+      "valid_from_utc": "2027-01-10T03:00:00Z",
+      "valid_through_utc": "2027-01-10T09:00:00Z",
+      "lead_hours": 204,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f204.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f204.co.grib2.idx",
+      "inventory_record": "54:56083480:d=2027010118:SNOWLVL:0 m above mean sea level:204 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f204_8c1f33fc1e33.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "8c1f33fc1e33d9e677e0f1e74000bf78461fa9c069532d87fcb1a951f8c962be",
+      "bytes": 189218,
+      "feature_count": 13,
+      "contour_levels_ft_msl": [
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3576
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.34108,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-10T12:00:00Z",
+      "valid_from_utc": "2027-01-10T09:00:00Z",
+      "valid_through_utc": "2027-01-10T15:00:00Z",
+      "lead_hours": 210,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f210.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f210.co.grib2.idx",
+      "inventory_record": "57:60509513:d=2027010118:SNOWLVL:0 m above mean sea level:210 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f210_aade4ef24ea2.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "aade4ef24ea2906ec79c17effec2a78c21a0e17aa71d90eb2ea6dfbcf21437a0",
+      "bytes": 214220,
+      "feature_count": 23,
+      "contour_levels_ft_msl": [
+        3000,
+        4000,
+        5000,
+        6000,
+        7000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3648
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.26239,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-10T18:00:00Z",
+      "valid_from_utc": "2027-01-10T15:00:00Z",
+      "valid_through_utc": "2027-01-10T21:00:00Z",
+      "lead_hours": 216,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f216.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f216.co.grib2.idx",
+      "inventory_record": "54:56875360:d=2027010118:SNOWLVL:0 m above mean sea level:216 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f216_ae9b13657e8b.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "ae9b13657e8b9a3a866807b9b56d89b9863c3b48f614d44e7b3955e5c6f047e5",
+      "bytes": 203832,
+      "feature_count": 16,
+      "contour_levels_ft_msl": [
+        3000,
+        4000,
+        5000,
+        6000,
+        7000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3680
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.21181,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-11T00:00:00Z",
+      "valid_from_utc": "2027-01-10T21:00:00Z",
+      "valid_through_utc": "2027-01-11T03:00:00Z",
+      "lead_hours": 222,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f222.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f222.co.grib2.idx",
+      "inventory_record": "57:61110077:d=2027010118:SNOWLVL:0 m above mean sea level:222 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f222_83fc6a514acd.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "83fc6a514acd18b26c1a128f297cd21753244c8b09cd5e61fd07ab021e4c4531",
+      "bytes": 185889,
+      "feature_count": 11,
+      "contour_levels_ft_msl": [
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3768
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.13669,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-11T06:00:00Z",
+      "valid_from_utc": "2027-01-11T03:00:00Z",
+      "valid_through_utc": "2027-01-11T09:00:00Z",
+      "lead_hours": 228,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f228.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f228.co.grib2.idx",
+      "inventory_record": "54:56022573:d=2027010118:SNOWLVL:0 m above mean sea level:228 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f228_c7f88a683641.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "c7f88a683641f2cd422f690f1d1a0ef090d6487f270303aa97e5c2a710a4de9e",
+      "bytes": 235578,
+      "feature_count": 19,
+      "contour_levels_ft_msl": [
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3728
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.145,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-11T12:00:00Z",
+      "valid_from_utc": "2027-01-11T09:00:00Z",
+      "valid_through_utc": "2027-01-11T15:00:00Z",
+      "lead_hours": 234,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f234.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f234.co.grib2.idx",
+      "inventory_record": "57:60270860:d=2027010118:SNOWLVL:0 m above mean sea level:234 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f234_8bf0aa7f3c45.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "8bf0aa7f3c45620de7604801dd43617f3ebc94056d5506fda9938cf5c51c6c47",
+      "bytes": 265189,
+      "feature_count": 28,
+      "contour_levels_ft_msl": [
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3712
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.25855,
+        -112,
+        44.5
+      ]
+    },
+    {
+      "source_id": "nbm_snow_level",
+      "cycle_time_utc": "2027-01-01T18:00:00Z",
+      "valid_time_utc": "2027-01-11T18:00:00Z",
+      "valid_from_utc": "2027-01-11T15:00:00Z",
+      "valid_through_utc": "2027-01-11T21:00:00Z",
+      "lead_hours": 240,
+      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f240.co.grib2",
+      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20270101/18/core/blend.t18z.core.f240.co.grib2.idx",
+      "inventory_record": "53:55317727:d=2027010118:SNOWLVL:0 m above mean sea level:240 hour fcst:",
+      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2027010118_f240_bed2009ee214.geojson",
+      "media_type": "application/geo+json",
+      "sha256": "bed2009ee214b9fd7eb4e1b2922c23075cee84e49412f8106fad083dc2099eb7",
+      "bytes": 276938,
+      "feature_count": 30,
+      "contour_levels_ft_msl": [
+        2000,
+        3000,
+        4000,
+        5000,
+        6000,
+        7000,
+        8000
+      ],
+      "source_grid": {
+        "rows": 1597,
+        "columns": 2345,
+        "resolution_m": 2539.703,
+        "finite_coverage": 1,
+        "min_m": 0,
+        "max_m": 3728
+      },
+      "output_bbox_wgs84": [
+        -130,
+        30.16815,
+        -112,
+        44.5
+      ]
+    },
     {
       "source_id": "nbm_snow_level",
       "cycle_time_utc": "2027-01-01T06:00:00Z",
@@ -1625,1575 +3201,6 @@
       "output_bbox_wgs84": [
         -130,
         30.13521,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2026-12-31T19:00:00Z",
-      "valid_from_utc": "2026-12-31T16:00:00Z",
-      "valid_through_utc": "2026-12-31T22:00:00Z",
-      "lead_hours": 1,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f001.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f001.co.grib2.idx",
-      "inventory_record": "131:134924697:d=2026123118:SNOWLVL:0 m above mean sea level:1 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f001_10caa091bbee.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "10caa091bbeec7a25ba6d9b8751feb8dc8dd9770c9b9d9d610a06d021c638a11",
-      "bytes": 393782,
-      "feature_count": 62,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 4192
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.08493,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-01T00:00:00Z",
-      "valid_from_utc": "2026-12-31T21:00:00Z",
-      "valid_through_utc": "2027-01-01T03:00:00Z",
-      "lead_hours": 6,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f006.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f006.co.grib2.idx",
-      "inventory_record": "181:162939802:d=2026123118:SNOWLVL:0 m above mean sea level:6 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f006_a7b2f89ae905.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "a7b2f89ae9056ed1a854e93149008e2ac09c26813c510e9b63bbb422411e8cd7",
-      "bytes": 385655,
-      "feature_count": 54,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 4176
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.09194,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-01T06:00:00Z",
-      "valid_from_utc": "2027-01-01T03:00:00Z",
-      "valid_through_utc": "2027-01-01T09:00:00Z",
-      "lead_hours": 12,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f012.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f012.co.grib2.idx",
-      "inventory_record": "183:164396455:d=2026123118:SNOWLVL:0 m above mean sea level:12 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f012_8736968fedb7.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "8736968fedb7d0e6bfa601c3f4e448546e7c0e88ceb53f39dc529936a13168c0",
-      "bytes": 410756,
-      "feature_count": 62,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 4240
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.05596,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-01T12:00:00Z",
-      "valid_from_utc": "2027-01-01T09:00:00Z",
-      "valid_through_utc": "2027-01-01T15:00:00Z",
-      "lead_hours": 18,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f018.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f018.co.grib2.idx",
-      "inventory_record": "186:167090560:d=2026123118:SNOWLVL:0 m above mean sea level:18 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f018_17b6b5ea11f8.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "17b6b5ea11f8f5522bce2e1eac423662c4647b589d203c0463e3bce1f5b05777",
-      "bytes": 452388,
-      "feature_count": 90,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 4104
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.12791,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-01T18:00:00Z",
-      "valid_from_utc": "2027-01-01T15:00:00Z",
-      "valid_through_utc": "2027-01-01T21:00:00Z",
-      "lead_hours": 24,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f024.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f024.co.grib2.idx",
-      "inventory_record": "184:164249279:d=2026123118:SNOWLVL:0 m above mean sea level:24 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f024_078e29313d7c.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "078e29313d7cae39893ac620d26d9d6396da8c0d90c40438b0186cef66555192",
-      "bytes": 419367,
-      "feature_count": 73,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 4056
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.11126,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-02T00:00:00Z",
-      "valid_from_utc": "2027-01-01T21:00:00Z",
-      "valid_through_utc": "2027-01-02T03:00:00Z",
-      "lead_hours": 30,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f030.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f030.co.grib2.idx",
-      "inventory_record": "187:168507114:d=2026123118:SNOWLVL:0 m above mean sea level:30 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f030_47372770b007.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "47372770b007aeb1d5dda33da1d800551b7f31086172f38394c622c32f3be40f",
-      "bytes": 357762,
-      "feature_count": 69,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3896
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.09091,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-02T06:00:00Z",
-      "valid_from_utc": "2027-01-02T03:00:00Z",
-      "valid_through_utc": "2027-01-02T09:00:00Z",
-      "lead_hours": 36,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f036.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f036.co.grib2.idx",
-      "inventory_record": "185:166883199:d=2026123118:SNOWLVL:0 m above mean sea level:36 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f036_1936605509c2.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "1936605509c29a90a95aa47d889d5ec85f7310360265c58cdc39ad4a506dc3d3",
-      "bytes": 426888,
-      "feature_count": 92,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3536
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.09287,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-02T12:00:00Z",
-      "valid_from_utc": "2027-01-02T09:00:00Z",
-      "valid_through_utc": "2027-01-02T15:00:00Z",
-      "lead_hours": 42,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f042.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f042.co.grib2.idx",
-      "inventory_record": "170:153503097:d=2026123118:SNOWLVL:0 m above mean sea level:42 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f042_9f315ecb23ab.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "9f315ecb23ab5e32bcc0f4041dcca8ececf4d204a46d91aa018f652971cd0b30",
-      "bytes": 411086,
-      "feature_count": 74,
-      "contour_levels_ft_msl": [
-        1000,
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3512
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.01512,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-02T18:00:00Z",
-      "valid_from_utc": "2027-01-02T15:00:00Z",
-      "valid_through_utc": "2027-01-02T21:00:00Z",
-      "lead_hours": 48,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f048.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f048.co.grib2.idx",
-      "inventory_record": "168:151973695:d=2026123118:SNOWLVL:0 m above mean sea level:48 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f048_3349077cf674.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "3349077cf674c351df539aa102c573975abc4b230fad86e786935d3208e9fcce",
-      "bytes": 426096,
-      "feature_count": 79,
-      "contour_levels_ft_msl": [
-        1000,
-        2000,
-        3000,
-        4000,
-        5000,
-        6000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3504
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.03602,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-03T00:00:00Z",
-      "valid_from_utc": "2027-01-02T21:00:00Z",
-      "valid_through_utc": "2027-01-03T03:00:00Z",
-      "lead_hours": 54,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f054.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f054.co.grib2.idx",
-      "inventory_record": "108:91343316:d=2026123118:SNOWLVL:0 m above mean sea level:54 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f054_8bffd3ce6f15.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "8bffd3ce6f15b9bc330fea11526d871706aab61a6bb1ad0e185e407115f0091b",
-      "bytes": 413907,
-      "feature_count": 65,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3776
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.1784,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-03T06:00:00Z",
-      "valid_from_utc": "2027-01-03T03:00:00Z",
-      "valid_through_utc": "2027-01-03T09:00:00Z",
-      "lead_hours": 60,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f060.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f060.co.grib2.idx",
-      "inventory_record": "63:62542549:d=2026123118:SNOWLVL:0 m above mean sea level:60 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f060_6b3e8e22a606.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "6b3e8e22a606200d309151b3bd97eeca0539d143c35baee3b3030f7d5ea13614",
-      "bytes": 495570,
-      "feature_count": 78,
-      "contour_levels_ft_msl": [
-        1000,
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3624
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.17736,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-03T12:00:00Z",
-      "valid_from_utc": "2027-01-03T09:00:00Z",
-      "valid_through_utc": "2027-01-03T15:00:00Z",
-      "lead_hours": 66,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f066.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f066.co.grib2.idx",
-      "inventory_record": "65:66324304:d=2026123118:SNOWLVL:0 m above mean sea level:66 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f066_ef8c8b534b46.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "ef8c8b534b465c0384485979dbc66260b1c1ebc5d017e3bc165cdc7f37f3de6a",
-      "bytes": 660437,
-      "feature_count": 158,
-      "contour_levels_ft_msl": [
-        1000,
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3520
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.14132,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-03T18:00:00Z",
-      "valid_from_utc": "2027-01-03T15:00:00Z",
-      "valid_through_utc": "2027-01-03T21:00:00Z",
-      "lead_hours": 72,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f072.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f072.co.grib2.idx",
-      "inventory_record": "63:64887816:d=2026123118:SNOWLVL:0 m above mean sea level:72 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f072_0dfcb321281a.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "0dfcb321281a2e7c23c8e736362282474a3a2188330e68a3f84c03ff3bf21997",
-      "bytes": 664259,
-      "feature_count": 149,
-      "contour_levels_ft_msl": [
-        1000,
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3496
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.01983,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-04T00:00:00Z",
-      "valid_from_utc": "2027-01-03T21:00:00Z",
-      "valid_through_utc": "2027-01-04T03:00:00Z",
-      "lead_hours": 78,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f078.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f078.co.grib2.idx",
-      "inventory_record": "65:66818126:d=2026123118:SNOWLVL:0 m above mean sea level:78 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f078_1aacb5685b83.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "1aacb5685b832f43fd4980838ba6025a93f7404e8858baa31a3d1772c7f2d59c",
-      "bytes": 559528,
-      "feature_count": 123,
-      "contour_levels_ft_msl": [
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3632
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.07117,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-04T06:00:00Z",
-      "valid_from_utc": "2027-01-04T03:00:00Z",
-      "valid_through_utc": "2027-01-04T09:00:00Z",
-      "lead_hours": 84,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f084.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f084.co.grib2.idx",
-      "inventory_record": "59:59379105:d=2026123118:SNOWLVL:0 m above mean sea level:84 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f084_f6ac86973471.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "f6ac8697347161af9754a9b84fa3cf2047665e0b9961d1366b642f1c6cbd0ff4",
-      "bytes": 255054,
-      "feature_count": 23,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3312
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.12022,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-04T12:00:00Z",
-      "valid_from_utc": "2027-01-04T09:00:00Z",
-      "valid_through_utc": "2027-01-04T15:00:00Z",
-      "lead_hours": 90,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f090.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f090.co.grib2.idx",
-      "inventory_record": "59:59741363:d=2026123118:SNOWLVL:0 m above mean sea level:90 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f090_401000c6a798.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "401000c6a79812b070cf58acc852bd978d3f824630370a3111f142e9b17c9feb",
-      "bytes": 266147,
-      "feature_count": 18,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3288
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.09758,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-04T18:00:00Z",
-      "valid_from_utc": "2027-01-04T15:00:00Z",
-      "valid_through_utc": "2027-01-04T21:00:00Z",
-      "lead_hours": 96,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f096.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f096.co.grib2.idx",
-      "inventory_record": "56:56514538:d=2026123118:SNOWLVL:0 m above mean sea level:96 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f096_311b7ea2dac0.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "311b7ea2dac09c2cc00e766363637e2814b9f2ab05d6ce726e785824467b621a",
-      "bytes": 280906,
-      "feature_count": 29,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3296
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.00603,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-05T00:00:00Z",
-      "valid_from_utc": "2027-01-04T21:00:00Z",
-      "valid_through_utc": "2027-01-05T03:00:00Z",
-      "lead_hours": 102,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f102.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f102.co.grib2.idx",
-      "inventory_record": "59:60357528:d=2026123118:SNOWLVL:0 m above mean sea level:102 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f102_b7880fd03995.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "b7880fd03995f0f3f393fbcdbd77a6a0f7e3f140717c3c539df80e3fdfdfe359",
-      "bytes": 259626,
-      "feature_count": 20,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3408
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.13775,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-05T06:00:00Z",
-      "valid_from_utc": "2027-01-05T03:00:00Z",
-      "valid_through_utc": "2027-01-05T09:00:00Z",
-      "lead_hours": 108,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f108.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f108.co.grib2.idx",
-      "inventory_record": "56:55590795:d=2026123118:SNOWLVL:0 m above mean sea level:108 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f108_39caa04b626b.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "39caa04b626b0ac8652443af4580d7c9d04c4c9c6dd44dd781d508efd93e645d",
-      "bytes": 293901,
-      "feature_count": 26,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3344
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.07962,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-05T12:00:00Z",
-      "valid_from_utc": "2027-01-05T09:00:00Z",
-      "valid_through_utc": "2027-01-05T15:00:00Z",
-      "lead_hours": 114,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f114.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f114.co.grib2.idx",
-      "inventory_record": "59:59680904:d=2026123118:SNOWLVL:0 m above mean sea level:114 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f114_c554dd109537.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "c554dd1095370d33c99dd57724da6a38e7c35b574913e421fa7abda114e9ed14",
-      "bytes": 300988,
-      "feature_count": 29,
-      "contour_levels_ft_msl": [
-        2000,
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3264
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.08631,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-05T18:00:00Z",
-      "valid_from_utc": "2027-01-05T15:00:00Z",
-      "valid_through_utc": "2027-01-05T21:00:00Z",
-      "lead_hours": 120,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f120.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f120.co.grib2.idx",
-      "inventory_record": "56:56369706:d=2026123118:SNOWLVL:0 m above mean sea level:120 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f120_d36e83bf34da.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "d36e83bf34da161627bd63df7e091ac0afe3eef10c75261ef696ee66121b5ac1",
-      "bytes": 284844,
-      "feature_count": 28,
-      "contour_levels_ft_msl": [
-        3000,
-        4000,
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3296
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.00214,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-06T00:00:00Z",
-      "valid_from_utc": "2027-01-05T21:00:00Z",
-      "valid_through_utc": "2027-01-06T03:00:00Z",
-      "lead_hours": 126,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f126.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f126.co.grib2.idx",
-      "inventory_record": "59:60402176:d=2026123118:SNOWLVL:0 m above mean sea level:126 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f126_e26393860992.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "e2639386099271c931aed0f314bcd3819ea17eeff3283b35ee638feb543d4c85",
-      "bytes": 272680,
-      "feature_count": 33,
-      "contour_levels_ft_msl": [
-        4000,
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3488
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.1409,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-06T06:00:00Z",
-      "valid_from_utc": "2027-01-06T03:00:00Z",
-      "valid_through_utc": "2027-01-06T09:00:00Z",
-      "lead_hours": 132,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f132.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f132.co.grib2.idx",
-      "inventory_record": "56:56061325:d=2026123118:SNOWLVL:0 m above mean sea level:132 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f132_dbb7a9e3ab7b.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "dbb7a9e3ab7b372d64cd9ddc934e45f23bc86a1ff843fe033eb3f8aa0f375d61",
-      "bytes": 260255,
-      "feature_count": 37,
-      "contour_levels_ft_msl": [
-        4000,
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3288
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.14098,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-06T12:00:00Z",
-      "valid_from_utc": "2027-01-06T09:00:00Z",
-      "valid_through_utc": "2027-01-06T15:00:00Z",
-      "lead_hours": 138,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f138.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f138.co.grib2.idx",
-      "inventory_record": "59:60486163:d=2026123118:SNOWLVL:0 m above mean sea level:138 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f138_4cf04f02a578.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "4cf04f02a5782c657534af00d3f649b9927fc1390a89e8a5f93481a7bf45e332",
-      "bytes": 318289,
-      "feature_count": 46,
-      "contour_levels_ft_msl": [
-        4000,
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3240
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.14408,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-06T18:00:00Z",
-      "valid_from_utc": "2027-01-06T15:00:00Z",
-      "valid_through_utc": "2027-01-06T21:00:00Z",
-      "lead_hours": 144,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f144.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f144.co.grib2.idx",
-      "inventory_record": "56:57322624:d=2026123118:SNOWLVL:0 m above mean sea level:144 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f144_7e26bcbbe0e4.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "7e26bcbbe0e495b15bb09502c23163ab951dcbc25f0450a5c493b7c618d0c173",
-      "bytes": 280691,
-      "feature_count": 27,
-      "contour_levels_ft_msl": [
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3280
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.13293,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-07T00:00:00Z",
-      "valid_from_utc": "2027-01-06T21:00:00Z",
-      "valid_through_utc": "2027-01-07T03:00:00Z",
-      "lead_hours": 150,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f150.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f150.co.grib2.idx",
-      "inventory_record": "59:61245811:d=2026123118:SNOWLVL:0 m above mean sea level:150 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f150_a03e0bf4aa2c.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "a03e0bf4aa2c17ba5b4afe4c45de928413d494a3d2e4b0aece3ac98965b9ba6b",
-      "bytes": 204631,
-      "feature_count": 16,
-      "contour_levels_ft_msl": [
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3456
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.12045,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-07T06:00:00Z",
-      "valid_from_utc": "2027-01-07T03:00:00Z",
-      "valid_through_utc": "2027-01-07T09:00:00Z",
-      "lead_hours": 156,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f156.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f156.co.grib2.idx",
-      "inventory_record": "56:56930293:d=2026123118:SNOWLVL:0 m above mean sea level:156 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f156_8b2d0d742c1c.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "8b2d0d742c1cc1dd26a946f651d74da4615863685f223af7df52ac694555aa83",
-      "bytes": 186486,
-      "feature_count": 18,
-      "contour_levels_ft_msl": [
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3336
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.09215,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-07T12:00:00Z",
-      "valid_from_utc": "2027-01-07T09:00:00Z",
-      "valid_through_utc": "2027-01-07T15:00:00Z",
-      "lead_hours": 162,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f162.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f162.co.grib2.idx",
-      "inventory_record": "59:61335085:d=2026123118:SNOWLVL:0 m above mean sea level:162 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f162_75532c905ffa.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "75532c905ffa391fd8168049f6ab178f748e6f9a22c7b16aaeae7472b964c6e1",
-      "bytes": 228092,
-      "feature_count": 20,
-      "contour_levels_ft_msl": [
-        5000,
-        6000,
-        7000,
-        8000,
-        9000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3376
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.20265,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-07T18:00:00Z",
-      "valid_from_utc": "2027-01-07T15:00:00Z",
-      "valid_through_utc": "2027-01-07T21:00:00Z",
-      "lead_hours": 168,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f168.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f168.co.grib2.idx",
-      "inventory_record": "56:58034567:d=2026123118:SNOWLVL:0 m above mean sea level:168 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f168_5076e3845c0c.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "5076e3845c0c9813d3953aebb3c11c48a32b8615b9484a5307b43d02951b6653",
-      "bytes": 231393,
-      "feature_count": 17,
-      "contour_levels_ft_msl": [
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3448
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.2822,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-08T00:00:00Z",
-      "valid_from_utc": "2027-01-07T21:00:00Z",
-      "valid_through_utc": "2027-01-08T03:00:00Z",
-      "lead_hours": 174,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f174.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f174.co.grib2.idx",
-      "inventory_record": "59:62147062:d=2026123118:SNOWLVL:0 m above mean sea level:174 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f174_1e304e235c6c.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "1e304e235c6cfafbf1ab8c47d8b9b838885baea6a734900a9d9e1903c43d155f",
-      "bytes": 179742,
-      "feature_count": 18,
-      "contour_levels_ft_msl": [
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3528
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.14432,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-08T06:00:00Z",
-      "valid_from_utc": "2027-01-08T03:00:00Z",
-      "valid_through_utc": "2027-01-08T09:00:00Z",
-      "lead_hours": 180,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f180.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f180.co.grib2.idx",
-      "inventory_record": "56:57271500:d=2026123118:SNOWLVL:0 m above mean sea level:180 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f180_67864ccfc93a.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "67864ccfc93a889bbeb6a7410b88ddec3d04682fbf47706cc8bbc15268f9b2db",
-      "bytes": 182623,
-      "feature_count": 15,
-      "contour_levels_ft_msl": [
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3592
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.17476,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-08T12:00:00Z",
-      "valid_from_utc": "2027-01-08T09:00:00Z",
-      "valid_through_utc": "2027-01-08T15:00:00Z",
-      "lead_hours": 186,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f186.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f186.co.grib2.idx",
-      "inventory_record": "59:61575163:d=2026123118:SNOWLVL:0 m above mean sea level:186 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f186_afc7fe2674e4.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "afc7fe2674e4711b39f9329f02f8c596c912dbdb542c7806f4388466edd444b4",
-      "bytes": 183915,
-      "feature_count": 16,
-      "contour_levels_ft_msl": [
-        4000,
-        5000,
-        6000,
-        7000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3568
-      },
-      "output_bbox_wgs84": [
-        -130,
-        31.0904,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-08T18:00:00Z",
-      "valid_from_utc": "2027-01-08T15:00:00Z",
-      "valid_through_utc": "2027-01-08T21:00:00Z",
-      "lead_hours": 192,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f192.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f192.co.grib2.idx",
-      "inventory_record": "56:58349022:d=2026123118:SNOWLVL:0 m above mean sea level:192 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f192_fb9c05255165.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "fb9c05255165854793ea2c721eb2b43197550eb12304d9f30793d4edf6f20574",
-      "bytes": 197531,
-      "feature_count": 20,
-      "contour_levels_ft_msl": [
-        4000,
-        5000,
-        6000,
-        7000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3560
-      },
-      "output_bbox_wgs84": [
-        -130,
-        31.57721,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-09T00:00:00Z",
-      "valid_from_utc": "2027-01-08T21:00:00Z",
-      "valid_through_utc": "2027-01-09T03:00:00Z",
-      "lead_hours": 198,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f198.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f198.co.grib2.idx",
-      "inventory_record": "57:60979832:d=2026123118:SNOWLVL:0 m above mean sea level:198 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f198_0193d5cf67a8.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "0193d5cf67a84afd8982eebba3508e35efb920dc06efef31f02fdb5f0d433d9d",
-      "bytes": 185393,
-      "feature_count": 21,
-      "contour_levels_ft_msl": [
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3536
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.17015,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-09T06:00:00Z",
-      "valid_from_utc": "2027-01-09T03:00:00Z",
-      "valid_through_utc": "2027-01-09T09:00:00Z",
-      "lead_hours": 204,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f204.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f204.co.grib2.idx",
-      "inventory_record": "54:56007380:d=2026123118:SNOWLVL:0 m above mean sea level:204 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f204_32c6298b62f7.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "32c6298b62f7c35e56c7365c6cc224faa4e4aae8d874fae9c2121e1bb21fe2ef",
-      "bytes": 209711,
-      "feature_count": 24,
-      "contour_levels_ft_msl": [
-        3000,
-        4000,
-        5000,
-        6000,
-        7000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3616
-      },
-      "output_bbox_wgs84": [
-        -130,
-        31.56795,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-09T12:00:00Z",
-      "valid_from_utc": "2027-01-09T09:00:00Z",
-      "valid_through_utc": "2027-01-09T15:00:00Z",
-      "lead_hours": 210,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f210.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f210.co.grib2.idx",
-      "inventory_record": "57:60512625:d=2026123118:SNOWLVL:0 m above mean sea level:210 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f210_f107bc101945.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "f107bc101945c1ce5d3ec4c2fc16797f3ff2287e45dbad3f610073ca8edb3f6d",
-      "bytes": 240722,
-      "feature_count": 23,
-      "contour_levels_ft_msl": [
-        3000,
-        4000,
-        5000,
-        6000,
-        7000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3600
-      },
-      "output_bbox_wgs84": [
-        -130,
-        31.33913,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-09T18:00:00Z",
-      "valid_from_utc": "2027-01-09T15:00:00Z",
-      "valid_through_utc": "2027-01-09T21:00:00Z",
-      "lead_hours": 216,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f216.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f216.co.grib2.idx",
-      "inventory_record": "54:57019276:d=2026123118:SNOWLVL:0 m above mean sea level:216 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f216_e49731c2e292.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "e49731c2e2921de2c0ca29d1ad4ffcd394f0222982c7a11438339f102434c467",
-      "bytes": 206470,
-      "feature_count": 21,
-      "contour_levels_ft_msl": [
-        3000,
-        4000,
-        5000,
-        6000,
-        7000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3656
-      },
-      "output_bbox_wgs84": [
-        -130,
-        31.77132,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-10T00:00:00Z",
-      "valid_from_utc": "2027-01-09T21:00:00Z",
-      "valid_through_utc": "2027-01-10T03:00:00Z",
-      "lead_hours": 222,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f222.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f222.co.grib2.idx",
-      "inventory_record": "57:60945135:d=2026123118:SNOWLVL:0 m above mean sea level:222 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f222_d0545d95b570.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "d0545d95b5709c26c2818876271d8374554c68982299b9c5083e4b60d538b600",
-      "bytes": 169292,
-      "feature_count": 15,
-      "contour_levels_ft_msl": [
-        4000,
-        5000,
-        6000,
-        7000,
-        8000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3704
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.2961,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-10T06:00:00Z",
-      "valid_from_utc": "2027-01-10T03:00:00Z",
-      "valid_through_utc": "2027-01-10T09:00:00Z",
-      "lead_hours": 228,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f228.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f228.co.grib2.idx",
-      "inventory_record": "54:55562307:d=2026123118:SNOWLVL:0 m above mean sea level:228 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f228_12c623d2ee5c.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "12c623d2ee5c2692382ad82fbbda7d46bd6807bad2555dffac25e102aa574d28",
-      "bytes": 179801,
-      "feature_count": 15,
-      "contour_levels_ft_msl": [
-        3000,
-        4000,
-        5000,
-        6000,
-        7000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3696
-      },
-      "output_bbox_wgs84": [
-        -130,
-        31.29714,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-10T12:00:00Z",
-      "valid_from_utc": "2027-01-10T09:00:00Z",
-      "valid_through_utc": "2027-01-10T15:00:00Z",
-      "lead_hours": 234,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f234.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f234.co.grib2.idx",
-      "inventory_record": "57:59548212:d=2026123118:SNOWLVL:0 m above mean sea level:234 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f234_25183315e785.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "25183315e785e079510ffdf5693ea35a9b9e3d767d33e4cc7274fe881401991a",
-      "bytes": 215945,
-      "feature_count": 24,
-      "contour_levels_ft_msl": [
-        3000,
-        4000,
-        5000,
-        6000,
-        7000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3712
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.8774,
-        -112,
-        44.5
-      ]
-    },
-    {
-      "source_id": "nbm_snow_level",
-      "cycle_time_utc": "2026-12-31T18:00:00Z",
-      "valid_time_utc": "2027-01-10T18:00:00Z",
-      "valid_from_utc": "2027-01-10T15:00:00Z",
-      "valid_through_utc": "2027-01-10T21:00:00Z",
-      "lead_hours": 240,
-      "retrieval_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f240.co.grib2",
-      "inventory_url": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/blend.20261231/18/core/blend.t18z.core.f240.co.grib2.idx",
-      "inventory_record": "53:54592609:d=2026123118:SNOWLVL:0 m above mean sea level:240 hour fcst:",
-      "path": "nbm/snow-level/winter_storm_levels_nbm_snow_level_2026123118_f240_920d30e1ff08.geojson",
-      "media_type": "application/geo+json",
-      "sha256": "920d30e1ff08f74ff46b38dc44447f0575893791258acba75d9ddd2b066663fb",
-      "bytes": 222911,
-      "feature_count": 15,
-      "contour_levels_ft_msl": [
-        3000,
-        4000,
-        5000,
-        6000,
-        7000
-      ],
-      "source_grid": {
-        "rows": 1597,
-        "columns": 2345,
-        "resolution_m": 2539.703,
-        "finite_coverage": 1,
-        "min_m": 0,
-        "max_m": 3680
-      },
-      "output_bbox_wgs84": [
-        -130,
-        30.43163,
         -112,
         44.5
       ]
