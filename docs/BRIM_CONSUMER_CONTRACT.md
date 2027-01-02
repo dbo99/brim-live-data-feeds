@@ -213,7 +213,16 @@ and producer scripts.
 - Core display concepts: display storage value/source, observation time/age,
   capacity where available, data-quality state and source links.
 - Units: acre-feet, percent capacity, feet and cfs where applicable.
-- Missing storage remains a visible no-current-value state.
+- Missing storage remains a visible no-current-value state. For a withheld
+  reading, its storage and dependent values are null. Valid readings at the
+  same station remain available. The summary lists each exclusion by
+  `cdec_id`, source and reason in `withheld_storage` and counts stations
+  with usable storage in `output_features_with_storage`. Ordinary missing
+  values do not count as exclusions.
+- Selected time and age belong to the displayed reading. They remain null
+  without a selected observation instant, including a daily-only row without
+  a parsed instant. False stale flags in that case do not establish freshness.
+  A source timestamp can remain as context even when its reading is withheld.
 - Fallback priority: CDEC latest, CDEC daily-midnight, selective CNRFC
   observed/current fallback.
 - Current consumer stale states: older than 12 hours and older than 24 hours.

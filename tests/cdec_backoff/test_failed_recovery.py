@@ -32,7 +32,7 @@ class FailureRecovery(unittest.TestCase):
         def identity(api, revision, subset):
             version = release if revision == historical else revision
             result = dict.fromkeys(subset, version)
-            if version in jobs.TERMINAL_RELEASES and version not in (jobs.PR124_SOURCE, jobs.PR128_SOURCE, jobs.PR130_SOURCE, jobs.PR131_SOURCE):
+            if version in jobs.TERMINAL_RELEASES and version not in jobs.PAGES_TERMINAL_RELEASES:
                 result[jobs.PAGES_HELPER] = None
             if revision == historical:
                 result.update(dict.fromkeys(changed, "e"*40))
@@ -44,6 +44,17 @@ class FailureRecovery(unittest.TestCase):
                 jobs.reviewed_terminal_source(None, "unknown", "unknown", paths)
             for path in (*gate.SOURCE, *paths):
                 with self.subTest(path=path):
+                    changed.add(path)
+                    self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
+                    changed.clear()
+            # A new Reservoirs builder must still accept the full previous
+            # execution closure, including its builder and terminal reader.
+            release = jobs.PR134_SOURCE
+            self.assertEqual(release, "d1a0dfddf52e71ab3df51db00b8a05866a501dec")
+            self.assertTrue(jobs.reviewed_terminal_source(None, historical, current, paths))
+            self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths, releases=()))
+            for path in set(gate.SOURCE + paths):
+                with self.subTest(pr134_path=path):
                     changed.add(path)
                     self.assertFalse(jobs.reviewed_terminal_source(None, historical, current, paths))
                     changed.clear()
